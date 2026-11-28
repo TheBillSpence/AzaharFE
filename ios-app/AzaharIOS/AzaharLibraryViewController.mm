@@ -8,6 +8,8 @@
 #import "AzaharEmulator.h"
 #import "AZPreferences.h"
 #import "AZSettings.h"
+#import "AZSaveTransfer.h"
+#import "AZNavigationController.h"
 #include "AZGameInput.h"
 
 static NSArray<NSString *> *GameExtensions(void) {
@@ -386,7 +388,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 }
 @end
 
-@interface AzaharGameViewController : UIViewController <AzaharEmulatorDelegate, UIAdaptivePresentationControllerDelegate>
+@interface AzaharGameViewController : UIViewController <AzaharEmulatorDelegate, UIAdaptivePresentationControllerDelegate, AZGameplayNavigation>
 - (instancetype)initWithGame:(NSURL *)game;
 @end
 
@@ -403,8 +405,6 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *previousOptions;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *pendingOptions;
 @property (nonatomic) BOOL audioInterrupted;
-@property (nonatomic, weak) UIGestureRecognizer *disabledPopGesture;
-@property (nonatomic) BOOL previousPopEnabled;
 @property (nonatomic) BOOL leavingNavigation;
 @property (nonatomic, strong) UILabel *status;
 @property (nonatomic, strong) UIView *compactToolbar;
@@ -443,8 +443,11 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
         style:UIBarButtonItemStylePlain target:self action:@selector(showDisplayOptions)];
     [display setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]}
                            forState:UIControlStateNormal];
-    self.navigationItem.leftItemsSupplementBackButton = YES;
-    self.navigationItem.leftBarButtonItem = display;
+    // Use an explicit Back button, never a navigation gesture, to leave gameplay.
+    self.navigationItem.hidesBackButton = YES;
+    UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithTitle:@"Back"
+        style:UIBarButtonItemStylePlain target:self action:@selector(compactBackPressed)];
+    self.navigationItem.leftBarButtonItems = @[back, display];
     NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
     [notifications addObserver:self selector:@selector(appInactive:) name:UIApplicationWillResignActiveNotification object:nil];
     [notifications addObserver:self selector:@selector(appActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
@@ -569,13 +572,8 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 - (void)viewWillAppear:(BOOL)animated {
     [super viewWillAppear:animated];
     self.leavingNavigation = NO;
-    // A partial back swipe must never pause or unload a running emulator.
-    UIGestureRecognizer *pop = self.navigationController.interactivePopGestureRecognizer;
-    if (pop && self.disabledPopGesture != pop) {
-        self.previousPopEnabled = pop.enabled;
-        self.disabledPopGesture = pop;
-    }
-    pop.enabled = NO;
+    // Disable both the edge and the newer full-content back pan.
+    [(AZNavigationController *)self.navigationController lockGameplayGestures];
     [self setNeedsUpdateOfScreenEdgesDeferringSystemGestures];
     [self setNeedsUpdateOfHomeIndicatorAutoHidden];
     [self updateCompactNavigation:self.view.bounds.size.width > self.view.bounds.size.height];
@@ -690,7 +688,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
-    self.disabledPopGesture.enabled = NO;
+    [(AZNavigationController *)self.navigationController lockGameplayGestures];
     [self refreshControllerVisibility];
     if (self.started) {
         [self maybeStartRestart];
@@ -917,8 +915,6 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 - (void)viewDidDisappear:(BOOL)animated {
     [super viewDidDisappear:animated];
     if (!self.leavingNavigation && self.parentViewController) return;
-    self.disabledPopGesture.enabled = self.previousPopEnabled;
-    self.disabledPopGesture = nil;
     [self.navigationController setNavigationBarHidden:NO animated:NO];
     self.restartPending = NO;
     self.pendingOptions = nil;
@@ -982,10 +978,16 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 @end
 
+typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
+    AZSaveTransferNone, AZSaveTransferImport, AZSaveTransferExport
+};
+
 @interface AzaharLibraryViewController : UITableViewController <UIDocumentPickerDelegate>
 @property (nonatomic, copy) NSArray<NSURL *> *games;
 @property (nonatomic, copy) void (^libraryChanged)(NSArray<NSURL *> *);
 @property (nonatomic, copy) void (^gameSelected)(NSURL *);
+@property (nonatomic) AZSaveTransferMode saveTransferMode;
+@property (nonatomic) BOOL saveTransferBusy;
 - (void)importGame;
 - (void)refreshGames;
 @end
@@ -996,6 +998,32 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     [super viewDidLoad];
     self.tableView.backgroundColor = AZNavy();
     self.tableView.separatorColor = [AZBlue() colorWithAlphaComponent:0.18];
+    // Keep transfer controls visible even when the ROM library is empty.
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0,0,1,58)];
+    UIStackView *buttons = [UIStackView new];
+    buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.distribution = UIStackViewDistributionFillEqually;
+    buttons.spacing = 12;
+    buttons.translatesAutoresizingMaskIntoConstraints = NO;
+    [header addSubview:buttons];
+    for (NSString *title in @[@"Import Saves", @"Export Saves"]) {
+        UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+        [button setTitle:title forState:UIControlStateNormal];
+        [button setTitleColor:AZBlue() forState:UIControlStateNormal];
+        button.backgroundColor = AZPanel();
+        button.layer.cornerRadius = 10;
+        button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        [button addTarget:self action:[title hasPrefix:@"Import"] ? @selector(importSaves) :
+            @selector(exportSaves) forControlEvents:UIControlEventTouchUpInside];
+        [buttons addArrangedSubview:button];
+    }
+    [NSLayoutConstraint activateConstraints:@[
+        [buttons.leadingAnchor constraintEqualToAnchor:header.leadingAnchor constant:18],
+        [buttons.trailingAnchor constraintEqualToAnchor:header.trailingAnchor constant:-18],
+        [buttons.topAnchor constraintEqualToAnchor:header.topAnchor constant:6],
+        [buttons.bottomAnchor constraintEqualToAnchor:header.bottomAnchor constant:-6]
+    ]];
+    self.tableView.tableHeaderView = header;
     [self refreshGames];
 }
 
@@ -1020,7 +1048,107 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     [self.tableView reloadData];
 }
 
+- (void)showTransferMessage:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
+    [self.navigationController presentViewController:alert animated:YES completion:nil];
+}
+
+- (BOOL)canTransferSaves {
+    if (self.saveTransferBusy || self.saveTransferMode != AZSaveTransferNone) return NO;
+    if ([AzaharEmulator hasActiveSession]) {
+        [self showTransferMessage:@"Game still running or stopping"
+            message:@"Stop the game completely before importing or exporting saves."];
+        return NO;
+    }
+    return YES;
+}
+
+- (void)pickSaveFolder:(AZSaveTransferMode)mode {
+    if (![self canTransferSaves]) return;
+    self.saveTransferMode = mode;
+    UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
+        initForOpeningContentTypes:@[UTTypeFolder] asCopy:NO];
+    picker.delegate = self;
+    picker.allowsMultipleSelection = NO;
+    [self.navigationController presentViewController:picker animated:YES completion:nil];
+}
+
+- (void)importSaves {
+    if (![self canTransferSaves]) return;
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Import game saves"
+        message:@"Select an exported backup, an old Saves folder, or its Azahar folder. Incoming SD card and NAND folders replace the corresponding local folders. Current saves are backed up in Save Backups first. Missing folders are left unchanged. This is for normal in-game saves, not save states."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Choose folder" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            [self pickSaveFolder:AZSaveTransferImport];
+        }]];
+    [self.navigationController presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)exportSaves {
+    if (![self canTransferSaves]) return;
+    [self pickSaveFolder:AZSaveTransferExport];
+}
+
+- (void)transferSaves:(NSURL *)folder mode:(AZSaveTransferMode)mode {
+    if ([AzaharEmulator hasActiveSession]) {
+        self.saveTransferBusy = NO;
+        [self showTransferMessage:@"Game still stopping" message:@"Try again once the game has stopped."];
+        return;
+    }
+    BOOL importing = mode == AZSaveTransferImport;
+    UIAlertController *progress = [UIAlertController alertControllerWithTitle:
+        importing ? @"Importing saves…" : @"Exporting saves…"
+        message:@"Keep AzaharFE open until the transfer finishes." preferredStyle:UIAlertControllerStyleAlert];
+    progress.modalInPresentation = YES;
+    [self.navigationController presentViewController:progress animated:YES completion:^{
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            BOOL scoped = [folder startAccessingSecurityScopedResource];
+            NSFileCoordinator *coordinator = [[NSFileCoordinator alloc] initWithFilePresenter:nil];
+            NSError *coordinationError = nil;
+            __block NSError *transferError = nil;
+            __block NSURL *result = nil;
+            if (importing) {
+                [coordinator coordinateReadingItemAtURL:folder options:0 error:&coordinationError
+                    byAccessor:^(NSURL *readURL) {
+                        NSError *failure = nil;
+                        result = AZImportSaves(readURL, AZSaveRoot(), AZSaveBackupParent(), &failure);
+                        transferError = failure;
+                    }];
+            } else {
+                [coordinator coordinateWritingItemAtURL:folder options:0 error:&coordinationError
+                    byAccessor:^(NSURL *writeURL) {
+                        NSError *failure = nil;
+                        result = AZExportSaves(AZSaveRoot(), writeURL, &failure);
+                        transferError = failure;
+                    }];
+            }
+            if (scoped) [folder stopAccessingSecurityScopedResource];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.saveTransferBusy = NO;
+                NSString *title = result ? (importing ? @"Saves imported" : @"Saves exported") :
+                    @"Save transfer failed";
+                NSString *message = result ? (importing ?
+                    [NSString stringWithFormat:@"Your previous saves are in Save Backups/%@. Launch your game normally.", result.lastPathComponent] :
+                    [NSString stringWithFormat:@"Keep the folder '%@' in Files or iCloud Drive. Select it using Import Saves in the next version.", result.lastPathComponent]) :
+                    (transferError ?: coordinationError).localizedDescription ?: @"Unable to access the selected folder.";
+                [progress dismissViewControllerAnimated:YES completion:^{
+                    [self showTransferMessage:title message:message];
+                }];
+            });
+        });
+    }];
+}
+
+- (void)documentPickerWasCancelled:(UIDocumentPickerViewController *)controller {
+    self.saveTransferMode = AZSaveTransferNone;
+}
+
 - (void)importGame {
+    if (self.saveTransferBusy || self.saveTransferMode != AZSaveTransferNone) return;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
         initForOpeningContentTypes:@[UTTypeItem] asCopy:YES];
     picker.delegate = self;
@@ -1030,6 +1158,18 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 - (void)documentPicker:(UIDocumentPickerViewController *)controller
     didPickDocumentsAtURLs:(NSArray<NSURL *> *)urls {
+    AZSaveTransferMode mode = self.saveTransferMode;
+    self.saveTransferMode = AZSaveTransferNone;
+    if (mode != AZSaveTransferNone) {
+        NSURL *folder = urls.firstObject;
+        if (!folder) return;
+        self.saveTransferBusy = YES;
+        void (^start)(void) = ^{ [self transferSaves:folder mode:mode]; };
+        if (controller.presentingViewController)
+            [controller dismissViewControllerAnimated:YES completion:start];
+        else start();
+        return;
+    }
     for (NSURL *url in urls) {
         if (![GameExtensions() containsObject:url.pathExtension.lowercaseString]) continue;
         BOOL scoped = [url startAccessingSecurityScopedResource];
@@ -1072,6 +1212,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
+    if (self.saveTransferBusy || self.saveTransferMode != AZSaveTransferNone) return;
     if ([AzaharEmulator hasActiveSession]) {
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Previous game still stopping"
             message:@"Wait for the previous core to finish releasing its resources before launching again. If it never finishes, export the diagnostics and reopen the app."

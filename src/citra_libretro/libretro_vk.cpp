@@ -156,7 +156,7 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         enabled_exts, available_exts, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME);
 #if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
     const bool has_timeline = AddExtensionIfAvailable(enabled_exts, available_exts,
-                                                     VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+                                                      VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
 #else
     const bool has_timeline = false;
 #endif
@@ -925,9 +925,9 @@ void MasterSemaphoreLibRetro::Refresh() {
     }
     const u64 counter = instance.GetDevice().getSemaphoreCounterValueKHR(*timeline);
     u64 known = gpu_tick.load(std::memory_order_relaxed);
-    while (counter > known && !gpu_tick.compare_exchange_weak(known, counter,
-                                                               std::memory_order_release,
-                                                               std::memory_order_relaxed)) {
+    while (counter > known &&
+           !gpu_tick.compare_exchange_weak(known, counter, std::memory_order_release,
+                                           std::memory_order_relaxed)) {
     }
 }
 
@@ -945,8 +945,8 @@ void MasterSemaphoreLibRetro::Wait(u64 tick) {
             .pSemaphores = &timeline.get(),
             .pValues = &tick,
         };
-        const auto result = instance.GetDevice().waitSemaphoresKHR(
-            &wait_info, std::numeric_limits<u64>::max());
+        const auto result =
+            instance.GetDevice().waitSemaphoresKHR(&wait_info, std::numeric_limits<u64>::max());
         if (result != vk::Result::eSuccess) {
             UNREACHABLE_MSG("iOS timeline wait failed: {}", vk::to_string(result));
         }

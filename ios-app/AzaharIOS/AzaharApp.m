@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 #import "AZPreferences.h"
+#import "AZNavigationController.h"
 
 UIViewController *AzaharCreateLibraryController(void);
 
@@ -11,7 +12,7 @@ UIViewController *AzaharCreateLibraryController(void);
 
 - (BOOL)application:(UIApplication *)application didFinishLaunchingWithOptions:(NSDictionary *)options {
     self.window = [[UIWindow alloc] initWithFrame:[UIScreen mainScreen].bounds];
-    UINavigationController *navigation = [[UINavigationController alloc]
+    AZNavigationController *navigation = [[AZNavigationController alloc]
         initWithRootViewController:AzaharCreateLibraryController()];
     self.window.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     navigation.navigationBar.prefersLargeTitles = NO;

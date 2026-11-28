@@ -41,6 +41,11 @@ jobs:
             "$RUNNER_TEMP/options.o" -framework Foundation -framework GameController -framework CoreGraphics -o "$RUNNER_TEMP/apple-input-test"
           "$RUNNER_TEMP/apple-input-test"
 
+      - name: Test save transfer round trip and backup safety
+        run: |
+          xcrun clang -fobjc-arc -framework Foundation -Iios-app/AzaharIOS tools/ios-input-tests/saves.m ios-app/AzaharIOS/AZSaveTransfer.m -o "$RUNNER_TEMP/save-test"
+          "$RUNNER_TEMP/save-test"
+
       - name: Test raster workgroup
         run: |
           xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/raster_work.cpp -o "$RUNNER_TEMP/raster-work"
