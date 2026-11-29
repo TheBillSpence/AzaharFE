@@ -11,6 +11,9 @@
 #include "common/logging/log.h"
 #include "common/settings.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_shader_trace.h"
+#endif
 
 namespace Vulkan {
 
@@ -162,6 +165,9 @@ bool InitializeCompiler() {
 
 std::vector<u32> CompileGLSL(std::string_view code, vk::ShaderStageFlagBits stage,
                              std::string_view premable) {
+#ifdef IOS
+    IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::GLSL};
+#endif
     if (!InitializeCompiler()) {
         return {};
     }
@@ -221,6 +227,9 @@ std::vector<u32> CompileGLSL(std::string_view code, vk::ShaderStageFlagBits stag
 }
 
 vk::ShaderModule CompileSPV(std::span<const u32> code, vk::Device device) {
+#ifdef IOS
+    IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::ShaderModule};
+#endif
     const vk::ShaderModuleCreateInfo shader_info = {
         .codeSize = code.size() * sizeof(u32),
         .pCode = code.data(),

@@ -40,6 +40,10 @@ __attribute__((visibility("default"))) int azahar_ios_vk_present_frame(
 // Lock-free diagnostic: 0 idle, 1 validation, 2 rebuild, 3 fences, 4 acquire,
 // 5 recording, 6 queue lock, 7 submit, 8 present.
 __attribute__((visibility("default"))) unsigned azahar_ios_vk_present_stage();
+// Seven active/completed pairs: GLSL, module, shader wait, driver pipeline,
+// pipeline wait, cache snapshot, timeline wait. Best-effort atomic snapshot.
+__attribute__((visibility("default"))) bool azahar_ios_vk_shader_status(unsigned* values,
+                                                                        std::size_t count);
 // Monotonic per-session count of successful queue presents, not physical scanout.
 __attribute__((visibility("default"))) unsigned azahar_ios_vk_presented_count();
 // Actual surface extent in physical pixels, including a rejected extent.

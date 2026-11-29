@@ -26,17 +26,17 @@ public:
     AsyncHandle(bool is_done_ = false) : is_done{is_done_} {}
 
     [[nodiscard]] bool IsDone() noexcept {
-        return is_done.load(std::memory_order::relaxed);
+        return is_done.load(std::memory_order::acquire);
     }
 
     void WaitDone() noexcept {
         std::unique_lock lock{mutex};
-        condvar.wait(lock, [this] { return is_done.load(std::memory_order::relaxed); });
+        condvar.wait(lock, [this] { return is_done.load(std::memory_order::acquire); });
     }
 
     void MarkDone(bool done = true) noexcept {
         std::scoped_lock lock{mutex};
-        is_done = done;
+        is_done.store(done, std::memory_order_release);
         condvar.notify_all();
     }
 

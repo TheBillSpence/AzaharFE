@@ -12,6 +12,9 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_shader_trace.h"
+#endif
 
 namespace Vulkan {
 
@@ -278,7 +281,12 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
             continue;
         }
 
-        shader->WaitDone();
+        if (!shader->IsDone()) {
+#ifdef IOS
+            IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::ShaderWait};
+#endif
+            shader->WaitDone();
+        }
         shader_stages[shader_count++] = vk::PipelineShaderStageCreateInfo{
             .stage = MakeShaderStage(i),
             .module = shader->Handle(),
@@ -319,7 +327,12 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     }
 #endif
     const vk::PipelineCache cache = pipeline_cache ? **pipeline_cache : vk::PipelineCache{};
-    auto result = instance.GetDevice().createGraphicsPipelineUnique(cache, pipeline_info);
+    auto result = [&] {
+#ifdef IOS
+        IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineDriver};
+#endif
+        return instance.GetDevice().createGraphicsPipelineUnique(cache, pipeline_info);
+    }();
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);
     } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {

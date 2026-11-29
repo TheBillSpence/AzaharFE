@@ -22,6 +22,9 @@
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_shader_trace.h"
+#endif
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
 #include "video_core/shader/generator/glsl_shader_gen.h"
 #include "video_core/shader/generator/spv_fs_shader_gen.h"
@@ -337,6 +340,7 @@ void SavePipelineCacheSnapshot(vk::Device device, vk::PipelineCache cache, const
     try {
         std::vector<u8> data;
 #ifdef IOS
+        IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::CacheSnapshot};
         {
             std::unique_lock lock{driver_pipeline_cache_mutex, std::defer_lock};
             if (opportunistic) {
@@ -495,8 +499,9 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
     if (!pipeline->IsDone() && !pipeline->TryBuild(wait_built)) {
         return false;
     }
-#ifdef IOS
-    // Checkpoint only during already-compiled draws and idle compilation queues.
+#if defined(IOS) && !defined(HAVE_LIBRETRO)
+    // The iOS LibRetro driver cache is saved at orderly stop/title switch.
+    // Avoid live cache serialization competing with GPU work or new shaders.
     if (pipeline->IsDone()) {
         MaybeCheckpointDriverPipelineCache();
     }
@@ -607,6 +612,9 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
 
         if (pipeline_dirty) {
             if (!pipeline->IsDone()) {
+#ifdef IOS
+                IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineWait};
+#endif
                 pipeline->WaitDone();
             }
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());

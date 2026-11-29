@@ -22,10 +22,17 @@
 #include "common/settings.h"
 #include "core/frontend/emu_window.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_shader_trace.h"
+#endif
 
 #include <vk_mem_alloc.h>
 
 #if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+extern "C" bool azahar_ios_vk_shader_status(unsigned* values, std::size_t count) {
+    return Vulkan::IOSShaderTrace::Snapshot(values, count);
+}
+
 extern "C" bool azahar_ios_vk_wait_dispatched(void* scheduler, unsigned timeout_ms) {
     return static_cast<Vulkan::Scheduler*>(scheduler)->WaitDispatchedWorkFor(
         std::chrono::milliseconds(timeout_ms));
@@ -945,6 +952,9 @@ void MasterSemaphoreLibRetro::Wait(u64 tick) {
             .pSemaphores = &timeline.get(),
             .pValues = &tick,
         };
+#ifdef IOS
+        IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::TimelineWait};
+#endif
         const auto result =
             instance.GetDevice().waitSemaphoresKHR(&wait_info, std::numeric_limits<u64>::max());
         if (result != vk::Result::eSuccess) {

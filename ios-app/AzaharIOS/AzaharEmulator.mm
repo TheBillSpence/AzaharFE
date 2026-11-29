@@ -130,6 +130,7 @@ static std::atomic<bool> sJITProbeFailed{false};
     std::atomic<uint64_t> _returnedFrames;
     std::atomic<uint64_t> _videoCallbacks;
     decltype(&azahar_ios_vk_present_stage) _vkPresentStage;
+    decltype(&azahar_ios_vk_shader_status) _vkShaderStatus;
     decltype(&azahar_ios_vk_set_presentation_suspended) _vkSuspendPresentation;
     NSObject *_playSession;
     BOOL _receivedFirstVideo;
@@ -328,6 +329,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
     _requestJITHalt = nullptr;
     _vkPresentStage = nullptr;
+    _vkShaderStatus = nullptr;
     _vkSuspendPresentation = nullptr;
     _gameplayMonitoring.store(false);
     _gameplayPhase.store(0);
@@ -489,6 +491,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
             _requestJITHalt = nullptr;
             _vkPresentStage = nullptr;
+            _vkShaderStatus = nullptr;
             _vkSuspendPresentation = nullptr;
             if (_libraryHandle) {
                 [self writeDiagnostic:@"LIFECYCLE closing core library"];
@@ -619,6 +622,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
             _vkPresentStage = reinterpret_cast<decltype(_vkPresentStage)>(
                 dlsym(_libraryHandle, "azahar_ios_vk_present_stage"));
+            _vkShaderStatus = reinterpret_cast<decltype(_vkShaderStatus)>(
+                dlsym(_libraryHandle, "azahar_ios_vk_shader_status"));
             _vkSuspendPresentation = reinterpret_cast<decltype(_vkSuspendPresentation)>(
                 dlsym(_libraryHandle, "azahar_ios_vk_set_presentation_suspended"));
             if (_vkSuspendPresentation) _vkSuspendPresentation(_paused.load());
@@ -818,6 +823,18 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     return NO;
 }
 
+- (void)recordShaderStatus {
+    unsigned values[14] = {};
+    {
+        std::unique_lock<std::mutex> lock(_jitBridgeMutex, std::try_to_lock);
+        if (!lock.owns_lock() || !_vkShaderStatus || !_vkShaderStatus(values, 14)) return;
+    }
+    [self writeDiagnostic:[NSString stringWithFormat:
+        @"SHADER27TRACE active/completed GLSL=%u/%u module=%u/%u shaderWait=%u/%u pipelineDriver=%u/%u pipelineWait=%u/%u cacheSnapshot=%u/%u timelineWait=%u/%u",
+        values[0], values[1], values[2], values[3], values[4], values[5], values[6],
+        values[7], values[8], values[9], values[10], values[11], values[12], values[13]]];
+}
+
 // Low-frequency observation only: never halt JIT, reset a GPU queue, or
 // destroy resources from a watchdog thread during an active gameplay stall.
 - (void)scheduleGameplayCheck:(NSObject *)session frames:(uint64_t)previous
@@ -851,6 +868,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 count*2, phase, metalStage, (unsigned long long)host->_completedSlices.load(),
                 (unsigned long long)frames, (unsigned long long)videos,
                 (unsigned long long)(videos-previousVideos), (int)paused]];
+            [host recordShaderStatus];
             if (count == 2) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     AzaharEmulator *current = weakHost;
@@ -965,6 +983,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         @"Metal surface: %u attempts, %u accepted queue presents (%.1f/s); not unique game frames or measured display scanout",
                         _metalAttempts, _metalSubmitted, _metalSubmitted / seconds]];
                 }
+                if (_vkRequested) [self recordShaderStatus];
                 _metalAttempts = _metalSubmitted = 0;
                 _readbackAttempts = 0;
                 _readbackPending = 0;
