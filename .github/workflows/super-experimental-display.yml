@@ -43,7 +43,10 @@ jobs:
 
       - name: Test save transfer round trip and backup safety
         run: |
-          xcrun clang -fobjc-arc -framework Foundation -Iios-app/AzaharIOS tools/ios-input-tests/saves.m ios-app/AzaharIOS/AZSaveTransfer.m -o "$RUNNER_TEMP/save-test"
+          # Match the app: Objective-C implementation and Objective-C++ caller.
+          xcrun clang -fobjc-arc -c ios-app/AzaharIOS/AZSaveTransfer.m -o "$RUNNER_TEMP/save-transfer.o"
+          xcrun clang++ -std=c++17 -fobjc-arc -Iios-app/AzaharIOS -x objective-c++ -c tools/ios-input-tests/saves.m -o "$RUNNER_TEMP/save-test.o"
+          xcrun clang++ -framework Foundation "$RUNNER_TEMP/save-test.o" "$RUNNER_TEMP/save-transfer.o" -o "$RUNNER_TEMP/save-test"
           "$RUNNER_TEMP/save-test"
 
       - name: Test raster workgroup
