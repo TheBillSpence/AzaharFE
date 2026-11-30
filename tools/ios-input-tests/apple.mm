@@ -6,6 +6,11 @@
 int main() {
     @autoreleasepool {
         NSURL *game = [NSURL fileURLWithPath:@"/Ocarina.3ds"];
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"citra_graphics_api"];
+        assert([AZLaunchOptions(game)[@"citra_graphics_api"] isEqual:@"Vulkan"]);
+        AZSetValue(@"citra_graphics_api", @"Software", nil);
+        assert([AZLaunchOptions(game)[@"citra_graphics_api"] isEqual:@"Software"]);
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"citra_graphics_api"];
         assert([AZLaunchOptions(game)[@"AzaharJITPreset"] isEqual:@"combined"]);
         assert([AZLaunchOptions(game)[@"AzaharJITSpeed"] isEqual:@"fastmem"]);
         assert([AZLaunchOptions(game)[@"AzaharShaderJIT"] isEqual:@"on"]);

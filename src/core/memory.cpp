@@ -50,6 +50,7 @@ namespace Memory {
 
 void PageTable::Clear() {
 #if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+    auto lock = LockIOSFastmem();
     if (pointers.fastmem) {
         pointers.fastmem->Reset();
     }
@@ -463,6 +464,9 @@ PAddr& Memory::MemorySystem::Plugin3GXFramebufferAddress() {
 
 void MemorySystem::RegisterWatchpoint(const Kernel::Process& process, VAddr addr, u32 size) {
     auto& page_table = *process.vm_manager.page_table;
+#if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+    auto lock = page_table.LockIOSFastmem();
+#endif
 
     VAddr current = addr;
     VAddr end = addr + size;
@@ -506,6 +510,9 @@ void MemorySystem::RegisterWatchpoint(const Kernel::Process& process, VAddr addr
 
 void MemorySystem::UnregisterWatchpoint(const Kernel::Process& process, VAddr addr, u32 size) {
     auto& page_table = *process.vm_manager.page_table;
+#if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+    auto lock = page_table.LockIOSFastmem();
+#endif
 
     VAddr current = addr;
     VAddr end = addr + size;
@@ -553,6 +560,9 @@ void MemorySystem::MapPages(PageTable& page_table, u32 base, u32 size, MemoryRef
                                      FlushMode::FlushAndInvalidate);
     }
 
+#if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+    auto lock = page_table.LockIOSFastmem();
+#endif
     u32 end = base + size;
     while (base != end) {
         ASSERT_MSG(base < PAGE_TABLE_NUM_ENTRIES, "out of range mapping at {:08X}", base);
@@ -1031,6 +1041,9 @@ void MemorySystem::RasterizerMarkRegionCached(PAddr start, u32 size, bool cached
         for (VAddr vaddr : PhysicalToVirtualAddressForRasterizer(paddr)) {
             impl->cache_marker.Mark(vaddr, cached);
             for (auto& page_table : impl->page_table_list) {
+#if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+                auto lock = page_table->LockIOSFastmem();
+#endif
                 PageType& page_type = page_table->attributes[vaddr >> CITRA_PAGE_BITS];
 
                 if (cached) {

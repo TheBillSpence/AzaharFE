@@ -2,6 +2,11 @@ name: SUPER-EXPERIMENTAL DISPLAY IPA
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_v1_1_0:
+        description: Publish the validated official v1.1.0 IPA (only if release does not exist)
+        type: boolean
+        default: false
   push:
     branches: [SUPER-EXPERIMENTAL-DISPLAY]
 
@@ -16,6 +21,12 @@ permissions:
   contents: read
 
 jobs:
+  jit-regression:
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.1.0') || inputs.publish_v1_1_0 == true
+    uses: ./.github/workflows/jit-harness.yml
+    with:
+      include_macos: false
+
   ios-frontend:
     runs-on: macos-26-intel
     timeout-minutes: 120
@@ -243,6 +254,7 @@ jobs:
           set -euo pipefail
           dylib="$(find build-ios-libretro -name 'azahar_libretro*.dylib' -print -quit)"
           test -n "$dylib"
+          nm -gU "$dylib" | grep -E '[[:space:]]_azahar_ios_jit_status$'
           for sym in azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer azahar_ios_vk_present_frame azahar_ios_vk_present_extent azahar_ios_vk_present_stage azahar_ios_vk_set_async_present azahar_ios_vk_separate_present_queue azahar_ios_vk_presented_count azahar_ios_vk_set_presentation_suspended azahar_ios_vk_shader_status azahar_ios_vk_gpu_status; do
             if ! xcrun nm -gU "$dylib" | grep -E "(^|[[:space:]])_${sym}$"; then
               echo "::error::MoltenVK interface export is missing: $sym"
@@ -286,3 +298,41 @@ jobs:
           path: release/azahar-super-experimental-display-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
+
+  official-release:
+    if: github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY' && (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.1.0') || inputs.publish_v1_1_0 == true)
+    needs: [ios-frontend, jit-regression]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the validated IPA from this exact run
+        uses: actions/download-artifact@v4
+        with:
+          name: azahar-super-experimental-display-unsigned
+          path: official
+      - name: Publish official AzaharFE v1.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd official
+          mv azahar-super-experimental-display-unsigned.ipa AzaharFE.ipa
+          unzip -tq AzaharFE.ipa
+          python3 - <<'PY'
+          import plistlib, zipfile
+          with zipfile.ZipFile("AzaharFE.ipa") as z:
+              info = plistlib.loads(z.read("Payload/AzaharIOS.app/Info.plist"))
+              assert info["CFBundleShortVersionString"] == "1.1.0", info
+          PY
+          sha256sum AzaharFE.ipa > AzaharFE.ipa.sha256
+          # Never overwrite an existing release or its assets.
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            echo "::error::v1.1.0 already exists; refusing to overwrite."
+            exit 1
+          fi
+          gh release create v1.1.0 AzaharFE.ipa AzaharFE.ipa.sha256 \
+            --target "$RELEASE_SHA" --title "AzaharFE v1.1.0" --latest \
+            --notes "Second official AzaharFE release. Vulkan hardware graphics by default, improved JIT guarded memory and cache safety, GPU synchronization diagnostics, corrected save transfer layout and repository link. Unsigned IPA: sideload with your chosen signing tool. JIT requires a supported debugger setup. Host regressions and packaging passed; device-specific stability and performance remain experimental. Export or back up saves before reinstalling."

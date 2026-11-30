@@ -502,6 +502,40 @@ void TestOptimizationMode(const std::string& mode) {
     std::cout << "PASS " << mode << " optimized Run/Step state and budgets\n";
 }
 
+void TestCacheRollover() {
+    Environment env;
+    env.memory.Write32(kCode, 0xeb000006); // BL kCode + 0x20
+    env.memory.Write32(kCode + 4, 0xe3a0002a); // MOV r0,#42
+    env.memory.Write32(kCode + 8, 0xeafffffe); // idle branch
+    env.memory.Write32(kCode + 0x20, 0xe3a01007); // MOV r1,#7
+    env.memory.Write32(kCode + 0x24, 0xe12fff1e); // BX LR
+    static unsigned clears = 0, emitted = 0;
+    clears = emitted = 0;
+    auto config = ConservativeConfig(env);
+    config.code_cache_size = 1024 * 1024; // Force rollover on every new block.
+    config.optimizations = Core::SelectIOSJitOptimizations(
+        Dynarmic::A32::UserConfig{}.optimizations, "fastmem");
+    config.azahar_cache_event = [](std::size_t, std::size_t, bool cleared) {
+        if (cleared) ++clears;
+        else ++emitted;
+    };
+    Dynarmic::A32::Jit cpu(config);
+    InitCPU(cpu);
+    env.ticks_left = 32;
+    cpu.Run();
+    Require(cpu.Regs()[0] == 42 && cpu.Regs()[1] == 7 && !env.unexpected_exception,
+            "return stack or dispatch pointer survived cache rollover");
+    Require(clears >= 2 && emitted >= 2, "cache rollover was not exercised");
+    env.memory.Write32(kCode + 4, 0xe3a0002b);
+    cpu.InvalidateCacheRange(kCode + 4, 4);
+    InitCPU(cpu);
+    env.ticks_left = 32;
+    cpu.Run();
+    Require(cpu.Regs()[0] == 43 && cpu.Regs()[1] == 7,
+            "dispatch returned stale code after invalidation");
+    std::cout << "PASS cache rollover, RSB reset and dispatch invalidation\n";
+}
+
 void TestGuardedFastmem() {
     Environment env;
     env.memory.Write32(kCode, 0xE5920000); // LDR r0,[r2]
@@ -561,6 +595,12 @@ void TestGuardedFastmem() {
         step();
         Require(env.data_reads == 2 && env.memory.out_of_bounds,
                 "cross-host-page LDR did not fallback");
+        // The same translated instruction must immediately use a re-enabled guard.
+        cpu.Regs()[15] = kCode;
+        cpu.Regs()[2] = kData;
+        step();
+        Require(cpu.Regs()[0] == 99 && env.data_reads == 2,
+                "valid alias did not resume native access");
     }
     munmap(mapping, window);
     std::cout << "PASS guarded 4 GiB ARM64 fastmem loads, stores and fallback\n";
@@ -692,6 +732,7 @@ int main(int argc, char** argv) {
         else if (name == "opt_hyper") TestOptimizationMode("hyper");
         else if (name == "opt_hyperfp") TestOptimizationMode("hyperfp");
         else if (name == "guarded_fastmem") TestGuardedFastmem();
+        else if (name == "cache_rollover") TestCacheRollover();
         else if (name == "microbench") TestIOSMicrobenchmarkFixture();
         else throw std::runtime_error("unknown test: " + name);
         return EXIT_SUCCESS;

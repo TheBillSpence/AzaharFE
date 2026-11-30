@@ -78,7 +78,7 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return self.perGame && self.game && !self.sessionOptions ? 2 : 1;
+    if (section==0) return !self.perGame ? 2 : (self.game && !self.sessionOptions ? 2 : 1);
     if (self.perGame && !self.game) return 0;
     if (section == 2) return 1 + (self.showAdvanced ? [self keysForSection:section].count : 0);
     return [self keysForSection:section].count;
@@ -135,8 +135,9 @@
         content.imageProperties.maximumSize=CGSizeMake(96,128);
         content.imageProperties.cornerRadius=8;
     } else if (ip.section==0) {
-        content.text=@"Log Data";
-        content.image=[UIImage systemImageNamed:@"doc.text"];
+        content.text=ip.row == 0 ? @"Log Data" : @"Source code on GitHub";
+        content.secondaryText=ip.row == 0 ? nil : @"TheBillSpence/AzaharFE";
+        content.image=[UIImage systemImageNamed:ip.row == 0 ? @"doc.text" : @"link"];
     } else if (ip.section == 2 && ip.row == 0) {
         content.text = self.showAdvanced ? @"Hide advanced settings" : @"Show advanced settings";
         cell.accessoryType = UITableViewCellAccessoryNone;
@@ -171,6 +172,11 @@
     }
     if (self.sessionOptions) return;
     if (ip.section==0 && !self.perGame) {
+        if (ip.row == 1) {
+            NSURL *url = [NSURL URLWithString:@"https://github.com/TheBillSpence/AzaharFE"];
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+            return;
+        }
         UIViewController *logs=[UIViewController new]; logs.title=@"Log Data";
         UITextView *view=[UITextView new]; view.editable=NO; view.backgroundColor=AZNavy();
         view.textColor=UIColor.whiteColor; view.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];

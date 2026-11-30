@@ -112,6 +112,7 @@ static std::atomic<bool> sJITProbeFailed{false};
     std::atomic<bool> _audioSessionRunning;
     uint64_t _appliedAudioRoute;
     void (*_requestJITHalt)(void);
+    bool (*_jitStatus)(std::uint64_t*, std::size_t);
     std::atomic<bool> _stopping;
     std::atomic<bool> _paused;
     std::atomic<uint64_t> _audioEpoch;
@@ -203,6 +204,7 @@ static std::atomic<bool> sJITProbeFailed{false};
 - (BOOL)startVulkanRenderer;
 - (void)runLoadedGame;
 - (void)recordGPUStatus;
+- (void)recordJITStatus;
 - (void)replaceAudioWithSampleRate:(double)rate;
 - (void)updateAudioForSampleRate:(double)rate epoch:(uint64_t)epoch retries:(unsigned)retries;
 - (void)reportJITStage:(NSString *)message;
@@ -331,6 +333,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     if (!self) return nil;
 
     _requestJITHalt = nullptr;
+    _jitStatus = nullptr;
     _vkPresentStage = nullptr;
     _vkShaderStatus = nullptr;
     _vkGPUStatus = nullptr;
@@ -496,6 +499,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             // No stop callback may outlive the dynamic library containing it.
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
             _requestJITHalt = nullptr;
+            _jitStatus = nullptr;
             _vkPresentStage = nullptr;
             _vkShaderStatus = nullptr;
             _vkGPUStatus = nullptr;
@@ -542,6 +546,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
         if (host->_stopping.load() || !host->_waitingForFirstFrame.load()) return;
         [host recordGPUStatus];
+        [host recordJITStatus];
         if (host->_gpuFailureReported.load()) return;
         {
             const uint64_t slices = host->_completedSlices.load();
@@ -640,6 +645,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (_vkSuspendPresentation) _vkSuspendPresentation(_paused.load());
             _requestJITHalt = reinterpret_cast<void (*)(void)>(
                 dlsym(_libraryHandle, "azahar_jit_request_halt"));
+            _jitStatus = reinterpret_cast<decltype(_jitStatus)>(
+                dlsym(_libraryHandle, "azahar_ios_jit_status"));
             if (!_requestJITHalt) {
                 [self reportJITStage:@"JIT27TRACE core does not export the halt bridge"];
             }
@@ -846,6 +853,21 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         values[7], values[8], values[9], values[10], values[11], values[12], values[13]]];
 }
 
+- (void)recordJITStatus {
+    std::uint64_t values[9] = {};
+    {
+        std::unique_lock<std::mutex> lock(_jitBridgeMutex, std::try_to_lock);
+        if (!lock.owns_lock() || !_jitStatus || !_jitStatus(values, 9)) return;
+    }
+    [self writeDiagnostic:[NSString stringWithFormat:
+        @"JIT27HEALTH active=%llu entered=%llu returned=%llu core=%llu entryPC=0x%08llx compiled=%llu cacheClears=%llu lastUsed=%llu lastCapacity=%llu",
+        (unsigned long long)values[0], (unsigned long long)values[1],
+        (unsigned long long)values[2], (unsigned long long)values[3],
+        (unsigned long long)values[4], (unsigned long long)values[5],
+        (unsigned long long)values[6], (unsigned long long)values[7],
+        (unsigned long long)values[8]]];
+}
+
 - (void)recordGPUStatus {
     std::uint64_t values[8] = {};
     {
@@ -914,6 +936,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 (unsigned long long)(videos-previousVideos), (int)paused]];
             [host recordShaderStatus];
             [host recordGPUStatus];
+            [host recordJITStatus];
             if (count == 2) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     AzaharEmulator *current = weakHost;
@@ -1029,6 +1052,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         @"Metal surface: %u attempts, %u accepted queue presents (%.1f/s); not unique game frames or measured display scanout",
                         _metalAttempts, _metalSubmitted, _metalSubmitted / seconds]];
                 }
+                if (_jitEnabled) [self recordJITStatus];
                 if (_vkRequested) {
                     [self recordShaderStatus];
                     [self recordGPUStatus];

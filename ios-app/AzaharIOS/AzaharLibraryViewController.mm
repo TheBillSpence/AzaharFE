@@ -1000,7 +1000,7 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     self.tableView.backgroundColor = AZNavy();
     self.tableView.separatorColor = [AZBlue() colorWithAlphaComponent:0.18];
     // Keep transfer controls visible even when the ROM library is empty.
-    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0,0,1,58)];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0,0,MAX(1,self.tableView.bounds.size.width),64)];
     UIStackView *buttons = [UIStackView new];
     buttons.axis = UILayoutConstraintAxisHorizontal;
     buttons.distribution = UIStackViewDistributionFillEqually;
@@ -1014,6 +1014,10 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
         button.backgroundColor = AZPanel();
         button.layer.cornerRadius = 10;
         button.titleLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
+        button.titleLabel.adjustsFontForContentSizeCategory = YES;
+        button.titleLabel.adjustsFontSizeToFitWidth = YES;
+        button.titleLabel.minimumScaleFactor = 0.75;
+        button.contentEdgeInsets = UIEdgeInsetsMake(8,8,8,8);
         [button addTarget:self action:[title hasPrefix:@"Import"] ? @selector(importSaves) :
             @selector(exportSaves) forControlEvents:UIControlEventTouchUpInside];
         [buttons addArrangedSubview:button];
@@ -1033,6 +1037,18 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     [self refreshGames];
 }
 
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    UIView *header = self.tableView.tableHeaderView;
+    const CGFloat width = self.tableView.bounds.size.width;
+    if (header && width > 0 && ABS(header.frame.size.width - width) > 0.5) {
+        CGRect frame = header.frame;
+        frame.size.width = width;
+        header.frame = frame;
+        self.tableView.tableHeaderView = header;
+    }
+}
+
 - (void)refreshGames {
     NSArray<NSURL *> *files = [NSFileManager.defaultManager
         contentsOfDirectoryAtURL:GamesDirectory() includingPropertiesForKeys:nil
@@ -1045,7 +1061,18 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
             return [a.lastPathComponent localizedCaseInsensitiveCompare:b.lastPathComponent];
         }];
     if (self.libraryChanged) self.libraryChanged(self.games);
-    self.tableView.backgroundView = self.games.count ? nil : MakeLabel(@"Add a game to your library.", 17);
+    // A backgroundView is behind the header, which overlaps it in short layouts.
+    // Use a dedicated table footer for the empty-state text instead.
+    self.tableView.backgroundView = nil;
+    if (self.games.count) {
+        self.tableView.tableFooterView = nil;
+    } else {
+        UILabel *empty = MakeLabel(@"Add a game to your library.", 17);
+        empty.translatesAutoresizingMaskIntoConstraints = YES;
+        empty.frame = CGRectMake(0,0,MAX(1,self.tableView.bounds.size.width),88);
+        empty.autoresizingMask = UIViewAutoresizingFlexibleWidth;
+        self.tableView.tableFooterView = empty;
+    }
     [self.tableView reloadData];
 }
 

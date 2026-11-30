@@ -84,8 +84,8 @@ void Scheduler::WaitWorker() {
     DispatchWork();
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    if (!WaitDispatchedWorkFor(std::chrono::duration_cast<std::chrono::milliseconds>(
-            IOSGPU::WaitLimit))) {
+    if (!WaitDispatchedWorkFor(
+            std::chrono::duration_cast<std::chrono::milliseconds>(IOSGPU::WaitLimit))) {
         IOSGPU::FailAndPark(IOSGPU::Failure::WorkerDrain, CurrentTick());
     }
     IOSGPU::Check();

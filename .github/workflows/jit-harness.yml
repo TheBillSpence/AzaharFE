@@ -1,5 +1,11 @@
 name: AzaharFE ARM64 JIT Regression Harness
 on:
+  workflow_call:
+    inputs:
+      include_macos:
+        type: boolean
+        required: false
+        default: false
   workflow_dispatch:
     inputs:
       include_macos:

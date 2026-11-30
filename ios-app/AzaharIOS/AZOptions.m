@@ -41,7 +41,7 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharSoftwareThreads"]) return @[@"auto", @"1", @"2", @"4", @"6"];
     if ([key isEqual:@"AzaharSoftwareRasterizer"]) return @[@"optimized", @"reference"];
     // Safe default, per-game overrides require explicit experimental opt-in.
-    if ([key isEqual:@"citra_graphics_api"]) return @[@"Software", @"Vulkan"];
+    if ([key isEqual:@"citra_graphics_api"]) return @[@"Vulkan", @"Software"];
     if ([key isEqual:@"citra_resolution_factor"]) return @[@"1", @"2", @"3", @"4"];
     if ([key isEqual:@"citra_layout_option"]) return @[@"default", @"single_screen", @"large_screen", @"side_by_side"];
     return @[@"Top", @"Bottom"];
@@ -62,9 +62,9 @@ NSString *AZChoiceTitle(NSString *key, NSString *v) {
              @"hyperfp":@"Hyper JIT + relaxed FP (highest risk)", @"turbo":@"Turbo JIT (experimental)",
              @"direct":@"Turbo + Direct RAM (high risk)",
              @"async":@"Pipelined (3 buffers)", @"sync":@"Synchronous (compatibility)",
-             @"auto":@"Automatic", @"Software":@"Software (safe default)",
+             @"auto":@"Automatic", @"Software":@"Software (compatibility)",
              @"optimized":@"SUPER tiles + NEON", @"reference":@"Reference (previous path)",
-             @"Vulkan":@"Vulkan via MoltenVK (experimental)",
+             @"Vulkan":@"Vulkan via MoltenVK (default)",
              @"1":@"1× Native (400×240)", @"2":@"2× (800×480)",
              @"3":@"3× (1200×720)", @"4":@"4× (1600×960)",
              @"default":@"Top and bottom", @"single_screen":@"Single screen",

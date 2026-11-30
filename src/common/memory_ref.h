@@ -120,6 +120,10 @@ public:
         return csize;
     }
 
+    bool SameBacking(const MemoryRef& other) const {
+        return backing_mem == other.backing_mem && offset == other.offset && cptr == other.cptr;
+    }
+
     MemoryRef& operator+=(u32 offset_by) {
         ASSERT(offset_by < csize);
         offset += offset_by;

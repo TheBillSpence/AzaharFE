@@ -432,8 +432,8 @@ void AsyncPresentLoop() {
                 // with the emulation scheduler. The binary semaphore orders blit
                 // completion before presentation across either queue.
                 GPUQueueGuard queue_lock{state.presentation_queue == state.queue
-                                               ? state.queue_mutex
-                                               : state.presentation_mutex};
+                                             ? state.queue_mutex
+                                             : state.presentation_mutex};
                 async_worker_stage.store(8, std::memory_order_relaxed);
                 result = vkQueuePresentKHR(state.presentation_queue, &present);
             }
@@ -1072,8 +1072,9 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
     // Keep ownership of this slot and retry the async Ready phase next frame.
     {
         const auto acquire_status = state.async_present
-            ? vkGetFenceStatus(state.device, slot->acquire_fence)
-            : vkWaitForFences(state.device, 1, &slot->acquire_fence, VK_TRUE, GPU::WaitNanoseconds);
+                                        ? vkGetFenceStatus(state.device, slot->acquire_fence)
+                                        : vkWaitForFences(state.device, 1, &slot->acquire_fence,
+                                                          VK_TRUE, GPU::WaitNanoseconds);
         if (state.async_present && acquire_status == VK_NOT_READY) {
             GPU::acquire_deferred.fetch_add(1, std::memory_order_relaxed);
             return 0;
@@ -1220,7 +1221,7 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
     slot->acquisition_pending = false;
     present_stage.store(8, std::memory_order_relaxed);
     GPUQueueGuard queue_lock{state.presentation_queue == state.queue ? state.queue_mutex
-                                                                       : state.presentation_mutex};
+                                                                     : state.presentation_mutex};
     const auto result = vkQueuePresentKHR(state.presentation_queue, &present);
     if (result == VK_ERROR_DEVICE_LOST) {
         GPU::FailAndPark(GPU::Failure::Present);

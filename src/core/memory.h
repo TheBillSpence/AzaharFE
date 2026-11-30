@@ -13,6 +13,7 @@
 #include "common/memory_ref.h"
 #include "common/swap.h"
 #if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+#include <mutex>
 #include "core/arm/dynarmic/ios_fastmem_arena.h"
 #endif
 
@@ -76,7 +77,9 @@ struct PageTable {
 
             Entry& operator=(MemoryRef value) {
 #if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
-                if (pointers.fastmem) {
+                std::lock_guard lock{pointers.fastmem_mutex};
+                // Preserve a valid alias for an idempotent pointer assignment.
+                if (pointers.fastmem && !pointers.refs[idx].SameBacking(value)) {
                     pointers.fastmem->Invalidate(idx);
                 }
 #endif
@@ -107,6 +110,7 @@ struct PageTable {
         std::array<MemoryRef, PAGE_TABLE_NUM_ENTRIES> refs;
 #if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
         std::unique_ptr<Core::IOSFastmemArena> fastmem;
+        std::recursive_mutex fastmem_mutex;
 #endif
         friend struct PageTable;
     };
@@ -124,8 +128,15 @@ struct PageTable {
     }
 
 #if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+    // Held by the CPU during a JIT slice, and recursively by same-thread
+    // memory callbacks. No alias remap or pointer mutation can race native access.
+    std::unique_lock<std::recursive_mutex> LockIOSFastmem() {
+        return std::unique_lock<std::recursive_mutex>{pointers.fastmem_mutex};
+    }
+
     template <typename Config>
     bool ConfigureIOSFastmem(Config& config) {
+        auto lock = LockIOSFastmem();
         if constexpr (requires(Config c) { c.guarded_fastmem_table; }) {
             if (!pointers.fastmem) {
                 pointers.fastmem = std::make_unique<Core::IOSFastmemArena>();
@@ -144,6 +155,7 @@ struct PageTable {
     }
 
     std::size_t SyncIOSFastmem() {
+        auto lock = LockIOSFastmem();
         if (pointers.fastmem) {
             pointers.fastmem->Sync(pointers.raw);
             return pointers.fastmem->TakeFirstCoverageReport();
@@ -174,6 +186,7 @@ private:
     template <class Archive>
     void serialize(Archive& ar, const unsigned int) {
 #if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+        auto lock = LockIOSFastmem();
         if (pointers.fastmem) {
             pointers.fastmem->Reset();
         }

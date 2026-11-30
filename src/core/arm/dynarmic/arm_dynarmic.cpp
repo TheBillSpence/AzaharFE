@@ -62,6 +62,50 @@ static std::atomic<bool> gAzaharJITHyper{false};
 static thread_local std::uint64_t gAzaharJITBudgetCap = 64;
 // Sample once per guest execution slice rather than on every timer query.
 static thread_local bool gAzaharJITBudgetActive = false;
+static thread_local bool gAzaharJITProfileRun = false;
+static std::atomic<bool> gAzaharVideoStarted{false};
+
+// Lock-free watchdog observation: no inspection of mutable JIT state from
+// the frontend. Cache counters are updated only when emitting/clearing code.
+static std::atomic<std::uint64_t> gJITActive{0}, gJITEntered{0}, gJITReturned{0};
+static std::atomic<std::uint64_t> gJITLastCore{0}, gJITLastPC{0};
+static std::atomic<std::uint64_t> gJITCompiled{0}, gJITCleared{0};
+static std::atomic<std::uint64_t> gJITCacheUsed{0}, gJITCacheCapacity{0};
+
+static void AzaharCacheEvent(std::size_t used, std::size_t capacity, bool cleared) {
+    (cleared ? gJITCleared : gJITCompiled).fetch_add(1, std::memory_order_relaxed);
+    gJITCacheUsed.store(used, std::memory_order_relaxed);
+    gJITCacheCapacity.store(capacity, std::memory_order_relaxed);
+}
+
+template <typename Config>
+static void ConfigureAzaharCacheEvent(Config& config) {
+    if constexpr (requires(Config c) { c.azahar_cache_event; }) {
+        config.azahar_cache_event = AzaharCacheEvent;
+    }
+}
+
+extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_status(
+    std::uint64_t* values, std::size_t count) {
+    if (!values || count < 9) return false;
+    values[0] = gJITActive.load(std::memory_order_relaxed);
+    values[1] = gJITEntered.load(std::memory_order_relaxed);
+    values[2] = gJITReturned.load(std::memory_order_relaxed);
+    values[3] = gJITLastCore.load(std::memory_order_relaxed);
+    values[4] = gJITLastPC.load(std::memory_order_relaxed);
+    values[5] = gJITCompiled.load(std::memory_order_relaxed);
+    values[6] = gJITCleared.load(std::memory_order_relaxed);
+    values[7] = gJITCacheUsed.load(std::memory_order_relaxed);
+    values[8] = gJITCacheCapacity.load(std::memory_order_relaxed);
+    return true;
+}
+
+static bool AzaharVideoStarted() {
+    if (gAzaharVideoStarted.load(std::memory_order_relaxed)) return true;
+    if (!LibRetro::HasSubmittedSoftwareFrame()) return false;
+    gAzaharVideoStarted.store(true, std::memory_order_relaxed);
+    return true;
+}
 
 // AzaharFE run registry: active JITs are registered without holding the
 // mutex during generated code. HaltExecution only requests a safe exit.
@@ -70,7 +114,13 @@ static std::mutex gAzaharJITRunMutex;
 static std::vector<Dynarmic::A32::Jit*> gAzaharActiveJITs;
 class AzaharScopedJITRun final {
 public:
-    explicit AzaharScopedJITRun(Dynarmic::A32::Jit* current) : current(current) {
+    explicit AzaharScopedJITRun(Dynarmic::A32::Jit* current, unsigned core = 0, u32 pc = 0)
+        : current(current), previous_profile(gAzaharJITProfileRun) {
+        gAzaharJITProfileRun = AzaharProfile::Enabled();
+        gJITLastCore.store(core, std::memory_order_relaxed);
+        gJITLastPC.store(pc, std::memory_order_relaxed);
+        gJITEntered.fetch_add(1, std::memory_order_relaxed);
+        gJITActive.fetch_add(1, std::memory_order_relaxed);
         std::lock_guard<std::mutex> lock(gAzaharJITRunMutex);
         gAzaharActiveJITs.push_back(current);
     }
@@ -78,12 +128,16 @@ public:
         std::lock_guard<std::mutex> lock(gAzaharJITRunMutex);
         const auto entry = std::find(gAzaharActiveJITs.begin(), gAzaharActiveJITs.end(), current);
         gAzaharActiveJITs.erase(entry);
+        gJITActive.fetch_sub(1, std::memory_order_relaxed);
+        gJITReturned.fetch_add(1, std::memory_order_relaxed);
+        gAzaharJITProfileRun = previous_profile;
     }
     AzaharScopedJITRun(const AzaharScopedJITRun&) = delete;
     AzaharScopedJITRun& operator=(const AzaharScopedJITRun&) = delete;
 
 private:
     Dynarmic::A32::Jit* current;
+    bool previous_profile;
 };
 void AzaharRequestRunningJITToHalt() {
     unsigned active = 0;
@@ -109,7 +163,7 @@ public:
 
     std::optional<std::uint32_t> MemoryReadCode(VAddr vaddr) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_code_fetches;
         // A code fetch identifies where translation has reached, even when Run()
         // has yet to return. Limit output to the first 12 page changes per core.
@@ -140,28 +194,28 @@ public:
 
     std::uint8_t MemoryRead8(VAddr vaddr) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_reads;
 #endif
         return memory.Read8(vaddr);
     }
     std::uint16_t MemoryRead16(VAddr vaddr) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_reads;
 #endif
         return memory.Read16(vaddr);
     }
     std::uint32_t MemoryRead32(VAddr vaddr) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_reads;
 #endif
         return memory.Read32(vaddr);
     }
     std::uint64_t MemoryRead64(VAddr vaddr) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_reads;
 #endif
         return memory.Read64(vaddr);
@@ -169,28 +223,28 @@ public:
 
     void MemoryWrite8(VAddr vaddr, std::uint8_t value) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_writes;
 #endif
         memory.Write8(vaddr, value);
     }
     void MemoryWrite16(VAddr vaddr, std::uint16_t value) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_writes;
 #endif
         memory.Write16(vaddr, value);
     }
     void MemoryWrite32(VAddr vaddr, std::uint32_t value) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_writes;
 #endif
         memory.Write32(vaddr, value);
     }
     void MemoryWrite64(VAddr vaddr, std::uint64_t value) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::guest_writes;
 #endif
         memory.Write64(vaddr, value);
@@ -337,7 +391,7 @@ public:
 
     void AddTicks(std::uint64_t ticks) override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::tick_commits;
 #endif
         parent.GetTimer().AddTicks(ticks);
@@ -354,7 +408,7 @@ public:
     }
     std::uint64_t GetTicksRemaining() override {
 #ifdef IOS
-        if (AzaharProfile::Enabled())
+        if (gAzaharJITProfileRun)
             ++AzaharProfile::tick_queries;
 #endif
         const s64 ticks = parent.GetTimer().GetDowncount();
@@ -410,6 +464,11 @@ ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_,
         gAzaharJITTurboStartup.store(false, std::memory_order_relaxed);
         gAzaharJITHyper.store(false, std::memory_order_relaxed);
         gAzaharJITFullRunStarted.store(false, std::memory_order_relaxed);
+        gAzaharVideoStarted.store(false, std::memory_order_relaxed);
+        for (auto* value : {&gJITActive, &gJITEntered, &gJITReturned, &gJITLastCore, &gJITLastPC,
+                            &gJITCompiled, &gJITCleared, &gJITCacheUsed, &gJITCacheCapacity}) {
+            value->store(0, std::memory_order_relaxed);
+        }
     }
 #endif
     SetPageTable(memory.GetCurrentPageTable());
@@ -431,6 +490,11 @@ void ARM_Dynarmic::Run() {
 
 #ifdef IOS
 #if defined(__APPLE__) && defined(__aarch64__)
+    // Keep the selected page table alive and exclude cross-thread remaps until
+    // native execution returns. Same-thread SVC/memory callbacks are recursive.
+    auto fastmem_page_table = current_page_table;
+    auto fastmem_lock = fastmem_page_table ? fastmem_page_table->LockIOSFastmem()
+                                           : std::unique_lock<std::recursive_mutex>{};
     if (current_page_table) {
         if (const auto groups = current_page_table->SyncIOSFastmem()) {
             char message[120];
@@ -441,14 +505,14 @@ void ARM_Dynarmic::Run() {
         }
     }
 #endif
-    AzaharScopedJITRun active_jit{jit};
+    AzaharScopedJITRun active_jit{jit, GetID(), GetPC()};
     gAzaharJITBudgetActive = gAzaharJITFullRunStarted.load(std::memory_order_relaxed);
     if (gAzaharJITTurboStartup.load(std::memory_order_relaxed)) {
         // Experimental direct startup: maintain timer limits and the JIT halt
         // bridge. Only the obsolete instruction-by-instruction probes are skipped.
         const bool first_run = !gAzaharJITFullRunStarted.exchange(true, std::memory_order_relaxed);
         gAzaharJITBudgetActive = true;
-        const bool video_started = LibRetro::HasSubmittedSoftwareFrame();
+        const bool video_started = AzaharVideoStarted();
         gAzaharJITBudgetCap = gAzaharJITHyper.load(std::memory_order_relaxed)
                                   ? HyperJitCap(video_started)
                                   : PostStartupJitCap(video_started, true);
@@ -463,7 +527,7 @@ void ARM_Dynarmic::Run() {
         // After the proven startup workaround, use longer native JIT runs in
         // Fast Dispatch mode. Keep cycle counting and safe-exit requests active.
         // GetTicksRemaining still respects the scheduler's next event.
-        const bool video_started = LibRetro::HasSubmittedSoftwareFrame();
+        const bool video_started = AzaharVideoStarted();
         gAzaharJITBudgetCap =
             gAzaharJITHyper.load(std::memory_order_relaxed)
                 ? HyperJitCap(video_started)
@@ -608,6 +672,11 @@ void ARM_Dynarmic::Step() {
         LibRetro::DisplayMessage("JIT27TRACE Dynarmic::Step entered");
     }
 #if defined(__APPLE__) && defined(__aarch64__)
+    // Keep the selected page table alive and exclude cross-thread remaps until
+    // native execution returns. Same-thread SVC/memory callbacks are recursive.
+    auto fastmem_page_table = current_page_table;
+    auto fastmem_lock = fastmem_page_table ? fastmem_page_table->LockIOSFastmem()
+                                           : std::unique_lock<std::recursive_mutex>{};
     if (current_page_table) {
         if (const auto groups = current_page_table->SyncIOSFastmem()) {
             char message[120];
@@ -618,7 +687,7 @@ void ARM_Dynarmic::Step() {
         }
     }
 #endif
-    AzaharScopedJITRun active_step{jit};
+    AzaharScopedJITRun active_step{jit, GetID(), GetPC()};
     gAzaharJITBudgetActive = gAzaharJITFullRunStarted.load(std::memory_order_relaxed);
 #endif
     jit->Step();
@@ -800,6 +869,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     gAzaharJITTurboStartup.store(!IOSJitUseStartupProbes(jit_mode), std::memory_order_relaxed);
     gAzaharJITHyper.store(hyper_mode, std::memory_order_relaxed);
     config.optimizations = SelectIOSJitOptimizations(config.optimizations, jit_mode);
+    ConfigureAzaharCacheEvent(config);
     if (IOSJitDirectMemory(jit_mode) && current_page_table) {
         // Experimental mapped-RAM fast path. Unmapped regions and exclusive
         // accesses continue to use the existing memory system callbacks.

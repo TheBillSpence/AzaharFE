@@ -1184,8 +1184,7 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
 
         // Never mark a failed or timed-out fence as completed.
 #ifdef IOS
-        const vk::Result result =
-            device.waitForFences(1, &fence, VK_TRUE, IOSGPU::WaitNanoseconds);
+        const vk::Result result = device.waitForFences(1, &fence, VK_TRUE, IOSGPU::WaitNanoseconds);
         if (result != vk::Result::eSuccess) {
             IOSGPU::FailAndPark(IOSGPU::Failure::FenceWait, signal_value);
         }

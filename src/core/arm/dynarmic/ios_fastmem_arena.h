@@ -4,6 +4,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
@@ -64,8 +65,7 @@ public:
             return;
         }
         const auto group = guest_page / GroupPages;
-        if (valid[group]) {
-            valid[group] = 0;
+        if (valid[group].exchange(0, std::memory_order_acq_rel)) {
             --mapped_groups;
         }
         if (!dirty[group]) {
@@ -74,7 +74,9 @@ public:
         }
     }
     void Reset() {
-        valid.fill(0);
+        for (auto& guard : valid) {
+            guard.store(0, std::memory_order_release);
+        }
         mapped_groups = 0;
         retry_pending.clear();
         retry_poll = 0;
@@ -113,6 +115,7 @@ public:
         if (!std::is_sorted(pending.begin(), pending.end())) {
             std::sort(pending.begin(), pending.end());
         }
+        pending.erase(std::unique(pending.begin(), pending.end()), pending.end());
         std::size_t i = 0;
         while (i < pending.size()) {
             const auto group = pending[i];
@@ -159,8 +162,9 @@ public:
                 for (auto k = i; k < end; ++k) {
                     aliased[pending[k]] = 1;
                     if (writable) {
-                        valid[pending[k]] = 1;
-                        ++mapped_groups;
+                        if (!valid[pending[k]].exchange(1, std::memory_order_release)) {
+                            ++mapped_groups;
+                        }
                     }
                 }
                 if (!writable) {
@@ -238,7 +242,9 @@ private:
     }
 
     std::uintptr_t base = 0;
-    std::array<std::uint8_t, Groups> valid{};
+    static_assert(std::atomic<std::uint8_t>::is_always_lock_free);
+    static_assert(sizeof(std::atomic<std::uint8_t>) == 1);
+    std::array<std::atomic<std::uint8_t>, Groups> valid{};
     std::array<std::uint8_t, Groups> dirty{};
     std::array<std::uint8_t, Groups> aliased{};
     std::size_t mapped_groups = 0;
