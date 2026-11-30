@@ -11,6 +11,9 @@
 #ifdef HAVE_LIBRETRO
 #include "citra_libretro/libretro_vk.h"
 #endif
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
+#endif
 
 MICROPROFILE_DEFINE(Vulkan_WaitForWorker, "Vulkan", "Wait for worker", MP_RGB(255, 192, 192));
 MICROPROFILE_DEFINE(Vulkan_Submit, "Vulkan", "Submit Exectution", MP_RGB(255, 192, 255));
@@ -80,6 +83,13 @@ void Scheduler::WaitWorker() {
     MICROPROFILE_SCOPE(Vulkan_WaitForWorker);
     DispatchWork();
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (!WaitDispatchedWorkFor(std::chrono::duration_cast<std::chrono::milliseconds>(
+            IOSGPU::WaitLimit))) {
+        IOSGPU::FailAndPark(IOSGPU::Failure::WorkerDrain, CurrentTick());
+    }
+    IOSGPU::Check();
+#else
     // Ensure the queue is drained.
     {
         std::unique_lock ql{queue_mutex};
@@ -89,6 +99,7 @@ void Scheduler::WaitWorker() {
     // Now wait for execution to finish.
     // This needs to be done in the same order as WorkerThread.
     std::scoped_lock el{execution_mutex};
+#endif
 }
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
@@ -121,6 +132,9 @@ void Scheduler::Wait(u64 tick) {
 }
 
 void Scheduler::DispatchWork() {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    IOSGPU::Check();
+#endif
     if (!use_worker_thread || chunk->Empty()) {
         return;
     }
@@ -132,7 +146,11 @@ void Scheduler::DispatchWork() {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         // Only apply backpressure when a slow worker has accumulated a backlog.
         constexpr std::size_t max_queued_chunks = 64;
-        event_cv.wait(ql, [this] { return work_queue.size() < max_queued_chunks; });
+        if (!event_cv.wait_for(ql, IOSGPU::WaitLimit,
+                               [this] { return work_queue.size() < max_queued_chunks; })) {
+            ql.unlock();
+            IOSGPU::FailAndPark(IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+        }
 #endif
         work_queue.push(std::move(chunk));
     }
@@ -210,6 +228,7 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     // Bound outstanding GPU submissions (not emulated FPS). Normal frames
     // never wait while the GPU keeps up; preserve asynchronous overlap.
+    IOSGPU::Check();
     constexpr u64 max_pending_submissions = 8;
     const u64 tick = master_semaphore->CurrentTick();
     if (tick > max_pending_submissions &&
@@ -218,6 +237,9 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
     }
 #endif
     const u64 signal_value = master_semaphore->NextTick();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    IOSGPU::queued_tick.store(signal_value, std::memory_order_relaxed);
+#endif
 
     on_submit();
 

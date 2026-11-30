@@ -960,10 +960,11 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 - (void)azaharEmulatorDidFail:(NSString *)message {
     if (self.leavingGame || self.restartPending) return;
-    self.status.text = @"Game could not start";
+    BOOL gpuHalted = [message hasPrefix:@"GPU session halted"];
+    self.status.text = gpuHalted ? @"GPU halted; reopen AzaharFE" : @"Game could not start";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Azahar"
         message:message preferredStyle:UIAlertControllerStyleAlert];
-    if (self.previousOptions) {
+    if (self.previousOptions && !gpuHalted) {
         NSDictionary *previous = self.previousOptions;
         [alert addAction:[UIAlertAction actionWithTitle:@"Retry previous session settings" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
             self.previousOptions = nil;

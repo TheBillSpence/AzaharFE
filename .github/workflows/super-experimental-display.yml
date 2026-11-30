@@ -49,6 +49,11 @@ jobs:
           xcrun clang++ -framework Foundation "$RUNNER_TEMP/save-test.o" "$RUNNER_TEMP/save-transfer.o" -o "$RUNNER_TEMP/save-test"
           "$RUNNER_TEMP/save-test"
 
+      - name: Test terminal GPU failure latch and diagnostics
+        run: |
+          xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
+          "$RUNNER_TEMP/gpu-health"
+
       - name: Test raster workgroup
         run: |
           xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/raster_work.cpp -o "$RUNNER_TEMP/raster-work"
@@ -238,7 +243,7 @@ jobs:
           set -euo pipefail
           dylib="$(find build-ios-libretro -name 'azahar_libretro*.dylib' -print -quit)"
           test -n "$dylib"
-          for sym in azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer azahar_ios_vk_present_frame azahar_ios_vk_present_extent azahar_ios_vk_present_stage azahar_ios_vk_set_async_present azahar_ios_vk_separate_present_queue azahar_ios_vk_presented_count azahar_ios_vk_set_presentation_suspended azahar_ios_vk_shader_status; do
+          for sym in azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer azahar_ios_vk_present_frame azahar_ios_vk_present_extent azahar_ios_vk_present_stage azahar_ios_vk_set_async_present azahar_ios_vk_separate_present_queue azahar_ios_vk_presented_count azahar_ios_vk_set_presentation_suspended azahar_ios_vk_shader_status azahar_ios_vk_gpu_status; do
             if ! xcrun nm -gU "$dylib" | grep -E "(^|[[:space:]])_${sym}$"; then
               echo "::error::MoltenVK interface export is missing: $sym"
               exit 1

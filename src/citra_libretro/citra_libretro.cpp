@@ -25,6 +25,9 @@
 #endif
 #ifdef ENABLE_VULKAN
 #include "citra_libretro/libretro_vk.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
+#endif
 #endif
 #include "video_core/renderer_software/renderer_software.h"
 #include "video_core/video_core.h"
@@ -251,6 +254,9 @@ static void UpdateSettings() {
  * libretro callback; Called every game tick.
  */
 void retro_run() {
+#if defined(IOS) && defined(ENABLE_VULKAN)
+    Vulkan::IOSGPU::Check();
+#endif
     if (!emu_instance->game_loaded) {
         // Game failed to load (e.g. encrypted ROM, bad path).
         // Present an empty frame so RetroArch doesn't hang.
@@ -333,6 +339,9 @@ void retro_run() {
     uint64_t completed_slices = 0;
 #endif
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
+#if defined(IOS) && defined(ENABLE_VULKAN)
+        Vulkan::IOSGPU::Check();
+#endif
 #ifdef IOS
         if (emu_instance->should_stop && emu_instance->should_stop(completed_slices)) {
             return;

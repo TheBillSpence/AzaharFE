@@ -131,6 +131,8 @@ static std::atomic<bool> sJITProbeFailed{false};
     std::atomic<uint64_t> _videoCallbacks;
     decltype(&azahar_ios_vk_present_stage) _vkPresentStage;
     decltype(&azahar_ios_vk_shader_status) _vkShaderStatus;
+    decltype(&azahar_ios_vk_gpu_status) _vkGPUStatus;
+    std::atomic<bool> _gpuFailureReported;
     decltype(&azahar_ios_vk_set_presentation_suspended) _vkSuspendPresentation;
     NSObject *_playSession;
     BOOL _receivedFirstVideo;
@@ -200,6 +202,7 @@ static std::atomic<bool> sJITProbeFailed{false};
 - (void)runGameAtURL:(NSURL *)url;
 - (BOOL)startVulkanRenderer;
 - (void)runLoadedGame;
+- (void)recordGPUStatus;
 - (void)replaceAudioWithSampleRate:(double)rate;
 - (void)updateAudioForSampleRate:(double)rate epoch:(uint64_t)epoch retries:(unsigned)retries;
 - (void)reportJITStage:(NSString *)message;
@@ -330,6 +333,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     _requestJITHalt = nullptr;
     _vkPresentStage = nullptr;
     _vkShaderStatus = nullptr;
+    _vkGPUStatus = nullptr;
+    _gpuFailureReported.store(false);
     _vkSuspendPresentation = nullptr;
     _gameplayMonitoring.store(false);
     _gameplayPhase.store(0);
@@ -424,6 +429,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             return NO;
         }
         _stopping.store(false);
+        _gpuFailureReported.store(false);
         _paused.store(false);
         _audioEpoch.store(0);
         _audioInterrupted.store(false);
@@ -492,6 +498,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             _requestJITHalt = nullptr;
             _vkPresentStage = nullptr;
             _vkShaderStatus = nullptr;
+            _vkGPUStatus = nullptr;
             _vkSuspendPresentation = nullptr;
             if (_libraryHandle) {
                 [self writeDiagnostic:@"LIFECYCLE closing core library"];
@@ -534,6 +541,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (host->_playSession != session) return;
         }
         if (host->_stopping.load() || !host->_waitingForFirstFrame.load()) return;
+        [host recordGPUStatus];
+        if (host->_gpuFailureReported.load()) return;
         {
             const uint64_t slices = host->_completedSlices.load();
             if (host->_paused.load()) {
@@ -624,6 +633,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 dlsym(_libraryHandle, "azahar_ios_vk_present_stage"));
             _vkShaderStatus = reinterpret_cast<decltype(_vkShaderStatus)>(
                 dlsym(_libraryHandle, "azahar_ios_vk_shader_status"));
+            _vkGPUStatus = reinterpret_cast<decltype(_vkGPUStatus)>(
+                dlsym(_libraryHandle, "azahar_ios_vk_gpu_status"));
             _vkSuspendPresentation = reinterpret_cast<decltype(_vkSuspendPresentation)>(
                 dlsym(_libraryHandle, "azahar_ios_vk_set_presentation_suspended"));
             if (_vkSuspendPresentation) _vkSuspendPresentation(_paused.load());
@@ -835,6 +846,33 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         values[7], values[8], values[9], values[10], values[11], values[12], values[13]]];
 }
 
+- (void)recordGPUStatus {
+    std::uint64_t values[8] = {};
+    {
+        std::unique_lock<std::mutex> lock(_jitBridgeMutex, std::try_to_lock);
+        if (!lock.owns_lock() || !_vkGPUStatus || !_vkGPUStatus(values, 8)) return;
+    }
+    [self writeDiagnostic:[NSString stringWithFormat:
+        @"GPU27TRACE failure=%llu failedTick=%llu queued=%llu submitted=%llu completed=%llu waiting=%llu submitStage=%llu acquireDeferred=%llu",
+        (unsigned long long)values[0], (unsigned long long)values[1],
+        (unsigned long long)values[2], (unsigned long long)values[3],
+        (unsigned long long)values[4], (unsigned long long)values[5],
+        (unsigned long long)values[6], (unsigned long long)values[7]]];
+    if (values[0] && !_gpuFailureReported.exchange(true)) {
+        _audioSessionRunning.store(false);
+        _audioEpoch.fetch_add(1);
+        _input.Enable(false);
+        dispatch_async(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
+        NSString *message = [NSString stringWithFormat:
+            @"GPU session halted (reason %llu, tick %llu). A graphics operation failed or timed out. The core and GPU resources are retained for safety. Export diagnostics, then force-close and reopen AzaharFE. Unsaved game progress may be lost.",
+            (unsigned long long)values[0], (unsigned long long)values[1]];
+        [self reportJITStage:message];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [self.delegate azaharEmulatorDidFail:message];
+        });
+    }
+}
+
 // Low-frequency observation only: never halt JIT, reset a GPU queue, or
 // destroy resources from a watchdog thread during an active gameplay stall.
 - (void)scheduleGameplayCheck:(NSObject *)session frames:(uint64_t)previous
@@ -843,9 +881,15 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
         AzaharEmulator *host = weakHost;
-        if (!host || !host->_gameplayMonitoring.load() || host->_stopping.load()) return;
+        if (!host || !host->_gameplayMonitoring.load()) return;
         @synchronized (AzaharEmulator.class) {
             if (host->_playSession != session) return;
+        }
+        if (host->_stopping.load()) {
+            [host recordGPUStatus];
+            if (host->_gameplayMonitoring.load() && !host->_gpuFailureReported.load())
+                [host scheduleGameplayCheck:session frames:previous videos:previousVideos misses:misses];
+            return;
         }
         const uint64_t frames = host->_returnedFrames.load();
         const uint64_t videos = host->_videoCallbacks.load();
@@ -869,6 +913,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 (unsigned long long)frames, (unsigned long long)videos,
                 (unsigned long long)(videos-previousVideos), (int)paused]];
             [host recordShaderStatus];
+            [host recordGPUStatus];
             if (count == 2) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     AzaharEmulator *current = weakHost;
@@ -879,7 +924,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         } else if (!stuck && misses >= 2) {
             [host writeDiagnostic:@"STALL27 worker progress resumed or session paused"];
         }
-        [host scheduleGameplayCheck:session frames:frames videos:videos misses:count];
+        if (!host->_gpuFailureReported.load())
+            [host scheduleGameplayCheck:session frames:frames videos:videos misses:count];
     });
 }
 
@@ -983,7 +1029,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         @"Metal surface: %u attempts, %u accepted queue presents (%.1f/s); not unique game frames or measured display scanout",
                         _metalAttempts, _metalSubmitted, _metalSubmitted / seconds]];
                 }
-                if (_vkRequested) [self recordShaderStatus];
+                if (_vkRequested) {
+                    [self recordShaderStatus];
+                    [self recordGPUStatus];
+                }
                 _metalAttempts = _metalSubmitted = 0;
                 _readbackAttempts = 0;
                 _readbackPending = 0;
@@ -1345,6 +1394,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 }
 
 - (void)requestJITHalt {
+    if (_gpuFailureReported.load()) return;
     // Keep the dynamic library loaded throughout the optional C callback.
     BOOL sent = NO;
     {

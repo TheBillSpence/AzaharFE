@@ -1,0 +1,85 @@
+// Copyright 2026 AzaharFE contributors
+// Licensed under GPLv3 or any later version.
+#pragma once
+
+#include <atomic>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <thread>
+
+namespace Vulkan::IOSGPU {
+
+enum class Failure : std::uint64_t {
+    TimelineWait = 1,
+    FenceWait,
+    QueueLock,
+    QueueSubmit,
+    WorkerDrain,
+    WorkerBackpressure,
+    DrawableAcquire,
+    Present,
+    DriverQuery,
+};
+
+inline constexpr auto WaitLimit = std::chrono::seconds(5);
+inline constexpr std::uint64_t WaitNanoseconds = 5'000'000'000ULL;
+
+// A terminal failure is never cleared in a live session. First failure wins.
+inline std::atomic<std::uint64_t> failure{0};
+inline std::atomic<std::uint64_t> queued_tick{0};
+inline std::atomic<std::uint64_t> submitted_tick{0};
+inline std::atomic<std::uint64_t> completed_tick{0};
+inline std::atomic<std::uint64_t> waiting_tick{0};
+inline std::atomic<std::uint64_t> submit_stage{0};
+inline std::atomic<std::uint64_t> acquire_deferred{0};
+
+inline void Latch(Failure reason, std::uint64_t tick = 0) {
+    std::uint64_t expected = 0;
+    const auto value = (tick << 8) | static_cast<std::uint64_t>(reason);
+    failure.compare_exchange_strong(expected, value, std::memory_order_release,
+                                    std::memory_order_relaxed);
+}
+
+inline bool Failed() {
+    return failure.load(std::memory_order_acquire) != 0;
+}
+
+// The GPU may still own resources on this stack. Do not unwind it, signal a
+// fabricated tick, unload the dylib, or destroy a live device. The independent
+// frontend watchdog reports this terminal state and asks the user to reopen.
+[[noreturn]] inline void Park() {
+    for (;;) {
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+    }
+}
+
+[[noreturn]] inline void FailAndPark(Failure reason, std::uint64_t tick = 0) {
+    Latch(reason, tick);
+    Park();
+}
+
+inline void Check() {
+    if (Failed()) {
+        Park();
+    }
+}
+
+// No driver calls or Vulkan locks: safe to sample while submission is stalled.
+inline bool Snapshot(std::uint64_t* values, std::size_t count) {
+    if (!values || count < 8) {
+        return false;
+    }
+    const auto fault = failure.load(std::memory_order_acquire);
+    values[0] = fault & 255;
+    values[1] = fault >> 8;
+    values[2] = queued_tick.load(std::memory_order_relaxed);
+    values[3] = submitted_tick.load(std::memory_order_relaxed);
+    values[4] = completed_tick.load(std::memory_order_relaxed);
+    values[5] = waiting_tick.load(std::memory_order_relaxed);
+    values[6] = submit_stage.load(std::memory_order_relaxed);
+    values[7] = acquire_deferred.load(std::memory_order_relaxed);
+    return true;
+}
+
+} // namespace Vulkan::IOSGPU

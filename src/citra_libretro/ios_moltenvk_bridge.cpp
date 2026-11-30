@@ -23,8 +23,33 @@
 #include <vulkan/vulkan_metal.h>
 #endif
 #include "libretro_vulkan.h"
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
 
 namespace {
+namespace GPU = Vulkan::IOSGPU;
+
+// Avoid holding an emulation thread forever waiting for another host queue owner.
+void LockGPUQueue(std::timed_mutex& mutex) {
+    GPU::Check();
+    if (!mutex.try_lock() && !mutex.try_lock_for(GPU::WaitLimit)) {
+        GPU::FailAndPark(GPU::Failure::QueueLock);
+    }
+    if (GPU::Failed()) {
+        mutex.unlock();
+        GPU::Park();
+    }
+}
+
+struct GPUQueueGuard {
+    explicit GPUQueueGuard(std::timed_mutex& mutex_) : mutex{mutex_} {
+        LockGPUQueue(mutex);
+    }
+    ~GPUQueueGuard() {
+        mutex.unlock();
+    }
+    std::timed_mutex& mutex;
+};
+
 #if defined(__APPLE__)
 // Observed by the gameplay watchdog. Never acquire a Vulkan lock to sample it.
 std::atomic<unsigned> present_stage{0};
@@ -151,7 +176,7 @@ void SetImage(void*, const retro_vulkan_image* image, unsigned num_semaphores, c
 }
 
 void LockQueue(void*) {
-    state.queue_mutex.lock();
+    LockGPUQueue(state.queue_mutex);
 }
 
 void UnlockQueue(void*) {
@@ -283,14 +308,9 @@ bool CopyOutput(StagingSlot& slot, unsigned width, unsigned height) {
             submit.commandBufferCount = 1;
             submit.pCommandBuffers = &command;
             {
-                std::unique_lock lock{state.queue_mutex, std::defer_lock};
-                if (!lock.try_lock_for(std::chrono::seconds(2))) {
-                    state.device_failed = true;
-                    return false;
-                }
+                GPUQueueGuard lock{state.queue_mutex};
                 if (vkQueueSubmit(state.queue, 1, &submit, slot.copied) != VK_SUCCESS) {
-                    state.device_failed = true;
-                    return false;
+                    GPU::FailAndPark(GPU::Failure::QueueSubmit);
                 }
             }
             slot.pending = true;
@@ -320,11 +340,11 @@ bool DrainStagingCopies() {
 
 bool WaitCopy(StagingSlot& slot, std::uint64_t timeout) {
     const auto result = vkWaitForFences(state.device, 1, &slot.copied, VK_TRUE, timeout);
-    if (result == VK_SUCCESS || result == VK_ERROR_DEVICE_LOST)
-        slot.pending = false;
-    if (result != VK_SUCCESS)
-        state.device_failed = true;
-    return result == VK_SUCCESS;
+    if (result != VK_SUCCESS) {
+        GPU::FailAndPark(GPU::Failure::FenceWait);
+    }
+    slot.pending = false;
+    return true;
 }
 
 bool ReadPixels(StagingSlot& slot, const void** pixels, std::size_t* pitch, bool* rgba) {
@@ -411,7 +431,7 @@ void AsyncPresentLoop() {
                 // queue in the same family, when supported, avoids contention
                 // with the emulation scheduler. The binary semaphore orders blit
                 // completion before presentation across either queue.
-                std::lock_guard queue_lock{state.presentation_queue == state.queue
+                GPUQueueGuard queue_lock{state.presentation_queue == state.queue
                                                ? state.queue_mutex
                                                : state.presentation_mutex};
                 async_worker_stage.store(8, std::memory_order_relaxed);
@@ -433,6 +453,9 @@ void AsyncPresentLoop() {
                 state.async_phase = AsyncPhase::Idle;
             } else {
                 state.async_phase = AsyncPhase::Failed;
+                if (result == VK_ERROR_DEVICE_LOST) {
+                    GPU::Latch(GPU::Failure::Present);
+                }
             }
         }
     }
@@ -520,11 +543,14 @@ void SubmitAsyncBlit(Context::PresentSlot* slot, Context::PresentSlot* next, VkS
     async_submit_stage.store(6, std::memory_order_relaxed);
     VkResult result;
     {
-        std::lock_guard lock{state.queue_mutex};
+        GPUQueueGuard lock{state.queue_mutex};
         async_submit_stage.store(7, std::memory_order_relaxed);
         result = vkQueueSubmit(state.queue, 1, &submit, slot->fence);
     }
     CompleteAsyncBlit(slot, next, result == VK_SUCCESS);
+    if (result != VK_SUCCESS) {
+        GPU::FailAndPark(GPU::Failure::QueueSubmit);
+    }
 }
 
 void DestroySwapchain() {
@@ -544,7 +570,7 @@ bool CreateSwapchain(unsigned width, unsigned height) {
         return false;
     if (state.swapchain) {
         // Resizing is rare. Never release drawable resources still owned by the GPU.
-        std::lock_guard lock{state.queue_mutex};
+        GPUQueueGuard lock{state.queue_mutex};
         if (vkQueueWaitIdle(state.queue) != VK_SUCCESS)
             return false;
         if (state.presentation_queue != state.queue &&
@@ -839,8 +865,8 @@ extern "C" void azahar_ios_vk_begin_present(void* opaque_scheduler) {
         azahar_ios_vk_flush_render(present_scheduler);
     }
     if (!defer_present && !state.device_failed &&
-        !azahar_ios_vk_wait_dispatched(present_scheduler, 2000)) {
-        state.device_failed = true;
+        !azahar_ios_vk_wait_dispatched(present_scheduler, 5000)) {
+        GPU::FailAndPark(GPU::Failure::WorkerDrain);
     }
 }
 
@@ -857,6 +883,7 @@ extern "C" void azahar_ios_vk_end_present() {
 
 extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, const void** pixels,
                                             std::size_t* pitch, bool* rgba, bool asynchronous) {
+    GPU::Check();
     if (!pixels || !pitch || !rgba || !state.device || !state.image || state.device_failed ||
         width == 0 || height == 0 || width > 4096 || height > 4096 ||
         (state.image_format != VK_FORMAT_R8G8B8A8_UNORM &&
@@ -870,10 +897,8 @@ extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, con
         azahar_ios_vk_flush_render(present_scheduler);
     }
     if (present_scheduler && defer_present &&
-        !azahar_ios_vk_wait_dispatched(present_scheduler, 2000)) {
-        state.device_failed = true;
-        RequestAsyncStop();
-        return -1;
+        !azahar_ios_vk_wait_dispatched(present_scheduler, 5000)) {
+        GPU::FailAndPark(GPU::Failure::WorkerDrain);
     }
 #endif
 #if defined(__APPLE__)
@@ -927,7 +952,7 @@ extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, con
     }
     // First frame and compatibility mode keep the bounded blocking path.
     if (!asynchronous || !state.delivered) {
-        if (!WaitCopy(*free, 2'000'000'000ULL))
+        if (!WaitCopy(*free, GPU::WaitNanoseconds))
             return -1;
         ready = free;
     }
@@ -957,6 +982,7 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
                                            unsigned drawable_height, const float* rectangles,
                                            unsigned count) {
 #if defined(__APPLE__)
+    GPU::Check();
     const PresentStageScope stage_scope;
     present_stage.store(1, std::memory_order_relaxed);
     if (presentation_suspended.load(std::memory_order_acquire))
@@ -1041,6 +1067,21 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
     }
     if (index >= state.present_images.size())
         return -1;
+    // vkAcquireNextImageKHR can return before the acquire fence signals. Never
+    // put an unsignalled drawable wait in front of later renderer submissions.
+    // Keep ownership of this slot and retry the async Ready phase next frame.
+    {
+        const auto acquire_status = state.async_present
+            ? vkGetFenceStatus(state.device, slot->acquire_fence)
+            : vkWaitForFences(state.device, 1, &slot->acquire_fence, VK_TRUE, GPU::WaitNanoseconds);
+        if (state.async_present && acquire_status == VK_NOT_READY) {
+            GPU::acquire_deferred.fetch_add(1, std::memory_order_relaxed);
+            return 0;
+        }
+        if (acquire_status != VK_SUCCESS) {
+            GPU::FailAndPark(GPU::Failure::DrawableAcquire);
+        }
+    }
     present_stage.store(5, std::memory_order_relaxed);
     auto command = slot->command;
     if (vkResetCommandBuffer(command, 0) != VK_SUCCESS ||
@@ -1168,18 +1209,22 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
     present.pImageIndices = &index;
     present_stage.store(6, std::memory_order_relaxed);
     {
-        std::lock_guard lock{state.queue_mutex};
+        GPUQueueGuard lock{state.queue_mutex};
         present_stage.store(7, std::memory_order_relaxed);
-        if (vkQueueSubmit(state.queue, 1, &submit, slot->fence) != VK_SUCCESS)
-            return -1;
+        if (vkQueueSubmit(state.queue, 1, &submit, slot->fence) != VK_SUCCESS) {
+            GPU::FailAndPark(GPU::Failure::QueueSubmit);
+        }
     }
     slot->pending = true;
     // The submitted fence now covers consumption of the acquired semaphore.
     slot->acquisition_pending = false;
     present_stage.store(8, std::memory_order_relaxed);
-    std::lock_guard queue_lock{state.presentation_queue == state.queue ? state.queue_mutex
+    GPUQueueGuard queue_lock{state.presentation_queue == state.queue ? state.queue_mutex
                                                                        : state.presentation_mutex};
     const auto result = vkQueuePresentKHR(state.presentation_queue, &present);
+    if (result == VK_ERROR_DEVICE_LOST) {
+        GPU::FailAndPark(GPU::Failure::Present);
+    }
     if (result == VK_ERROR_OUT_OF_DATE_KHR) {
         state.rebuild_surface = true;
         return 0;
@@ -1233,8 +1278,10 @@ extern "C" void azahar_ios_vk_present_extent(unsigned* width, unsigned* height) 
 
 extern "C" void azahar_ios_vk_wait_graphics_idle() {
     if (state.device && state.queue) {
-        std::lock_guard lock{state.queue_mutex};
-        vkQueueWaitIdle(state.queue);
+        GPUQueueGuard lock{state.queue_mutex};
+        if (vkQueueWaitIdle(state.queue) != VK_SUCCESS) {
+            GPU::FailAndPark(GPU::Failure::DriverQuery);
+        }
     }
 }
 
@@ -1251,6 +1298,8 @@ extern "C" bool azahar_ios_vk_readback_failed() {
 }
 
 extern "C" bool azahar_ios_vk_drain_readback() {
+    if (GPU::Failed())
+        return false;
 #if defined(__APPLE__)
     if (!StopAsyncWorker())
         return false;
@@ -1275,6 +1324,7 @@ extern "C" bool azahar_ios_vk_drain_readback() {
 }
 
 extern "C" void azahar_ios_vk_shutdown() {
+    GPU::Check();
 #if defined(__APPLE__)
     // A blocked driver call must never outlive its core, swapchain or layer.
     while (!StopAsyncWorker())
@@ -1293,7 +1343,7 @@ extern "C" void azahar_ios_vk_shutdown() {
     }
 #endif
     if (state.device) {
-        std::lock_guard lock{state.queue_mutex};
+        GPUQueueGuard lock{state.queue_mutex};
         vkDeviceWaitIdle(state.device);
 #if defined(__APPLE__)
         DestroySwapchain();

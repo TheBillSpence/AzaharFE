@@ -23,12 +23,17 @@
 #include "core/frontend/emu_window.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #ifdef IOS
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
 
 #include <vk_mem_alloc.h>
 
 #if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+extern "C" bool azahar_ios_vk_gpu_status(std::uint64_t* values, std::size_t count) {
+    return Vulkan::IOSGPU::Snapshot(values, count);
+}
+
 extern "C" bool azahar_ios_vk_shader_status(unsigned* values, std::size_t count) {
     return Vulkan::IOSShaderTrace::Snapshot(values, count);
 }
@@ -60,7 +65,7 @@ extern "C" void azahar_ios_vk_schedule_combined(void* scheduler, void* blit, voi
             static_cast<VkSemaphore>(ready), static_cast<VkFence>(fence), tick);
         complete(slot, next, success);
         if (!success) {
-            UNREACHABLE_MSG("Combined iOS Vulkan submission failed");
+            Vulkan::IOSGPU::FailAndPark(Vulkan::IOSGPU::Failure::QueueSubmit, tick);
         }
     });
 }
@@ -927,18 +932,35 @@ MasterSemaphoreLibRetro::~MasterSemaphoreLibRetro() {
 }
 
 void MasterSemaphoreLibRetro::Refresh() {
+#ifdef IOS
+    IOSGPU::Check();
+#endif
     if (!timeline) {
         return;
     }
+#ifdef IOS
+    u64 counter = 0;
+    const auto result = instance.GetDevice().getSemaphoreCounterValueKHR(*timeline, &counter);
+    if (result != vk::Result::eSuccess) {
+        IOSGPU::FailAndPark(IOSGPU::Failure::DriverQuery);
+    }
+#else
     const u64 counter = instance.GetDevice().getSemaphoreCounterValueKHR(*timeline);
+#endif
     u64 known = gpu_tick.load(std::memory_order_relaxed);
     while (counter > known &&
            !gpu_tick.compare_exchange_weak(known, counter, std::memory_order_release,
                                            std::memory_order_relaxed)) {
     }
+#ifdef IOS
+    IOSGPU::completed_tick.store(KnownGpuTick(), std::memory_order_relaxed);
+#endif
 }
 
 void MasterSemaphoreLibRetro::Wait(u64 tick) {
+#ifdef IOS
+    IOSGPU::Check();
+#endif
     if (timeline) {
         if (IsFree(tick)) {
             return;
@@ -954,22 +976,44 @@ void MasterSemaphoreLibRetro::Wait(u64 tick) {
         };
 #ifdef IOS
         IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::TimelineWait};
-#endif
+        IOSGPU::waiting_tick.store(tick, std::memory_order_relaxed);
+        const auto result =
+            instance.GetDevice().waitSemaphoresKHR(&wait_info, IOSGPU::WaitNanoseconds);
+        if (result != vk::Result::eSuccess) {
+            IOSGPU::FailAndPark(IOSGPU::Failure::TimelineWait, tick);
+        }
+        IOSGPU::waiting_tick.store(0, std::memory_order_relaxed);
+#else
         const auto result =
             instance.GetDevice().waitSemaphoresKHR(&wait_info, std::numeric_limits<u64>::max());
         if (result != vk::Result::eSuccess) {
-            UNREACHABLE_MSG("iOS timeline wait failed: {}", vk::to_string(result));
+            UNREACHABLE_MSG("Timeline wait failed: {}", vk::to_string(result));
         }
+#endif
         Refresh();
         return;
     }
     std::unique_lock lock{free_mutex};
+#ifdef IOS
+    IOSGPU::waiting_tick.store(tick, std::memory_order_relaxed);
+    if (!free_cv.wait_for(lock, IOSGPU::WaitLimit, [this, tick] { return IsFree(tick); })) {
+        lock.unlock();
+        IOSGPU::FailAndPark(IOSGPU::Failure::FenceWait, tick);
+    }
+    IOSGPU::waiting_tick.store(0, std::memory_order_relaxed);
+    IOSGPU::Check();
+#else
     free_cv.wait(lock, [this, tick] { return gpu_tick.load(std::memory_order_relaxed) >= tick; });
+#endif
 }
 
 bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::CommandBuffer blit,
                                              vk::Semaphore acquired, vk::Semaphore ready,
                                              vk::Fence fence, u64 tick) {
+#ifdef IOS
+    IOSGPU::Check();
+    IOSGPU::submit_stage.store(1, std::memory_order_relaxed);
+#endif
     render.end();
     const std::array<vk::Semaphore, 2> signals{*timeline, ready};
     const std::array<u64, 2> values{tick, 0};
@@ -1011,7 +1055,16 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
             }
         }
     } lock;
+#ifdef IOS
+    IOSGPU::submit_stage.store(2, std::memory_order_relaxed);
+#endif
     const vk::Result result = vk::Queue{vulkan_intf->queue}.submit(count, submits.data(), fence);
+#ifdef IOS
+    if (result == vk::Result::eSuccess) {
+        IOSGPU::submitted_tick.store(tick, std::memory_order_relaxed);
+    }
+    IOSGPU::submit_stage.store(0, std::memory_order_relaxed);
+#endif
     if (result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "iOS GPU timeline submit failed: {}", vk::to_string(result));
         return false;
@@ -1027,6 +1080,9 @@ bool MasterSemaphoreLibRetro::SubmitCombined(vk::CommandBuffer render, vk::Comma
 
 void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wait,
                                          vk::Semaphore signal, u64 signal_value) {
+#ifdef IOS
+    IOSGPU::Check();
+#endif
     if (!vulkan_intf) {
         LOG_ERROR(Render_Vulkan, "LibRetro Vulkan interface not available for command submission");
         return;
@@ -1034,7 +1090,11 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
 
     if (timeline) {
         if (!SubmitTimeline(cmdbuf, {}, {}, {}, {}, signal_value)) {
-            UNREACHABLE_MSG("iOS Vulkan timeline submission failed");
+#ifdef IOS
+            IOSGPU::FailAndPark(IOSGPU::Failure::QueueSubmit, signal_value);
+#else
+            UNREACHABLE_MSG("Vulkan timeline submission failed");
+#endif
         }
         return;
     }
@@ -1056,6 +1116,9 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
     };
 
     // Use LibRetro's queue coordination
+#ifdef IOS
+    IOSGPU::submit_stage.store(1, std::memory_order_relaxed);
+#endif
     if (vulkan_intf->lock_queue) {
         vulkan_intf->lock_queue(vulkan_intf->handle);
     }
@@ -1063,7 +1126,20 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
     try {
         // Submit with fence for internal resource tracking
         vk::Queue queue{vulkan_intf->queue};
+#ifdef IOS
+        IOSGPU::submit_stage.store(2, std::memory_order_relaxed);
+        const auto result = queue.submit(1, &submit_info, fence);
+        if (result != vk::Result::eSuccess) {
+            if (vulkan_intf->unlock_queue) {
+                vulkan_intf->unlock_queue(vulkan_intf->handle);
+            }
+            IOSGPU::FailAndPark(IOSGPU::Failure::QueueSubmit, signal_value);
+        }
+        IOSGPU::submitted_tick.store(signal_value, std::memory_order_relaxed);
+        IOSGPU::submit_stage.store(0, std::memory_order_relaxed);
+#else
         queue.submit(submit_info, fence);
+#endif
 
         if (vulkan_intf->unlock_queue) {
             vulkan_intf->unlock_queue(vulkan_intf->handle);
@@ -1106,17 +1182,29 @@ void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {
             wait_queue.pop();
         }
 
-        // Wait for fence (blocks only this background thread)
+        // Never mark a failed or timed-out fence as completed.
+#ifdef IOS
+        const vk::Result result =
+            device.waitForFences(1, &fence, VK_TRUE, IOSGPU::WaitNanoseconds);
+        if (result != vk::Result::eSuccess) {
+            IOSGPU::FailAndPark(IOSGPU::Failure::FenceWait, signal_value);
+        }
+        IOSGPU::Check();
+#else
         const vk::Result result = device.waitForFences(fence, true, UINT64_MAX);
         if (result != vk::Result::eSuccess) {
-            LOG_ERROR(Render_Vulkan, "Fence wait failed: {}", vk::to_string(result));
+            UNREACHABLE_MSG("Fence wait failed: {}", vk::to_string(result));
         }
+#endif
 
         // Reset fence and return to pool
         device.resetFences(fence);
 
         // Update GPU tick - signals main thread's Wait()
         gpu_tick.store(signal_value, std::memory_order_release);
+#ifdef IOS
+        IOSGPU::completed_tick.store(signal_value, std::memory_order_relaxed);
+#endif
 
         // Return fence to pool
         {
