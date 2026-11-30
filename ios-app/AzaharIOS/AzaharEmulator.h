@@ -9,6 +9,7 @@
 - (void)azaharEmulatorDidChangeJITStatus:(NSString *)status;
 - (void)azaharEmulatorDidMeasureFPS:(double)fps jitActive:(BOOL)jitActive;
 @optional
+- (void)azaharEmulator:(AzaharEmulator *)emulator didPrecompilePipelines:(NSUInteger)completed total:(NSUInteger)total;
 - (void)azaharEmulatorDidPresentMetalFrameWidth:(unsigned)width height:(unsigned)height;
 - (void)azaharEmulatorDidFinish:(AzaharEmulator *)emulator;
 @end

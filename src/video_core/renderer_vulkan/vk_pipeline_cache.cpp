@@ -12,6 +12,9 @@
 #include "common/microprofile.h"
 #include "common/scope_exit.h"
 #include "common/settings.h"
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/environment.h"
+#endif
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "video_core/pica/shader_setup.h"
@@ -166,6 +169,13 @@ void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
 #endif
     LoadDriverPipelineDiskCache(stop_loading, callback);
     LoadDiskCache(stop_loading, callback);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (!stop_loading && Settings::values.use_disk_shader_cache &&
+        LibRetro::FetchVariable("AzaharShaderPrecompile", "on") == "on") {
+        curr_disk_cache->PrecompileCachedPipelines(callback);
+        pipeline_workers.WaitForRequests();
+    }
+#endif
     if (flag_set) {
         QueueClearCacheLoadFlag(GetProgramID());
     }

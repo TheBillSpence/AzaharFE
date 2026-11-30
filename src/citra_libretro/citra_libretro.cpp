@@ -547,9 +547,20 @@ static bool do_load_game() {
     if (Settings::values.use_disk_shader_cache) {
 #ifdef IOS
         if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Vulkan) {
+            const bool precompile =
+                LibRetro::FetchVariable("AzaharShaderPrecompile", "on") == "on";
+            if (precompile) {
+                LibRetro::DisplayMessage("SHADER27_PROGRESS 0 0");
+            }
             LibRetro::DisplayMessage("SHADER27 preparing cached Vulkan shaders");
             Core::System::GetInstance().GPU().Renderer().Rasterizer()->LoadDefaultDiskResources(
                 false, [](auto, std::size_t current, std::size_t total, const std::string& stage) {
+                    if (stage == "Pipeline precompile") {
+                        const auto progress = "SHADER27_PROGRESS " + std::to_string(current) + " " +
+                                              std::to_string(total);
+                        LibRetro::DisplayMessage(progress.c_str());
+                        return;
+                    }
                     if (current != 0 && current != total &&
                         current % std::max<std::size_t>(1, total / 10) != 0) {
                         return;

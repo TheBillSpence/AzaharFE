@@ -16,6 +16,13 @@ int main() {
         assert([AZLaunchOptions(game)[@"AzaharShaderJIT"] isEqual:@"on"]);
         assert([AZChoices(@"AzaharJITSpeed") containsObject:@"hyperfp"]);
         assert([AZLaunchOptions(game)[@"citra_use_disk_shader_cache"] isEqual:@"enabled"]);
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"AzaharShaderPrecompile"];
+        assert([AZLaunchOptions(game)[@"AzaharShaderPrecompile"] isEqual:@"on"]);
+        AZSetValue(@"AzaharShaderPrecompile", @"off", game);
+        assert([AZLaunchOptions(game)[@"AzaharShaderPrecompile"] isEqual:@"off"]);
+        assert([AZLaunchOptions(game)[@"citra_use_disk_shader_cache"] isEqual:@"enabled"]);
+        AZSetValue(@"AzaharShaderPrecompile", nil, game);
+        assert([AZLaunchOptions(game)[@"AzaharShaderPrecompile"] isEqual:@"on"]);
         assert([AZLaunchOptions(game)[@"AzaharAsyncShaders"] isEqual:@"off"]);
         AZSetValue(@"citra_use_disk_shader_cache", @"disabled", game);
         assert([AZLaunchOptions(game)[@"citra_use_disk_shader_cache"] isEqual:@"disabled"]);

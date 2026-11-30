@@ -4,6 +4,7 @@ NSArray<NSString *> *AZOptionKeys(void) {
     return @[@"AzaharJITPreset", @"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile",
              @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"citra_graphics_api", @"citra_resolution_factor",
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
+             @"AzaharShaderPrecompile",
              @"AzaharAsyncShaders", @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
@@ -17,7 +18,8 @@ NSString *AZOptionTitle(NSString *key) {
              @"citra_resolution_factor":@"Output resolution",
              @"citra_layout_option":@"Screen layout",
              @"citra_swap_screen":@"Primary screen",
-             @"citra_use_disk_shader_cache":@"Shader precompilation / cache",
+             @"citra_use_disk_shader_cache":@"Shader disk cache",
+             @"AzaharShaderPrecompile":@"Shader precompilation",
              @"AzaharAsyncShaders":@"Async shader compilation",
              @"AzaharVulkanReadback":@"Vulkan framebuffer readback",
              @"AzaharPresentation":@"Vulkan presentation", @"AzaharLandscapeLayout":@"Landscape layout",
@@ -31,6 +33,7 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharJITSpeed"]) return @[@"fast", @"fastmem", @"fastmemfp", @"hyper", @"hyperfp", @"turbo", @"direct", @"linked", @"safe"];
     if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"]) return @[@"off", @"on"];
     if ([key isEqual:@"citra_use_disk_shader_cache"]) return @[@"enabled", @"disabled"];
+    if ([key isEqual:@"AzaharShaderPrecompile"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharPresentation"]) return @[@"metal", @"metal_sync", @"readback"];
     if ([key isEqual:@"AzaharLandscapeLayout"]) return @[@"corner", @"stacked", @"top_only"];
     if ([key isEqual:@"AzaharTouchSize"]) return @[@"30", @"15", @"20", @"25", @"35", @"40", @"45", @"50", @"55", @"60"];

@@ -1168,6 +1168,19 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     NSString *text = [NSString stringWithUTF8String:message->msg];
                     if ([text hasPrefix:@"JIT27TRACE "]) {
                         [self reportJITStage:text];
+                    } else if ([text hasPrefix:@"SHADER27_PROGRESS "]) {
+                        [self writeDiagnostic:text];
+                        NSArray<NSString *> *counts = [[text substringFromIndex:[@"SHADER27_PROGRESS " length]] componentsSeparatedByString:@" "];
+                        if (counts.count == 2) {
+                            NSUInteger completed = (NSUInteger)MAX(0, counts[0].longLongValue);
+                            NSUInteger total = (NSUInteger)MAX(0, counts[1].longLongValue);
+                            dispatch_async(dispatch_get_main_queue(), ^{
+                                id<AzaharEmulatorDelegate> delegate = self.delegate;
+                                if (!self->_stopping.load() && [delegate respondsToSelector:@selector(azaharEmulator:didPrecompilePipelines:total:)]) {
+                                    [delegate azaharEmulator:self didPrecompilePipelines:MIN(completed,total) total:total];
+                                }
+                            });
+                        }
                     } else if ([text hasPrefix:@"SHADER27 "]) {
                         [self reportJITStage:[text substringFromIndex:9]];
                     } else if ([text hasPrefix:@"PERF27 "] || [text hasPrefix:@"SUPER27 "] ||

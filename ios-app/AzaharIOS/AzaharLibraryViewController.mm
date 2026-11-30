@@ -407,6 +407,9 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 @property (nonatomic) BOOL audioInterrupted;
 @property (nonatomic) BOOL leavingNavigation;
 @property (nonatomic, strong) UILabel *status;
+@property (nonatomic, strong) UIView *shaderProgressPanel;
+@property (nonatomic, strong) UILabel *shaderProgressLabel;
+@property (nonatomic, strong) UIProgressView *shaderProgress;
 @property (nonatomic, strong) UIView *compactToolbar;
 @property (nonatomic, strong) UIButton *compactBack;
 @property (nonatomic, strong) UIButton *compactDisplay;
@@ -540,6 +543,41 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     self.compactStop = [self compactButton:@"Stop" symbol:nil action:@selector(stopGame) label:@"Stop game"];
     [self.compactStop setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
     [self.view bringSubviewToFront:self.status];
+    // Loading-only bottom panel. Keep the gameplay geometry unchanged.
+    self.shaderProgressPanel = [UIView new];
+    self.shaderProgressPanel.backgroundColor = AZPanel();
+    self.shaderProgressPanel.layer.cornerRadius = 12;
+    self.shaderProgressPanel.hidden = YES;
+    self.shaderProgressPanel.userInteractionEnabled = NO;
+    self.shaderProgressPanel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.shaderProgressLabel = MakeLabel(@"Preparing cached shaders…", 13);
+    self.shaderProgressLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+    self.shaderProgressLabel.adjustsFontForContentSizeCategory = YES;
+    self.shaderProgressLabel.numberOfLines = 0;
+    self.shaderProgressLabel.textAlignment = NSTextAlignmentCenter;
+    self.shaderProgressLabel.translatesAutoresizingMaskIntoConstraints = NO;
+    self.shaderProgress = [[UIProgressView alloc] initWithProgressViewStyle:UIProgressViewStyleDefault];
+    self.shaderProgress.progressTintColor = AZBlue();
+    self.shaderProgress.trackTintColor = [UIColor.whiteColor colorWithAlphaComponent:0.18];
+    self.shaderProgress.accessibilityLabel = @"Shader precompilation progress";
+    self.shaderProgress.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.shaderProgressPanel addSubview:self.shaderProgressLabel];
+    [self.shaderProgressPanel addSubview:self.shaderProgress];
+    [self.view addSubview:self.shaderProgressPanel];
+    UILayoutGuide *loadingSafe = self.view.safeAreaLayoutGuide;
+    [NSLayoutConstraint activateConstraints:@[
+        [self.shaderProgressPanel.leadingAnchor constraintEqualToAnchor:loadingSafe.leadingAnchor constant:16],
+        [self.shaderProgressPanel.trailingAnchor constraintEqualToAnchor:loadingSafe.trailingAnchor constant:-16],
+        [self.shaderProgressPanel.bottomAnchor constraintEqualToAnchor:loadingSafe.bottomAnchor constant:-12],
+        [self.shaderProgressLabel.topAnchor constraintEqualToAnchor:self.shaderProgressPanel.topAnchor constant:10],
+        [self.shaderProgressLabel.leadingAnchor constraintEqualToAnchor:self.shaderProgressPanel.leadingAnchor constant:12],
+        [self.shaderProgressLabel.trailingAnchor constraintEqualToAnchor:self.shaderProgressPanel.trailingAnchor constant:-12],
+        [self.shaderProgress.topAnchor constraintEqualToAnchor:self.shaderProgressLabel.bottomAnchor constant:8],
+        [self.shaderProgress.leadingAnchor constraintEqualToAnchor:self.shaderProgressPanel.leadingAnchor constant:12],
+        [self.shaderProgress.trailingAnchor constraintEqualToAnchor:self.shaderProgressPanel.trailingAnchor constant:-12],
+        [self.shaderProgress.heightAnchor constraintEqualToConstant:6],
+        [self.shaderProgress.bottomAnchor constraintEqualToAnchor:self.shaderProgressPanel.bottomAnchor constant:-12]
+    ]];
     [self refreshControllerVisibility];
 }
 
@@ -702,6 +740,8 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 - (void)startSessionWithOptions:(NSDictionary<NSString *, NSString *> *)options {
     [self.screen resetPresentation];
     self.status.text = @"Starting game…";
+    self.shaderProgressPanel.hidden = YES;
+    self.shaderProgress.progress = 0;
     self.host = [AzaharEmulator new];
     self.host.delegate = self;
     self.circlePad.host = self.host;
@@ -884,6 +924,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     self.restartPending = NO;
     self.pendingOptions = nil;
     self.leavingGame = YES;
+    self.shaderProgressPanel.hidden = YES;
     self.status.text = @"Stopping game and releasing core…";
     [self.host setInputEnabled:NO];
     [self.circlePad centerStick];
@@ -933,6 +974,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 - (void)azaharEmulatorDidRenderImage:(UIImage *)image {
     if (self.leavingGame || self.restartPending) return;
+    self.shaderProgressPanel.hidden = YES;
     self.previousOptions = nil;
     [self.screen displayFrame:image];
     // FPS callback updates the status once per second.
@@ -940,11 +982,25 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 - (void)azaharEmulatorDidPresentMetalFrameWidth:(unsigned)width height:(unsigned)height {
     if (self.leavingGame || self.restartPending) return;
+    self.shaderProgressPanel.hidden = YES;
     [self.screen displayMetalWidth:width height:height];
+}
+
+- (void)azaharEmulator:(AzaharEmulator *)emulator didPrecompilePipelines:(NSUInteger)completed total:(NSUInteger)total {
+    if (emulator != self.host || self.leavingGame || self.restartPending) return;
+    self.shaderProgressPanel.hidden = NO;
+    [self.view bringSubviewToFront:self.shaderProgressPanel];
+    float fraction = total ? (float)completed / (float)total : 0;
+    [self.shaderProgress setProgress:fraction animated:NO];
+    self.shaderProgressLabel.text = total ? [NSString stringWithFormat:@"Precompiling shaders · %lu/%lu pipelines · %.0f%%",
+        (unsigned long)completed, (unsigned long)total, fraction*100] : @"Reading cached shaders…";
 }
 
 - (void)azaharEmulatorDidChangeJITStatus:(NSString *)status {
     if (self.leavingGame || self.restartPending) return;
+    if ([status isEqual:@"cached shader preparation finished"] || [status hasPrefix:@"6/7 "] || [status containsString:@"retrying with Software"]) {
+        self.shaderProgressPanel.hidden = YES;
+    }
     self.status.text = status;
     self.navigationItem.prompt = [AzaharEmulator sessionJITStatus];
 }
@@ -960,6 +1016,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
 - (void)azaharEmulatorDidFail:(NSString *)message {
     if (self.leavingGame || self.restartPending) return;
+    self.shaderProgressPanel.hidden = YES;
     BOOL gpuHalted = [message hasPrefix:@"GPU session halted"];
     self.status.text = gpuHalted ? @"GPU halted; reopen AzaharFE" : @"Game could not start";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Azahar"

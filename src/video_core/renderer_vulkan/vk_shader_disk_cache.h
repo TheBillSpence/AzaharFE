@@ -42,6 +42,9 @@ public:
 
     /// Waits until the pipelines queued while loading the cache are built
     void WaitLoadCachedPipelines();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    void PrecompileCachedPipelines(const VideoCore::DiskResourceLoadCallback& callback);
+#endif
 
     u64 GetProgramID() const {
         return title_id;

@@ -2,6 +2,10 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include <chrono>
+#include <thread>
+#endif
 #include "common/common_paths.h"
 #include "common/file_util.h"
 #include "common/scm_rev.h"
@@ -268,6 +272,42 @@ GraphicsPipeline* ShaderDiskCache::GetPipeline(const PipelineInfo& info) {
 
     return it.value().get();
 }
+
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+void ShaderDiskCache::PrecompileCachedPipelines(
+    const VideoCore::DiskResourceLoadCallback& callback) {
+    // Parse the entire disk cache before scheduling any builds: a malformed
+    // entry must not destroy pipelines referenced by outstanding worker jobs.
+    const std::size_t total = graphics_pipelines.size();
+    if (callback) {
+        callback(VideoCore::LoadCallbackStage::Build, 0, total, "Pipeline precompile");
+    }
+    if (total == 0) {
+        return;
+    }
+    for (auto& [hash, pipeline] : graphics_pipelines) {
+        if (!pipeline->IsDone()) {
+            pipeline->TryBuild(true);
+        }
+    }
+    std::size_t previous = 0;
+    for (;;) {
+        std::size_t completed = 0;
+        for (auto& [hash, pipeline] : graphics_pipelines) {
+            completed += pipeline->IsDone() ? 1 : 0;
+        }
+        if (completed != previous && callback) {
+            callback(VideoCore::LoadCallbackStage::Build, completed, total,
+                     "Pipeline precompile");
+        }
+        if (completed == total) {
+            break;
+        }
+        previous = completed;
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    }
+}
+#endif
 
 void ShaderDiskCache::WaitLoadCachedPipelines() {
     for (GraphicsPipeline* const pipeline : loaded_cached_pipelines) {
@@ -1466,12 +1506,17 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
                 parent.instance, parent.renderpass_cache, info, parent.driver_pipeline_cache,
                 *parent.pipeline_layout, shaders, &parent.pipeline_workers);
 
+#if !defined(IOS) || !defined(HAVE_LIBRETRO)
             // The cached shaders are compiled above, so a pipeline that is not built yet was queued
             if (!it_pl.value()->TryBuild(false)) {
                 loaded_cached_pipelines.push_back(it_pl.value().get());
             }
-
-            LOG_DEBUG(Render_Vulkan, "    built.");
+#else
+            // iOS builds cached pipelines only after successful parsing and
+            // only when startup precompilation is enabled. Otherwise BindPipeline
+            // builds the cached pipeline on first use.
+            LOG_DEBUG(Render_Vulkan, "    cached pipeline descriptor loaded.");
+#endif
 
         } else {
             MALFORMED_DISK_CACHE;
