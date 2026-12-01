@@ -162,7 +162,7 @@ PipelineCache::~PipelineCache() {
 
 void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
                               const VideoCore::DiskResourceLoadCallback& callback) {
-    const bool flag_set = SetCacheLoadFlag(GetProgramID());
+    const bool flag_set = !stop_loading && SetCacheLoadFlag(GetProgramID());
 #ifdef IOS
     shader_workers.WaitForRequests();
     pipeline_workers.WaitForRequests();
@@ -288,8 +288,8 @@ void PipelineCache::LoadDriverPipelineDiskCache(
         }
     };
 
-    // Try to load existing pipeline cache if disk cache is enabled and directories exist
-    if (!Settings::values.use_disk_shader_cache || !EnsureDirectories()) {
+    // A failed/interrupted cache load must be able to create an empty driver cache.
+    if (stop_loading || !Settings::values.use_disk_shader_cache || !EnsureDirectories()) {
         load_cache(false);
         return;
     }

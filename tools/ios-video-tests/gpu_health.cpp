@@ -24,4 +24,8 @@ int main() {
     assert(values[0] == 1 && values[1] == 14);
     assert(values[2] == 21 && values[3] == 20 && values[4] == 13);
     assert(values[5] == 14 && values[6] == 2 && values[7] == 5);
+    GPU::ResetCompletedSessionCounters();
+    assert(GPU::Snapshot(values, 8));
+    assert(GPU::Failed() && values[0] == 1 && values[1] == 14);
+    for (unsigned i = 2; i < 8; ++i) assert(values[i] == 0);
 }

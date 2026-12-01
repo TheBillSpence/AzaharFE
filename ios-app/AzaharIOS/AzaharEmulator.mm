@@ -126,6 +126,8 @@ static std::atomic<bool> sJITProbeFailed{false};
     std::atomic<bool> _jitPending;
     std::atomic<uint64_t> _completedSlices;
     std::atomic<bool> _waitingForFirstFrame;
+    std::atomic<unsigned> _startupPhase;
+    std::atomic<bool> _startupMonitoring;
     std::atomic<bool> _gameplayMonitoring;
     std::atomic<unsigned> _gameplayPhase;
     std::atomic<uint64_t> _returnedFrames;
@@ -210,6 +212,7 @@ static std::atomic<bool> sJITProbeFailed{false};
 - (void)reportJITStage:(NSString *)message;
 - (BOOL)shouldStopAfterSlices:(uint64_t)slices;
 - (void)requestJITHalt;
+- (void)scheduleStartupCheck:(NSObject *)session previousPhase:(unsigned)previousPhase;
 @end
 
 static bool AzaharEnvironment(unsigned command, void *data) {
@@ -339,6 +342,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     _vkGPUStatus = nullptr;
     _gpuFailureReported.store(false);
     _vkSuspendPresentation = nullptr;
+    _startupPhase.store(0);
+    _startupMonitoring.store(false);
     _gameplayMonitoring.store(false);
     _gameplayPhase.store(0);
     _returnedFrames.store(0);
@@ -458,6 +463,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _playSession = [NSObject new];
         _completedSlices.store(0);
         _waitingForFirstFrame.store(false);
+        _startupPhase.store(1);
+        _startupMonitoring.store(true);
         _receivedFirstVideo = NO;
         _deliveredImages.store(0, std::memory_order_relaxed);
         @synchronized (self) { _lastMessage = nil; }
@@ -479,21 +486,43 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         sessionNumber = ++sSessionNumber;
     }
 
+    [self scheduleStartupCheck:_playSession previousPhase:0];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        [self writeDiagnostic:[NSString stringWithFormat:
-            @"LIFECYCLE session %llu launch options=%@", sessionNumber, self.launchOptions]];
-        [self writeDiagnostic:@"LIFECYCLE opening core library"];
-        NSError *loadError = nil;
-        if ([self loadLibrary:&loadError]) {
-            [self writeDiagnostic:@"LIFECYCLE core library opened"];
-            [self runGameAtURL:url];
-        } else if (!_stopping.load()) {
-            NSString *message = loadError.localizedDescription ?: @"Unable to load core.";
+        // A dedicated native thread owns the libretro session. Its thread-local
+        // JIT/Vulkan state must be destroyed before dlclose and a new session.
+        std::thread worker;
+        try {
+            worker = std::thread([self, url, sessionNumber] {
+                @autoreleasepool {
+                    [self writeDiagnostic:[NSString stringWithFormat:
+                        @"LIFECYCLE session %llu launch options=%@", sessionNumber, self.launchOptions]];
+                    [self writeDiagnostic:@"LIFECYCLE opening core library"];
+                    [self reportJITStage:@"Opening core library…"];
+                    NSError *loadError = nil;
+                    if ([self loadLibrary:&loadError]) {
+                        _startupPhase.store(2);
+                        [self writeDiagnostic:@"LIFECYCLE core library opened"];
+                        [self runGameAtURL:url];
+                    } else if (!_stopping.load()) {
+                        NSString *message = loadError.localizedDescription ?: @"Unable to load core.";
+                        dispatch_async(dispatch_get_main_queue(), ^{
+                            if (!self->_stopping.load()) [self.delegate azaharEmulatorDidFail:message];
+                        });
+                    }
+                    _startupMonitoring.store(false);
+                    [self writeDiagnostic:@"LIFECYCLE native worker exiting"];
+                }
+            });
+        } catch (const std::exception& ex) {
+            _startupMonitoring.store(false);
+            NSString *message = [NSString stringWithFormat:@"Unable to create emulation thread: %s", ex.what()];
+            [self writeDiagnostic:message];
             dispatch_async(dispatch_get_main_queue(), ^{
                 if (!self->_stopping.load()) [self.delegate azaharEmulatorDidFail:message];
             });
         }
-        [self writeDiagnostic:@"LIFECYCLE worker exiting; releasing audio and core library"];
+        if (worker.joinable()) worker.join();
+        [self writeDiagnostic:@"LIFECYCLE native worker joined; releasing audio and core library"];
         dispatch_sync(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
         {
             // No stop callback may outlive the dynamic library containing it.
@@ -527,6 +556,32 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         });
     });
     return YES;
+}
+
+- (void)scheduleStartupCheck:(NSObject *)session previousPhase:(unsigned)previousPhase {
+    __weak AzaharEmulator *weakHost = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 8 * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        AzaharEmulator *host = weakHost;
+        if (!host || !host->_startupMonitoring.load() || host->_stopping.load()) return;
+        @synchronized (AzaharEmulator.class) {
+            if (host->_playSession != session) return;
+        }
+        unsigned phase = host->_startupPhase.load();
+        if (phase == previousPhase) {
+            [host writeDiagnostic:[NSString stringWithFormat:
+                @"STARTUP27 slow startup phase=%u; previous core released before launch", phase]];
+            [host recordGPUStatus];
+            [host recordJITStatus];
+            // Precompilation can legitimately take time. Never interrupt it
+            // or unload the library from this watchdog.
+            if (phase != 5 && phase != 6) {
+                [host reportJITStage:[NSString stringWithFormat:
+                    @"Startup stalled at phase %u. Export diagnostics if it does not resume.", phase]];
+            }
+        }
+        [host scheduleStartupCheck:session previousPhase:phase];
+    });
 }
 
 - (void)scheduleFirstFrameCheckForSession:(NSObject *)session
@@ -603,6 +658,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
 
         if (_stopping.load()) return;
+        _startupPhase.store(3);
         _setEnvironment(AzaharEnvironment);
         _vkStart = reinterpret_cast<decltype(_vkStart)>(
             dlsym(_libraryHandle, "azahar_ios_vk_start"));
@@ -659,13 +715,16 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         struct retro_game_info game = {};
         game.path = url.fileSystemRepresentation;
         while (!_stopping.load()) {
+            _startupPhase.store(4);
             [self reportJITStage:@"4/7 Calling retro_init"];
             _initCore();
+            _startupPhase.store(5);
             [self reportJITStage:@"5/7 Core initialized; loading game"];
             BOOL loaded = _loadGame(&game);
             BOOL retrySoftware = _vkRequested && (!loaded || ![self startVulkanRenderer]);
             NSString *failure = nil;
             if (!retrySoftware && loaded) {
+                _startupMonitoring.store(false);
                 [self reportJITStage:@"6/7 Game loaded; starting first frame"];
                 [self runLoadedGame];
                 [self writeDiagnostic:@"LIFECYCLE stopping audio"];
@@ -721,6 +780,9 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 _lastMessage = nil;
             }
             @synchronized (AzaharEmulator.class) { _playSession = [NSObject new]; }
+            _startupPhase.store(4);
+            _startupMonitoring.store(true);
+            [self scheduleStartupCheck:_playSession previousPhase:0];
             _completedSlices.store(0);
             _vkRequested = false;
             _vkNegotiation = nullptr;
@@ -831,6 +893,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 asynchronous && _vkSetAsyncPresent ? @"async" : @"sync",
                 _vkSeparatePresentQueue && _vkSeparatePresentQueue() ? @"separate" : @"shared"]];
         }
+        _startupPhase.store(6);
         _vkRenderCallback.context_reset();
         return _vkGameLoaded();
     } catch (const std::exception& ex) {

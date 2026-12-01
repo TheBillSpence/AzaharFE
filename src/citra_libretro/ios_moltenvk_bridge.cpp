@@ -1396,5 +1396,6 @@ extern "C" void azahar_ios_vk_shutdown() {
     state.image_format = VK_FORMAT_UNDEFINED;
     state.pixels.clear();
     state.interface = {};
+    GPU::ResetCompletedSessionCounters();
 }
 #endif

@@ -45,6 +45,17 @@ inline bool Failed() {
     return failure.load(std::memory_order_acquire) != 0;
 }
 
+// Only after every graphics worker and device has been destroyed. A latched
+// failure is never cleared here; callers must not reuse a failed live session.
+inline void ResetCompletedSessionCounters() {
+    queued_tick.store(0, std::memory_order_relaxed);
+    submitted_tick.store(0, std::memory_order_relaxed);
+    completed_tick.store(0, std::memory_order_relaxed);
+    waiting_tick.store(0, std::memory_order_relaxed);
+    submit_stage.store(0, std::memory_order_relaxed);
+    acquire_deferred.store(0, std::memory_order_relaxed);
+}
+
 // The GPU may still own resources on this stack. Do not unwind it, signal a
 // fabricated tick, unload the dylib, or destroy a live device. The independent
 // frontend watchdog reports this terminal state and asks the user to reopen.

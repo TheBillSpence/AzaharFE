@@ -166,6 +166,11 @@ void RasterizerVulkan::LoadDefaultDiskResources(
         LOG_WARNING(Render_Vulkan,
                     "Last load of the shader cache of title_id={:016X} crashed, not loading it",
                     program_id);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        // An interrupted warmup must still leave a usable runtime cache manager.
+        pipeline_cache.SetProgramID(program_id);
+        pipeline_cache.LoadCache(true, callback);
+#endif
     } else {
         pipeline_cache.SetProgramID(program_id);
         pipeline_cache.LoadCache(stop_loading, callback);

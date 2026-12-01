@@ -544,11 +544,15 @@ static bool do_load_game() {
     Core::System::GetInstance().GetAppLoader().ReadProgramId(program_id);
     Core::System::GetInstance().GPU().ApplyPerProgramSettings(program_id);
 
-    if (Settings::values.use_disk_shader_cache) {
+    if (Settings::values.use_disk_shader_cache
+#ifdef IOS
+        || Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Vulkan
+#endif
+    ) {
 #ifdef IOS
         if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Vulkan) {
-            const bool precompile =
-                LibRetro::FetchVariable("AzaharShaderPrecompile", "on") == "on";
+            const bool precompile = Settings::values.use_disk_shader_cache &&
+                                    LibRetro::FetchVariable("AzaharShaderPrecompile", "on") == "on";
             if (precompile) {
                 LibRetro::DisplayMessage("SHADER27_PROGRESS 0 0");
             }

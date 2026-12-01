@@ -401,6 +401,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 @property (nonatomic) BOOL settingsOpen;
 @property (nonatomic) BOOL restartPending;
 @property (nonatomic) BOOL leavingGame;
+@property (nonatomic) BOOL teardownDelayed;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *settingsSnapshot;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *previousOptions;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *pendingOptions;
@@ -594,7 +595,9 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 }
 
 - (void)compactBackPressed {
-    [self.navigationController popViewControllerAnimated:YES];
+    // Back and Stop must share the same teardown path. Detaching a live Metal
+    // layer during a pending acquire/present can strand the old GPU session.
+    [self stopGame];
 }
 
 - (void)updateCompactNavigation:(BOOL)landscape {
@@ -728,18 +731,22 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     [super viewDidAppear:animated];
     [(AZNavigationController *)self.navigationController lockGameplayGestures];
     [self refreshControllerVisibility];
-    if (self.started) {
-        [self maybeStartRestart];
-        [self refreshInput];
-        return;
-    }
+    [self startInitialSessionIfReady];
+    [self maybeStartRestart];
+    [self refreshInput];
+}
+
+- (void)startInitialSessionIfReady {
+    if (self.started || self.leavingGame || !self.viewIfLoaded.window ||
+        self.navigationController.topViewController != self ||
+        UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
     self.started = YES;
     [self startSessionWithOptions:AZLaunchOptions(self.game)];
 }
 
 - (void)startSessionWithOptions:(NSDictionary<NSString *, NSString *> *)options {
     [self.screen resetPresentation];
-    self.status.text = @"Starting game…";
+    self.status.text = @"Opening emulator session…";
     self.shaderProgressPanel.hidden = YES;
     self.shaderProgress.progress = 0;
     self.host = [AzaharEmulator new];
@@ -785,10 +792,15 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     [self.host setAudioInterrupted:NO];
     [self.host refreshAudioRoute];
     [self refreshControllerVisibility];
+    [self startInitialSessionIfReady];
     [self maybeStartRestart];
     [self refreshInput];
     // UIKit can deliver the notification before the final active/window state.
-    dispatch_async(dispatch_get_main_queue(), ^{ [self refreshInput]; });
+    dispatch_async(dispatch_get_main_queue(), ^{
+        [self startInitialSessionIfReady];
+        [self maybeStartRestart];
+        [self refreshInput];
+    });
 }
 - (void)audioInterrupted:(NSNotification *)note {
     if (!NSThread.isMainThread) {
@@ -920,10 +932,19 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 }
 
 - (void)stopGame {
-    if (self.leavingGame) return;
+    if (self.leavingGame) {
+        // A second Back is an explicit escape from a genuinely stalled teardown.
+        // The core retains ownership and the library still blocks new launches.
+        if (self.teardownDelayed && self.navigationController.topViewController == self && self.host &&
+            [AzaharEmulator hasActiveSession]) {
+            [self.navigationController popViewControllerAnimated:YES];
+        }
+        return;
+    }
     self.restartPending = NO;
     self.pendingOptions = nil;
     self.leavingGame = YES;
+    self.teardownDelayed = NO;
     self.shaderProgressPanel.hidden = YES;
     self.status.text = @"Stopping game and releasing core…";
     [self.host setInputEnabled:NO];
@@ -938,14 +959,16 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     __weak AzaharGameViewController *weakSelf = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
         AzaharGameViewController *strongSelf = weakSelf;
-        if (strongSelf.leavingGame && strongSelf.host)
+        if (strongSelf.leavingGame && strongSelf.host) {
+            strongSelf.teardownDelayed = YES;
             strongSelf.status.text = @"Core still stopping. Back can return to library; launching stays blocked until teardown finishes.";
+        }
     });
 }
 
 - (void)viewWillDisappear:(BOOL)animated {
     [super viewWillDisappear:animated];
-    [self.host setPaused:YES];
+    if (!self.leavingGame) [self.host setPaused:YES];
     [self.host setInputEnabled:NO];
     [self.circlePad centerStick];
     self.leavingNavigation = self.isMovingFromParentViewController || self.navigationController.isBeingDismissed;
