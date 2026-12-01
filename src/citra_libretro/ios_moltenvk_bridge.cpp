@@ -1302,10 +1302,15 @@ extern "C" bool azahar_ios_vk_drain_readback() {
     if (GPU::Failed())
         return false;
 #if defined(__APPLE__)
+    // Shutdown stops speculative acquisition before waiting for any existing
+    // submissions. Keep the layer alive until every acquired image is safe.
+    presentation_suspended.store(true, std::memory_order_release);
+    present_stage.store(20, std::memory_order_relaxed);
     if (!StopAsyncWorker())
         return false;
     for (auto& slot : state.present_slots) {
         if (slot.acquisition_pending) {
+            present_stage.store(21, std::memory_order_relaxed);
             const auto acquire =
                 vkWaitForFences(state.device, 1, &slot.acquire_fence, VK_TRUE, 1'000'000'000ULL);
             if (acquire != VK_SUCCESS && acquire != VK_ERROR_DEVICE_LOST)
@@ -1314,6 +1319,7 @@ extern "C" bool azahar_ios_vk_drain_readback() {
         }
         if (!slot.pending)
             continue;
+        present_stage.store(22, std::memory_order_relaxed);
         const auto result =
             vkWaitForFences(state.device, 1, &slot.fence, VK_TRUE, 1'000'000'000ULL);
         if (result != VK_SUCCESS && result != VK_ERROR_DEVICE_LOST)
@@ -1321,12 +1327,21 @@ extern "C" bool azahar_ios_vk_drain_readback() {
         slot.pending = false;
     }
 #endif
-    return DrainStagingCopies();
+#if defined(__APPLE__)
+    present_stage.store(23, std::memory_order_relaxed);
+#endif
+    const bool drained = DrainStagingCopies();
+#if defined(__APPLE__)
+    if (drained) present_stage.store(0, std::memory_order_relaxed);
+#endif
+    return drained;
 }
 
 extern "C" void azahar_ios_vk_shutdown() {
     GPU::Check();
 #if defined(__APPLE__)
+    presentation_suspended.store(true, std::memory_order_release);
+    present_stage.store(20, std::memory_order_relaxed);
     // A blocked driver call must never outlive its core, swapchain or layer.
     while (!StopAsyncWorker())
         std::this_thread::sleep_for(std::chrono::milliseconds(10));
@@ -1334,6 +1349,7 @@ extern "C" void azahar_ios_vk_shutdown() {
         for (auto& slot : state.present_slots) {
             if (!slot.acquisition_pending)
                 continue;
+            present_stage.store(21, std::memory_order_relaxed);
             VkResult result;
             do {
                 result = vkWaitForFences(state.device, 1, &slot.acquire_fence, VK_TRUE,
@@ -1345,8 +1361,15 @@ extern "C" void azahar_ios_vk_shutdown() {
 #endif
     if (state.device) {
         GPUQueueGuard lock{state.queue_mutex};
-        vkDeviceWaitIdle(state.device);
+    #if defined(__APPLE__)
+        present_stage.store(24, std::memory_order_relaxed);
+    #endif
+        const auto idle = vkDeviceWaitIdle(state.device);
+        if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
+            GPU::FailAndPark(GPU::Failure::DriverQuery);
+        }
 #if defined(__APPLE__)
+        present_stage.store(25, std::memory_order_relaxed);
         DestroySwapchain();
         for (auto& slot : state.present_slots) {
             vkDestroySemaphore(state.device, slot.acquired, nullptr);
@@ -1377,6 +1400,7 @@ extern "C" void azahar_ios_vk_shutdown() {
     state.async_slot = state.async_next = nullptr;
     state.async_index = 0;
     accepted_presentations.store(0, std::memory_order_relaxed);
+    present_stage.store(0, std::memory_order_relaxed);
 #endif
     if (state.instance)
         vkDestroyInstance(state.instance, nullptr);

@@ -5,6 +5,7 @@
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include <chrono>
 #include <thread>
+#include "citra_libretro/environment.h"
 #endif
 #include "common/common_paths.h"
 #include "common/file_util.h"
@@ -285,27 +286,45 @@ void ShaderDiskCache::PrecompileCachedPipelines(
     if (total == 0) {
         return;
     }
+    // Bound the amount of work queued ahead. Stop can abandon unstarted
+    // warmup work, but never destroy a pipeline with a live compiler task.
+    constexpr std::size_t batch_size = 8;
+    std::vector<GraphicsPipeline*> pending;
+    pending.reserve(batch_size);
+    std::size_t completed = 0;
+    auto drain_batch = [&] {
+        std::size_t previous = completed;
+        for (;;) {
+            std::size_t ready = 0;
+            for (auto* pipeline : pending) {
+                ready += pipeline->IsDone() ? 1 : 0;
+            }
+            if (completed + ready != previous && callback) {
+                callback(VideoCore::LoadCallbackStage::Build, completed + ready, total,
+                         "Pipeline precompile");
+            }
+            previous = completed + ready;
+            if (ready == pending.size()) {
+                completed += ready;
+                pending.clear();
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        }
+    };
     for (auto& [hash, pipeline] : graphics_pipelines) {
+        if (LibRetro::IsStopRequested()) {
+            break;
+        }
         if (!pipeline->IsDone()) {
             pipeline->TryBuild(true);
         }
+        pending.push_back(pipeline.get());
+        if (pending.size() == batch_size) {
+            drain_batch();
+        }
     }
-    std::size_t previous = 0;
-    for (;;) {
-        std::size_t completed = 0;
-        for (auto& [hash, pipeline] : graphics_pipelines) {
-            completed += pipeline->IsDone() ? 1 : 0;
-        }
-        if (completed != previous && callback) {
-            callback(VideoCore::LoadCallbackStage::Build, completed, total,
-                     "Pipeline precompile");
-        }
-        if (completed == total) {
-            break;
-        }
-        previous = completed;
-        std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    }
+    drain_batch();
 }
 #endif
 

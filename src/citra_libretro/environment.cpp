@@ -262,6 +262,11 @@ void SetVFSCallback(struct retro_vfs_interface_info* vfs_iface_info) {
 #endif
 
 #ifdef IOS
+bool IsStopRequested() {
+    bool requested = false;
+    return environ_cb && environ_cb(GetStopRequested, &requested) && requested;
+}
+
 FrameStopCallback GetFrameStopHandler() {
     FrameStopCallback callback = nullptr;
     return environ_cb(GetFrameStopCallback, &callback) ? callback : nullptr;

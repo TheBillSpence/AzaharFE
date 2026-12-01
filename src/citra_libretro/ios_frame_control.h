@@ -7,6 +7,7 @@ namespace LibRetro {
 // Private environment query. Older or third-party frontends may decline.
 constexpr unsigned GetFrameStopCallback = RETRO_ENVIRONMENT_PRIVATE | 0x415a;
 constexpr unsigned GetAcceptedVideoFrame = RETRO_ENVIRONMENT_PRIVATE | 0x415b;
+constexpr unsigned GetStopRequested = RETRO_ENVIRONMENT_PRIVATE | 0x415c;
 enum class ReadbackRecovery { Continue, RetrySoftware, ReportFailure };
 
 constexpr ReadbackRecovery CheckReadback(unsigned failures, bool received_video) {

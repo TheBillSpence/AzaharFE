@@ -961,7 +961,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
         AzaharGameViewController *strongSelf = weakSelf;
         if (strongSelf.leavingGame && strongSelf.host) {
             strongSelf.teardownDelayed = YES;
-            strongSelf.status.text = @"Core still stopping. Back can return to library; launching stays blocked until teardown finishes.";
+            strongSelf.status.text = @"Shutdown delayed. Back returns to library. If blocked, export logs and reopen AzaharFE.";
         }
     });
 }
@@ -1020,6 +1020,11 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 }
 
 - (void)azaharEmulatorDidChangeJITStatus:(NSString *)status {
+    if (self.leavingGame && [status hasPrefix:@"STOP27 "]) {
+        self.teardownDelayed = YES;
+        self.status.text = [status substringFromIndex:7];
+        return;
+    }
     if (self.leavingGame || self.restartPending) return;
     if ([status isEqual:@"cached shader preparation finished"] || [status hasPrefix:@"6/7 "] || [status containsString:@"retrying with Software"]) {
         self.shaderProgressPanel.hidden = YES;

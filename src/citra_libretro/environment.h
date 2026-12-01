@@ -134,6 +134,7 @@ void SetVFSCallback(struct retro_vfs_interface_info* vfs_iface_info);
 
 #ifdef IOS
 FrameStopCallback GetFrameStopHandler();
+bool IsStopRequested();
 bool CanUseJIT();
 #endif
 

@@ -127,6 +127,8 @@ static std::atomic<bool> sJITProbeFailed{false};
     std::atomic<uint64_t> _completedSlices;
     std::atomic<bool> _waitingForFirstFrame;
     std::atomic<unsigned> _startupPhase;
+    std::atomic<unsigned> _shutdownPhase;
+    std::atomic<bool> _shutdownDelayed;
     std::atomic<bool> _startupMonitoring;
     std::atomic<bool> _gameplayMonitoring;
     std::atomic<unsigned> _gameplayPhase;
@@ -213,6 +215,7 @@ static std::atomic<bool> sJITProbeFailed{false};
 - (BOOL)shouldStopAfterSlices:(uint64_t)slices;
 - (void)requestJITHalt;
 - (void)scheduleStartupCheck:(NSObject *)session previousPhase:(unsigned)previousPhase;
+- (void)scheduleShutdownCheck:(NSObject *)session elapsed:(unsigned)elapsed;
 @end
 
 static bool AzaharEnvironment(unsigned command, void *data) {
@@ -269,7 +272,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 + (NSString *)sessionJITStatus {
     AzaharEmulator *host = sCurrentEmulator;
     if (host) {
-        if (host->_stopping.load()) return @"Game stopping";
+        if (host->_stopping.load()) return host->_shutdownDelayed.load() ? @"Stop blocked — reopen app" : @"Game stopping";
         if (host->_guestRan.load()) return @"JIT is active";
         return host->_jitPending.load() ? @"Checking JIT…" : @"JIT is inactive";
     }
@@ -343,6 +346,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     _gpuFailureReported.store(false);
     _vkSuspendPresentation = nullptr;
     _startupPhase.store(0);
+    _shutdownPhase.store(0);
+    _shutdownDelayed.store(false);
     _startupMonitoring.store(false);
     _gameplayMonitoring.store(false);
     _gameplayPhase.store(0);
@@ -437,6 +442,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             return NO;
         }
         _stopping.store(false);
+        _shutdownPhase.store(0);
+        _shutdownDelayed.store(false);
         _gpuFailureReported.store(false);
         _paused.store(false);
         _audioEpoch.store(0);
@@ -522,8 +529,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             });
         }
         if (worker.joinable()) worker.join();
+        _shutdownPhase.store(6);
         [self writeDiagnostic:@"LIFECYCLE native worker joined; releasing audio and core library"];
         dispatch_sync(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
+        _shutdownPhase.store(7);
         {
             // No stop callback may outlive the dynamic library containing it.
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
@@ -540,6 +549,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self writeDiagnostic:@"LIFECYCLE core library closed"];
             }
         }
+        _shutdownPhase.store(8);
         [self writeDiagnostic:@"LIFECYCLE session teardown finished; library launch may resume"];
         @synchronized (self) {
             if (_diagnosticsFile) fclose(_diagnosticsFile);
@@ -556,6 +566,44 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         });
     });
     return YES;
+}
+
+- (void)scheduleShutdownCheck:(NSObject *)session elapsed:(unsigned)elapsed {
+    __weak AzaharEmulator *weakHost = self;
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
+                   dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+        AzaharEmulator *host = weakHost;
+        if (!host || !host->_stopping.load() || host->_shutdownPhase.load() >= 8) return;
+        @synchronized (AzaharEmulator.class) {
+            if (sCurrentEmulator != host || host->_playSession != session) return;
+        }
+        const unsigned phase = host->_shutdownPhase.load();
+        unsigned metalStage = 0;
+        {
+            std::unique_lock<std::mutex> lock(host->_jitBridgeMutex, std::try_to_lock);
+            if (lock.owns_lock() && host->_vkPresentStage) metalStage = host->_vkPresentStage();
+        }
+        NSArray<NSString *> *phases = @[@"waiting for emulation or startup", @"stopping audio",
+            @"draining Metal/Vulkan", @"unloading game", @"deinitializing core",
+            @"destroying graphics device", @"joining worker / releasing audio",
+            @"closing core library"];
+        NSString *stage = phases[MIN(phase, 7u)];
+        [host writeDiagnostic:[NSString stringWithFormat:
+            @"STOP27 elapsed=%u phase=%u (%@) metalStage=%u startupPhase=%u gameplayPhase=%u",
+            elapsed, phase, stage, metalStage, host->_startupPhase.load(), host->_gameplayPhase.load()]];
+        [host recordGPUStatus];
+        [host recordShaderStatus];
+        [host recordJITStatus];
+        if (elapsed >= 10) {
+            host->_shutdownDelayed.store(true);
+            [host reportJITStage:[NSString stringWithFormat:
+                @"STOP27 Shutdown blocked: %@. Back returns to library; reopen AzaharFE if it does not finish.", stage]];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                [NSNotificationCenter.defaultCenter postNotificationName:@"AzaharSessionStatusChanged" object:nil];
+            });
+        }
+        [host scheduleShutdownCheck:session elapsed:elapsed+5];
+    });
 }
 
 - (void)scheduleStartupCheck:(NSObject *)session previousPhase:(unsigned)previousPhase {
@@ -721,14 +769,20 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             _startupPhase.store(5);
             [self reportJITStage:@"5/7 Core initialized; loading game"];
             BOOL loaded = _loadGame(&game);
-            BOOL retrySoftware = _vkRequested && (!loaded || ![self startVulkanRenderer]);
+            // Vulkan load initially only negotiates a context. If Stop was
+            // requested, do not create a new device just to tear it down.
+            BOOL retrySoftware = _vkRequested &&
+                (!loaded || _stopping.load() || ![self startVulkanRenderer]);
             NSString *failure = nil;
             if (!retrySoftware && loaded) {
                 _startupMonitoring.store(false);
                 [self reportJITStage:@"6/7 Game loaded; starting first frame"];
                 [self runLoadedGame];
+                _shutdownPhase.store(1);
+                if (_vkSuspendPresentation) _vkSuspendPresentation(true);
                 [self writeDiagnostic:@"LIFECYCLE stopping audio"];
                 dispatch_sync(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
+                _shutdownPhase.store(2);
                 if (_vkRequested && _vkDrainReadback && !_vkDrainReadback()) {
                     [self reportJITStage:@"Vulkan worker or GPU copy is still pending. Restart is blocked until safe teardown; if it remains stuck, export diagnostics and reopen the app."];
                     // Never unload the core or free a source image while the
@@ -746,6 +800,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     }
                     [self writeDiagnostic:@"LIFECYCLE pending Vulkan copy drained"];
                 }
+                _shutdownPhase.store(3);
                 [self writeDiagnostic:@"LIFECYCLE unloading game"];
                 _unloadGame();
                 [self writeDiagnostic:@"LIFECYCLE game unloaded"];
@@ -757,8 +812,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 @synchronized (self) { failure = _lastMessage; }
                 if (!failure) failure = @"Azahar couldn't load this game. Check the ROM format and whether it is decrypted.";
             }
+            _shutdownPhase.store(4);
             [self writeDiagnostic:@"LIFECYCLE deinitializing core"];
             _deinitCore();
+            _shutdownPhase.store(5);
             [self writeDiagnostic:@"LIFECYCLE shutting down Vulkan bridge"];
             if (_vkShutdown) _vkShutdown();
             [self writeDiagnostic:@"LIFECYCLE core and graphics teardown complete"];
@@ -780,6 +837,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 _lastMessage = nil;
             }
             @synchronized (AzaharEmulator.class) { _playSession = [NSObject new]; }
+            _shutdownPhase.store(0);
             _startupPhase.store(4);
             _startupMonitoring.store(true);
             [self scheduleStartupCheck:_playSession previousPhase:0];
@@ -1156,6 +1214,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 - (BOOL)handleEnvironment:(unsigned)command data:(void *)data {
     switch (command) {
+        case LibRetro::GetStopRequested:
+            if (!data) return NO;
+            *static_cast<bool *>(data) = _stopping.load();
+            return YES;
         case LibRetro::GetAcceptedVideoFrame:
             if (!data) return NO;
             *static_cast<bool *>(data) = _receivedFirstVideo;
@@ -1512,6 +1574,13 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 - (void)stop {
     if (_stopping.exchange(true)) return;
     _input.Enable(false);
+    _audioSessionRunning.store(false);
+    _audioEpoch.fetch_add(1);
+    {
+        std::unique_lock<std::mutex> lock(_jitBridgeMutex, std::try_to_lock);
+        if (lock.owns_lock() && _vkSuspendPresentation) _vkSuspendPresentation(true);
+    }
+    [self scheduleShutdownCheck:_playSession elapsed:5];
     // Prefer cooperative exit; only interrupt a genuinely delayed worker.
     // Keep the bridge/library lifetime protected and never block UIKit.
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -1519,7 +1588,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     });
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 500 * NSEC_PER_MSEC),
                    dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-        if (self->_stopping.load() && !self->_pauseAcknowledged.load())
+        if (self->_stopping.load() && self->_shutdownPhase.load() == 0 &&
+            self->_gameplayPhase.load() == 1 && !self->_pauseAcknowledged.load())
             [self requestJITHalt];
     });
 }
