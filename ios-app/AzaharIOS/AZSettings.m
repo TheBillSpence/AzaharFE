@@ -3,6 +3,41 @@
 #import "AzaharEmulator.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
+#import <CommonCrypto/CommonDigest.h>
+
+// The manifest is a public identity marker, not an activation key. Re-signing
+// an IPA changes executable bytes, so external attestation is the trust check.
+static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    id expected = [bundle objectForInfoDictionaryKey:@"AZBuildKey"];
+    if (keyOut) *keyOut = [expected isKindOfClass:NSString.class] ? expected : nil;
+    NSURL *url = [bundle URLForResource:@"AZBuildIdentity" withExtension:@"json"];
+    NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
+    if (!data || ![expected isKindOfClass:NSString.class]) {
+        if (status) *status = @"Local / unstamped build";
+        return nil;
+    }
+    if (data.length == 0 || data.length > 65536) {
+        if (status) *status = @"Build identity mismatch";
+        return nil;
+    }
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
+    NSMutableString *computed = [NSMutableString stringWithCapacity:64];
+    for (NSUInteger i = 0; i < sizeof(digest); i++) [computed appendFormat:@"%02x", digest[i]];
+    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
+    if (![computed isEqualToString:expected] || ![object isKindOfClass:NSDictionary.class] ||
+        ![object[@"version"] isEqual:[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]] ||
+        ![object[@"build"] isEqual:[bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]) {
+        if (status) *status = @"Build identity mismatch";
+        return nil;
+    }
+    BOOL upstream = [object[@"repository"] isEqual:@"TheBillSpence/AzaharFE"] &&
+        [object[@"ref"] isEqual:@"refs/heads/SUPER-EXPERIMENTAL-DISPLAY"];
+    if (status) *status = upstream ? @"Build key matches · verify original IPA externally" :
+        @"Fork / alternate branch · build key matches";
+    return object;
+}
 
 @interface AZSettings () <UIDocumentPickerDelegate>
 @property (nonatomic) BOOL perGame;
@@ -79,7 +114,7 @@
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return !self.perGame ? 2 : (self.game && !self.sessionOptions ? 2 : 1);
+    if (section==0) return !self.perGame ? 3 : (self.game && !self.sessionOptions ? 2 : 1);
     if (self.perGame && !self.game) return 0;
     if (section == 2) return 1 + (self.showAdvanced ? [self keysForSection:section].count : 0);
     return [self keysForSection:section].count;
@@ -136,9 +171,17 @@
         content.imageProperties.maximumSize=CGSizeMake(96,128);
         content.imageProperties.cornerRadius=8;
     } else if (ip.section==0) {
-        content.text=ip.row == 0 ? @"Log Data" : @"Source code on GitHub";
-        content.secondaryText=ip.row == 0 ? nil : @"TheBillSpence/AzaharFE";
-        content.image=[UIImage systemImageNamed:ip.row == 0 ? @"doc.text" : @"link"];
+        if (ip.row == 2) {
+            NSString *status = nil;
+            AZBuildIdentity(&status, NULL);
+            content.text = @"Build authenticity";
+            content.secondaryText = status;
+            content.image = [UIImage systemImageNamed:@"checkmark.shield"];
+        } else {
+            content.text=ip.row == 0 ? @"Log Data" : @"Source code on GitHub";
+            content.secondaryText=ip.row == 0 ? nil : @"TheBillSpence/AzaharFE";
+            content.image=[UIImage systemImageNamed:ip.row == 0 ? @"doc.text" : @"link"];
+        }
     } else if (ip.section == 2 && ip.row == 0) {
         content.text = self.showAdvanced ? @"Hide advanced settings" : @"Show advanced settings";
         cell.accessoryType = UITableViewCellAccessoryNone;
@@ -173,6 +216,10 @@
     }
     if (self.sessionOptions) return;
     if (ip.section==0 && !self.perGame) {
+        if (ip.row == 2) {
+            [self showBuildIdentity];
+            return;
+        }
         if (ip.row == 1) {
             NSURL *url = [NSURL URLWithString:@"https://github.com/TheBillSpence/AzaharFE"];
             [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
@@ -238,6 +285,38 @@
     }
     [self presentMenu:menu row:ip];
 }
+- (void)showBuildIdentity {
+    NSString *status = nil, *key = nil;
+    NSDictionary *identity = AZBuildIdentity(&status, &key);
+    NSString *message = [NSString stringWithFormat:
+        @"%@\n\nRepository: %@\nCommit: %@\nBuild: %@\n\nBuild key: %@\n\nThe key is a public SHA-256 fingerprint. A match is not proof of origin. Verify the original unsigned IPA against GitHub's signed attestation before sideloading. Re-signing changes the IPA. No activation, network check or gameplay restriction.",
+        status, identity[@"repository"] ?: @"Unknown", identity[@"commit"] ?: @"Unknown",
+        identity[@"build"] ?: @"Unknown", key ?: @"Not stamped"];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"AzaharFE build authenticity"
+        message:message preferredStyle:UIAlertControllerStyleAlert];
+    if (key.length == 64) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"Copy build key" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *a) { UIPasteboard.generalPasteboard.string = key; }]];
+    }
+    id run = identity[@"run_id"];
+    if ([identity[@"repository"] isEqual:@"TheBillSpence/AzaharFE"] &&
+        [run isKindOfClass:NSString.class] && [run length] > 0 && [run length] < 24 &&
+        [run rangeOfCharacterFromSet:[NSCharacterSet.decimalDigitCharacterSet invertedSet]].location == NSNotFound) {
+        [alert addAction:[UIAlertAction actionWithTitle:@"View source build" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *a) {
+                NSURL *url = [NSURL URLWithString:[@"https://github.com/TheBillSpence/AzaharFE/actions/runs/" stringByAppendingString:run]];
+                if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+            }]];
+    }
+    [alert addAction:[UIAlertAction actionWithTitle:@"Verification instructions" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *a) {
+            NSURL *url = [NSURL URLWithString:@"https://github.com/TheBillSpence/AzaharFE/blob/SUPER-EXPERIMENTAL-DISPLAY/SECURITY.md"];
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Close" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)chooseCoverForGame:(NSURL *)game {
     self.pendingCoverGame = game;
     UIDocumentPickerViewController *picker = [[UIDocumentPickerViewController alloc]
