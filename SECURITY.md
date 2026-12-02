@@ -30,25 +30,60 @@ SideStore, AltStore and other signers change IPA bytes. Verify the untouched
 download first. GitHub signing attests provenance; it does NOT provide an
 Apple code-signing identity or install permission.
 
-## Build key
+## Publisher identity (Ed25519) and build key
 
-Settings > Build authenticity shows a per-build public SHA-256 fingerprint
-of AZBuildIdentity.json, plus source/build details and a link to the workflow
-run. A missing or mismatched identity is reported, but the emulator remains
-usable. This metadata check is not a signature check: anyone with the source
-can alter both the manifest and its hash. The external signed attestation is
-the trust anchor. No embedded secret, account registration, device binding,
-remote kill switch, telemetry or activation gate is used. The GPL allows
-independent builds; they must not falsely impersonate this project.
+Settings > Build authenticity shows the public SHA-256 fingerprint of
+AZBuildIdentity.json, source/build details and a link to the workflow.
+The raw 64-byte AZBuildIdentity.sig is checked offline using Apple's
+CryptoKit against the 32-byte public key pinned in AZPublisherKey.h.
+The signature covers the exact manifest bytes, including repository,
+branch, commit, run, version and build number. The key fingerprint is
+not a signature. The app is silent only for a matching canonical
+manifest with a valid pinned-key signature. Other builds receive a
+dismissible warning with Continue anyway and the official repo link.
+Acknowledgment is local and keyed to identifiable build metadata.
 
-The home screen shows a non-blocking authenticity notice for unstamped,
-mismatched or noncanonical repository/branch metadata only. Matching
-canonical metadata stays silent, including experimental CI builds. The
-notice offers Continue anyway and the fixed official GitHub repository
-link. Acknowledgment is local and keyed to identifiable build metadata;
-it may persist for unstamped builds sharing the same version/build number.
-This is not an offline publisher signature or full IPA integrity check.
-Verify the original unsigned IPA externally as described above.
+This is NOT a signature of the executable or all resources: a copied
+signed manifest can be replayed and a malicious fork can remove checks.
+Apple re-signing does not change the manifest signature if its bytes
+are preserved. External Sigstore verification of the original unsigned
+IPA is the independent full-file trust check. Signed experimental CI
+artifacts are not necessarily published official releases.
+
+### Maintainer provisioning (required once)
+
+Use Python 3.10+ and OpenSSL 3 on a trusted local machine. From a checkout:
+
+```sh
+python3 tools/release-identity.py keygen /absolute/private/path/azaharfe-publisher.pem
+```
+
+Use a new path outside the repository and keep the private PEM secret,
+with an encrypted backup. The command prints only the public raw key
+as 64 lowercase hex characters. Set AZ_PUBLISHER_PUBLIC_KEY_HEX in
+ios-app/AzaharIOS/AZPublisherKey.h to that value and commit only the
+public key. In GitHub Settings > Secrets and variables > Actions,
+create repository secret AZAHARFE_ED25519_PRIVATE_KEY with the complete
+private PEM (including BEGIN/END lines). Never paste it in chat, logs,
+source or issue text. Review and restrict workflow write access: a
+malicious workflow with access to the secret could steal it. Prefer
+protected branches and appropriately controlled signing environments.
+Set both values before the next canonical build. No real key is
+committed by the implementation; before provisioning, builds remain
+usable but unverified and official publication fails its signature gate.
+
+Canonical workflow signing verifies the derived public key matches
+the pin before signing; mismatched or partially configured keys fail
+CI rather than quietly sign. Forks and other branches do not receive
+the canonical signing step. No private PEM is packaged. If rotating,
+generate a new private key, update the secret and public pin together,
+and retain authenticated old public keys for historical verification.
+Existing installed builds keep their old pin until upgraded. A lost
+or exposed key requires rotation and incident notification; no online
+revocation or automatic key rotation is implemented.
+
+No account registration, device binding, kill switch, telemetry or
+activation gate is used. Independent builds remain usable under GPL.
 
 ## Repository protection (maintainer setup)
 

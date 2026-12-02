@@ -72,13 +72,19 @@ jobs:
           xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/raster_work.cpp -o "$RUNNER_TEMP/raster-work"
           "$RUNNER_TEMP/raster-work"
 
-      - name: Test public build key generation and tamper detection
+      - name: Test build identity and Ed25519 publisher verification
         run: |
           set -euo pipefail
-          python3 tools/release-identity.py self-test
-          xcrun clang -fobjc-arc -Iios-app/AzaharIOS tools/ios-input-tests/build_identity.m \
-            ios-app/AzaharIOS/AZBuildIdentity.m -framework Foundation -o "$RUNNER_TEMP/build-identity-test"
-          "$RUNNER_TEMP/build-identity-test"
+          brew list openssl@3 >/dev/null 2>&1 || brew install openssl@3
+          echo "AZ_OPENSSL=$(brew --prefix openssl@3)/bin/openssl" >> "$GITHUB_ENV"
+          export AZ_OPENSSL="$(brew --prefix openssl@3)/bin/openssl"
+          fixture="$RUNNER_TEMP/ed25519-fixture"
+          python3 tools/release-identity.py self-test "$fixture"
+          xcrun clang -fobjc-arc -Iios-app/AzaharIOS -c tools/ios-input-tests/build_identity.m -o "$RUNNER_TEMP/build-identity-test.o"
+          xcrun clang -fobjc-arc -Iios-app/AzaharIOS -c ios-app/AzaharIOS/AZBuildIdentity.m -o "$RUNNER_TEMP/build-identity.o"
+          xcrun swiftc -parse-as-library ios-app/AzaharIOS/AZPublisherCrypto.swift \
+            "$RUNNER_TEMP/build-identity-test.o" "$RUNNER_TEMP/build-identity.o" -o "$RUNNER_TEMP/build-identity-test"
+          "$RUNNER_TEMP/build-identity-test" "$fixture"
 
       - name: Install build tools
         run: brew install ninja xcodegen
@@ -273,7 +279,7 @@ jobs:
             fi
           done
 
-      - name: Bundle the software core and package unsigned IPA
+      - name: Bundle the software core and stamp build metadata
         run: |
           set -euo pipefail
           app="ios-app/.derived/Build/Products/Release-iphoneos/AzaharIOS.app"
@@ -298,6 +304,20 @@ jobs:
           python3 tools/release-identity.py verify "$app"
           cp LICENSE.txt "$app/LICENSE.txt"
           cp AZAHARFE-NOTICE.md "$app/AZAHARFE-NOTICE.md"
+
+      - name: Sign publisher manifest (canonical branch only)
+        if: github.repository == 'TheBillSpence/AzaharFE' && github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY'
+        env:
+          AZAHARFE_ED25519_PRIVATE_KEY: ${{ secrets.AZAHARFE_ED25519_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          app="ios-app/.derived/Build/Products/Release-iphoneos/AzaharIOS.app"
+          python3 tools/release-identity.py sign "$app"
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          app="ios-app/.derived/Build/Products/Release-iphoneos/AzaharIOS.app"
           mkdir -p release/Payload
           ditto "$app" release/Payload/AzaharIOS.app
           (
@@ -365,6 +385,10 @@ jobs:
       contents: write
       attestations: read
     steps:
+      - name: Check out pinned publisher verification key
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - name: Download the validated IPA from this exact run
         uses: actions/download-artifact@v4
         with:
@@ -386,7 +410,13 @@ jobs:
               info = plistlib.loads(z.read("Payload/AzaharIOS.app/Info.plist"))
               assert info["CFBundleShortVersionString"] == "1.1.0", info
           PY
+          # Verify the original package before trusting any embedded metadata.
           gh attestation verify AzaharFE.ipa --repo TheBillSpence/AzaharFE --signer-workflow TheBillSpence/AzaharFE/.github/workflows/super-experimental-display.yml --source-ref refs/heads/SUPER-EXPERIMENTAL-DISPLAY --source-digest "$RELEASE_SHA" --deny-self-hosted-runners
+          mkdir -p publisher-check
+          for item in Info.plist AZBuildIdentity.json AZBuildIdentity.sig; do
+            unzip -p AzaharFE.ipa "Payload/AzaharIOS.app/$item" > "publisher-check/$item"
+          done
+          python3 ../tools/release-identity.py verify-publisher publisher-check
           sha256sum AzaharFE.ipa > AzaharFE.ipa.sha256
           # Never overwrite an existing release or its assets.
           if gh release view v1.1.0 >/dev/null 2>&1; then

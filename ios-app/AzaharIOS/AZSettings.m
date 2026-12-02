@@ -9,7 +9,14 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     NSBundle *bundle = NSBundle.mainBundle;
     NSURL *url = [bundle URLForResource:@"AZBuildIdentity" withExtension:@"json"];
     NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
-    return AZReadBuildIdentity(bundle.infoDictionary, data, status, keyOut);
+    NSDictionary *identity = AZReadBuildIdentity(bundle.infoDictionary, data, status, keyOut);
+    NSURL *sigURL = [bundle URLForResource:@"AZBuildIdentity" withExtension:@"sig"];
+    NSData *signature = sigURL ? [NSData dataWithContentsOfURL:sigURL] : nil;
+    if (status && AZBuildIdentityMatchesCanonicalSource(identity)) {
+        *status = AZPublisherIdentityVerified(bundle.infoDictionary, data, signature, AZPinnedPublisherKey()) ?
+            @"Publisher manifest signature verified" : @"Unverified publisher · signature missing or invalid";
+    }
+    return identity;
 }
 
 @interface AZSettings () <UIDocumentPickerDelegate>
@@ -262,7 +269,7 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     NSString *status = nil, *key = nil;
     NSDictionary *identity = AZBuildIdentity(&status, &key);
     NSString *message = [NSString stringWithFormat:
-        @"%@\n\nRepository: %@\nCommit: %@\nBuild: %@\n\nBuild key: %@\n\nThe key is a public SHA-256 fingerprint. A match is not proof of origin. Verify the original unsigned IPA against GitHub's signed attestation before sideloading. Re-signing changes the IPA. No activation, network check or gameplay restriction.",
+        @"%@\n\nRepository: %@\nCommit: %@\nBuild: %@\n\nBuild key: %@\n\nThe build key is a public SHA-256 fingerprint. Ed25519 checks the publisher signature on the manifest only; a copied signed manifest does not prove the app binary is unchanged. Verify the original unsigned IPA against GitHub's signed attestation before sideloading. Re-signing changes the IPA. No activation, network check or gameplay restriction.",
         status, identity[@"repository"] ?: @"Unknown", identity[@"commit"] ?: @"Unknown",
         identity[@"build"] ?: @"Unknown", key ?: @"Not stamped"];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"AzaharFE build authenticity"

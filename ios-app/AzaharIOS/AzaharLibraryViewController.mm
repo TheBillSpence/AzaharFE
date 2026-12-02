@@ -1475,14 +1475,16 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     NSBundle *bundle = NSBundle.mainBundle;
     NSURL *manifest = [bundle URLForResource:@"AZBuildIdentity" withExtension:@"json"];
     NSData *data = manifest ? [NSData dataWithContentsOfURL:manifest] : nil;
-    NSString *token = AZBuildWarningToken(bundle.infoDictionary, data);
-    if (!token) return; // Matching canonical build metadata: no startup popup.
+    NSURL *sigURL = [bundle URLForResource:@"AZBuildIdentity" withExtension:@"sig"];
+    NSData *signature = sigURL ? [NSData dataWithContentsOfURL:sigURL] : nil;
+    NSString *token = AZBuildWarningToken(bundle.infoDictionary, data, signature);
+    if (!token) return; // Valid signature under pinned publisher key: no startup popup.
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
     NSString *preference = @"AZAcknowledgedUnofficialBuild";
     if ([[defaults stringForKey:preference] isEqualToString:token]) return;
 
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Unofficial or unverified build"
-        message:@"This copy does not have matching AzaharFE build identity metadata. It may be an independent or modified build. You can continue using all features or visit the official repository for trusted downloads. A matching build key alone is not proof of origin."
+        message:@"This copy does not have a verified AzaharFE publisher manifest signature. It may be an independent or modified build. You can continue using all features or visit the official repository for trusted downloads."
         preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"Official repository" style:UIAlertActionStyleDefault
         handler:^(UIAlertAction *action) {
