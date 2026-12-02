@@ -111,7 +111,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
     set(LIBRETRO_EXPORTS_FILE "${CMAKE_CURRENT_BINARY_DIR}/libretro.ios.def")
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libretro.osx.def"
                    "${LIBRETRO_EXPORTS_FILE}" COPYONLY)
-    file(APPEND "${LIBRETRO_EXPORTS_FILE}" "_azahar_jit_request_halt\n_azahar_ios_jit_status\n")
+    file(APPEND "${LIBRETRO_EXPORTS_FILE}" "_azahar_jit_request_halt\n_azahar_ios_jit_status\n_azahar_ios_jit_set_pool\n")
     if(AZAHAR_IOS_MOLTENVK_BRIDGE)
       file(APPEND "${LIBRETRO_EXPORTS_FILE}"
           "_azahar_ios_vk_start\n_azahar_ios_vk_get_interface\n"

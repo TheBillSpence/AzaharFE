@@ -140,7 +140,66 @@ source = replace(
         sys_icache_invalidate(mem, size);""",
     "invalidate RW and RX aliases",
 )
+# The app owns the mappings, not a particular Dynarmic address space.
+# Standalone callers without a frontend bridge keep the original allocation path.
+source = replace(source, "#include <new>\n", "#include <new>\n#include <cstring>\n",
+                 "pool scrub header")
+source = replace(source, "// x16=1 requests the universal.js executable-memory preparation RPC.",
+                 """extern "C" int azahar_ios_jit_pool_acquire(std::size_t, void**, void**);
+extern "C" void azahar_ios_jit_pool_release(void*, void*, std::size_t);
+// x16=1 requests the universal.js executable-memory preparation RPC.""",
+                 "pool bridge declarations")
+source = replace(source,
+                 "        m_memory = (std::uint32_t*)AzaharRequestUniversalJITRegion(nullptr, size);",
+                 """        void* pooled_rx = nullptr;
+        void* pooled_rw = nullptr;
+        const int pooled = azahar_ios_jit_pool_acquire(size, &pooled_rx, &pooled_rw);
+        if (pooled < 0)
+            throw std::bad_alloc{};
+        if (pooled > 0) {
+            m_memory = static_cast<std::uint32_t*>(pooled_rx);
+            m_writable_memory = static_cast<std::uint32_t*>(pooled_rw);
+            m_pooled = true;
+            return;
+        }
+        m_memory = (std::uint32_t*)AzaharRequestUniversalJITRegion(nullptr, size);""",
+                 "acquire reusable dual mapping")
+source = replace(source,
+                 "        munmap(m_writable_memory, m_size);\n        munmap(m_memory, m_size);",
+                 """        if (m_pooled) {
+            // The old address-space metadata and exception registration are
+            // already destroyed. Erase emitted bytes, not untouched pages.
+            if (m_used) {
+                std::memset(m_writable_memory, 0, m_used);
+                sys_icache_invalidate(m_writable_memory, m_used);
+                sys_icache_invalidate(m_memory, m_used);
+            }
+            azahar_ios_jit_pool_release(m_memory, m_writable_memory, m_size);
+        } else {
+            munmap(m_writable_memory, m_size);
+            munmap(m_memory, m_size);
+        }""", "return mapping lease")
+source = replace(source, "    std::uint32_t* m_writable_memory = nullptr;",
+                 """    std::uint32_t* m_writable_memory = nullptr;
+    std::size_t m_used = 0;
+    bool m_pooled = false;""", "lease bookkeeping")
+source = replace(source,
+                 "        auto* writable = reinterpret_cast<void*>(\n            reinterpret_cast<std::uintptr_t>(m_writable_memory) + offset);",
+                 """        if (offset <= m_size && size <= m_size - offset)
+            m_used = std::max(m_used, offset + size);
+        auto* writable = reinterpret_cast<void*>(
+            reinterpret_cast<std::uintptr_t>(m_writable_memory) + offset);""",
+                 "track emitted high water")
 oaknut.write_text(source)
+
+# The prelude used to invalidate the entire reserved cache. Only bytes emitted
+# by the prelude need invalidation; this also keeps the scrub high water accurate.
+a32 = Path("externals/dynarmic/src/dynarmic/backend/arm64/a32_address_space.cpp")
+a32_source = a32.read_text()
+a32_source = replace(a32_source, "    mem.invalidate_all();",
+                     "    mem.invalidate(mem.ptr(), static_cast<std::size_t>(code.offset()));",
+                     "prelude emitted byte range")
+a32.write_text(a32_source)
 
 dynarmic = Path("externals/dynarmic/src/dynarmic/backend/arm64/address_space.cpp")
 source = dynarmic.read_text()

@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include "AZControllerInput.h"
+#include "AZJITMemoryPool.h"
 #include "../../src/citra_libretro/ios_frame_control.h"
 #include "../../src/citra_libretro/ios_moltenvk_bridge.h"
 
@@ -42,55 +43,80 @@ static void *AzaharUniversalJITRegion(void *, size_t) {
                      "brk #0xf00d\n"
                      "ret\n");
 }
+// The frontend owns executable-memory leases for the whole app process.
+static AZJIT::MemoryPool sJITMemoryPool;
+
+static void AzaharDestroyMapping(AZJIT::Mapping mapping) {
+    vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(mapping.rw),
+                  static_cast<vm_size_t>(mapping.capacity));
+    munmap(mapping.rx, mapping.capacity);
+}
+
+static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *)) {
+    if (!AzaharDebuggerIsEnabled() || !size || size % 16384) return {};
+    if (report) report([NSString stringWithFormat:@"JIT27POOL rpc-begin bytes=%zu", size]);
+    void *rx = AzaharUniversalJITRegion(nullptr, size);
+    if (report) report([NSString stringWithFormat:@"JIT27POOL rpc-return bytes=%zu", size]);
+    const uintptr_t addr = reinterpret_cast<uintptr_t>(rx);
+    if (!rx || rx == MAP_FAILED || (addr & 0x3fff) ||
+        addr == 0x690000e0ULL || addr == 0xcccccccc690000e0ULL) return {};
+    vm_address_t rw = 0;
+    vm_prot_t cur = 0, max = 0;
+    if (report) report(@"JIT27POOL alias-begin");
+    const kern_return_t result = vm_remap(mach_task_self(), &rw, (vm_size_t)size, 0,
+                                         VM_FLAGS_ANYWHERE, mach_task_self(),
+                                         reinterpret_cast<vm_address_t>(rx),
+                                         FALSE, &cur, &max, VM_INHERIT_NONE);
+    if (result != KERN_SUCCESS) {
+        if (report) report([NSString stringWithFormat:@"JIT27POOL vm_remap failed=%d", result]);
+        munmap(rx, size);
+        return {};
+    }
+    if (vm_protect(mach_task_self(), rw, (vm_size_t)size, FALSE,
+                   VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS) {
+        AzaharDestroyMapping({rx, reinterpret_cast<void*>(rw), size});
+        if (report) report(@"JIT27POOL writable alias protection failed");
+        return {};
+    }
+    if (report) report(@"JIT27POOL alias-ready");
+    return {rx, reinterpret_cast<void*>(rw), size};
+}
+
+static bool AzaharAcquireMapping(size_t size, AZJIT::Mapping& mapping,
+                                 void (^report)(NSString *)) {
+    bool reused = false;
+    if (report) report([NSString stringWithFormat:@"JIT27POOL acquire bytes=%zu", size]);
+    const bool ok = sJITMemoryPool.Acquire(size, [&](size_t bytes) {
+        return AzaharCreateMapping(bytes, report);
+    }, mapping, reused);
+    if (report) report([NSString stringWithFormat:@"JIT27POOL %@ bytes=%zu capacity=%zu",
+        ok ? (reused ? @"reuse" : @"new") : @"failed", size, mapping.capacity]);
+    return ok;
+}
+
 static bool AzaharProbeJITMapping(void (^report)(NSString *)) {
-    // A BRK without the universal script attached may crash. Test JIT ON only.
     if (!AzaharDebuggerIsEnabled()) return false;
     if (@available(iOS 27.0, *)) {
         constexpr size_t size = 16384;
-        void *rx = AzaharUniversalJITRegion(nullptr, size);
-        const uintptr_t addr = reinterpret_cast<uintptr_t>(rx);
-        if (!rx || rx == MAP_FAILED || (addr & 0x3fff) ||
-            addr == 0x690000e0ULL || addr == 0xcccccccc690000e0ULL)
-            return false;
-        vm_address_t rw = 0;
-        vm_prot_t cur = 0, max = 0;
-        kern_return_t result = vm_remap(mach_task_self(), &rw, (vm_size_t)size, 0,
-                                        VM_FLAGS_ANYWHERE, mach_task_self(),
-                                        reinterpret_cast<vm_address_t>(rx),
-                                        FALSE, &cur, &max, VM_INHERIT_NONE);
-        bool ok = result == KERN_SUCCESS;
-        if (ok) {
-            ok = vm_protect(mach_task_self(), rw, (vm_size_t)size, FALSE,
-                            VM_PROT_READ | VM_PROT_WRITE) == KERN_SUCCESS;
-            if (ok) {
-                // Test actual ARM64 execution through the RX mapping. A
-                // successful vm_remap alone proves nothing about TXM.
-                // mov x0, #42; ret -- the A13 executes normal arm64 code in
-                // our arm64-signed iOS binary (arm64e device is compatible).
-                if (report) report(@"2b/7 RW/RX mappings ready; writing ARM64 test");
-                auto *code = reinterpret_cast<uint32_t *>(rw);
-                code[0] = 0xD2800540U;
-                code[1] = 0xD65F03C0U;
-                // Synchronize both virtual aliases of the same physical pages.
-                sys_icache_invalidate(reinterpret_cast<void *>(rw), 8);
-                sys_icache_invalidate(rx, 8);
-                if (report) report(@"2c/7 Executing ARM64 test in RX memory");
-                using JITTest = uint64_t (*)();
-                uint64_t value = reinterpret_cast<JITTest>(rx)();
-                if (report) {
-                    report([NSString stringWithFormat:
-                        @"2d/7 ARM64 RX test returned %llu (expected 42)",
-                        static_cast<unsigned long long>(value)]);
-                }
-                ok = value == 42;
-            } else if (report) {
-                report(@"2b/7 Writable alias protection failed");
-            }
-            vm_deallocate(mach_task_self(), rw, (vm_size_t)size);
-        } else if (report) {
-            report(@"2b/7 vm_remap failed");
-        }
-        munmap(rx, size);
+        AZJIT::Mapping mapping;
+        if (!AzaharAcquireMapping(size, mapping, report)) return false;
+        if (report) report(@"2b/7 RW/RX mappings ready; writing ARM64 test");
+        auto *code = reinterpret_cast<uint32_t *>(mapping.rw);
+        code[0] = 0xD2800540U;
+        code[1] = 0xD65F03C0U;
+        sys_icache_invalidate(mapping.rw, 8);
+        sys_icache_invalidate(mapping.rx, 8);
+        if (report) report(@"2c/7 Executing ARM64 test in RX memory");
+        using JITTest = uint64_t (*)();
+        const uint64_t value = reinterpret_cast<JITTest>(mapping.rx)();
+        if (report) report([NSString stringWithFormat:
+            @"2d/7 ARM64 RX test returned %llu (expected 42)",
+            static_cast<unsigned long long>(value)]);
+        code[0] = code[1] = 0;
+        sys_icache_invalidate(mapping.rw, 8);
+        sys_icache_invalidate(mapping.rx, 8);
+        const bool ok = value == 42;
+        sJITMemoryPool.Release(mapping.rx, mapping.rw, size, ok, AzaharDestroyMapping);
         return ok;
     }
     return false;
@@ -100,6 +126,9 @@ static bool AzaharProbeJITMapping(void (^report)(NSString *)) {
 
 static __weak AzaharEmulator *sCurrentEmulator;
 static unsigned long long sSessionNumber = 0;
+// Dynarmic has a process-wide detached Mach exception server. Do not unload
+// its executable image while that server can still be running.
+static void *sPinnedCoreLibrary = nullptr;
 // A failed execution test takes precedence over the passive debugger flag.
 static std::atomic<bool> sJITProbeFailed{false};
 
@@ -212,11 +241,32 @@ static std::atomic<bool> sJITProbeFailed{false};
 - (void)replaceAudioWithSampleRate:(double)rate;
 - (void)updateAudioForSampleRate:(double)rate epoch:(uint64_t)epoch retries:(unsigned)retries;
 - (void)reportJITStage:(NSString *)message;
+- (void)writeDiagnostic:(NSString *)message;
 - (BOOL)shouldStopAfterSlices:(uint64_t)slices;
 - (void)requestJITHalt;
 - (void)scheduleStartupCheck:(NSObject *)session previousPhase:(unsigned)previousPhase;
 - (void)scheduleShutdownCheck:(NSObject *)session elapsed:(unsigned)elapsed;
 @end
+
+static bool AzaharCorePoolAcquire(size_t size, void **rx, void **rw) {
+    if (!rx || !rw) return false;
+    *rx = *rw = nullptr;
+    AZJIT::Mapping mapping;
+    AzaharEmulator *host = sCurrentEmulator;
+    if (!host || !AzaharAcquireMapping(size, mapping, ^(NSString *message) {
+        [host writeDiagnostic:message];
+    })) return false;
+    *rx = mapping.rx;
+    *rw = mapping.rw;
+    return true;
+}
+
+static void AzaharCorePoolRelease(void *rx, void *rw, size_t size) {
+    const bool ok = sJITMemoryPool.Release(rx, rw, size, true, AzaharDestroyMapping);
+    [sCurrentEmulator writeDiagnostic:[NSString stringWithFormat:
+        @"JIT27POOL release bytes=%zu accepted=%d idleBytes=%zu",
+        size, (int)ok, sJITMemoryPool.IdleBytes()]];
+}
 
 static bool AzaharEnvironment(unsigned command, void *data) {
     AzaharEmulator *host = sCurrentEmulator;
@@ -395,7 +445,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 - (BOOL)loadLibrary:(NSError **)error {
     NSString *frameworks = NSBundle.mainBundle.privateFrameworksPath;
     NSString *path = [frameworks stringByAppendingPathComponent:@"azahar_libretro.dylib"];
-    _libraryHandle = dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
+    _libraryHandle = sPinnedCoreLibrary ?: dlopen(path.fileSystemRepresentation, RTLD_NOW | RTLD_LOCAL);
 
     if (!_libraryHandle) {
         NSString *detail = [NSString stringWithUTF8String:dlerror() ?: "Unknown dlopen error"];
@@ -409,7 +459,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     if (!variable) { \
         if (error) *error = [NSError errorWithDomain:@"AzaharIOS" code:2 \
             userInfo:@{NSLocalizedDescriptionKey: @"Missing libretro symbol: " @#name}]; \
-        dlclose(_libraryHandle); _libraryHandle = nullptr; \
+        if (_libraryHandle != sPinnedCoreLibrary) dlclose(_libraryHandle); \
+        _libraryHandle = nullptr; \
         return NO; \
     }
 
@@ -426,6 +477,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     LOAD_SYMBOL(_runFrame, retro_run);
     LOAD_SYMBOL(_getAVInfo, retro_get_system_av_info);
 #undef LOAD_SYMBOL
+    sPinnedCoreLibrary = _libraryHandle;
     return YES;
 }
 
@@ -496,7 +548,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     [self scheduleStartupCheck:_playSession previousPhase:0];
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
         // A dedicated native thread owns the libretro session. Its thread-local
-        // JIT/Vulkan state must be destroyed before dlclose and a new session.
+        // JIT/Vulkan session state must be destroyed before a new session.
         std::thread worker;
         try {
             worker = std::thread([self, url, sessionNumber] {
@@ -543,10 +595,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             _vkGPUStatus = nullptr;
             _vkSuspendPresentation = nullptr;
             if (_libraryHandle) {
-                [self writeDiagnostic:@"LIFECYCLE closing core library"];
-                dlclose(_libraryHandle);
+                // retro_deinit has completed and the native worker has joined.
+                // Keep the image resident for the Mach exception server; no live
+                // game, JIT object, GPU device or session callback is retained.
                 _libraryHandle = nullptr;
-                [self writeDiagnostic:@"LIFECYCLE core library closed"];
+                [self writeDiagnostic:@"LIFECYCLE core session released; library pinned for JIT server"];
             }
         }
         _shutdownPhase.store(8);
@@ -673,7 +726,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 - (void)runGameAtURL:(NSURL *)url {
     @autoreleasepool {
-        if (self.experimentalJITEnabled) {
+        using SetPool = bool (*)(bool (*)(size_t, void**, void**), void (*)(void*, void*, size_t));
+        const auto setPool = reinterpret_cast<SetPool>(dlsym(_libraryHandle, "azahar_ios_jit_set_pool"));
+        const bool poolReady = setPool && setPool(AzaharCorePoolAcquire, AzaharCorePoolRelease);
+        [self writeDiagnostic:poolReady ? @"JIT27POOL frontend registered" : @"JIT27POOL bridge unavailable"];
+        if (self.experimentalJITEnabled && poolReady) {
             [self reportJITStage:@"1/7 Waiting for StikDebug debugger permission"];
 
             // Wait only on the worker so the UI can still report progress.
@@ -686,7 +743,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (_stopping.load()) return;
             const bool debugged = AzaharDebuggerIsEnabled();
             if (debugged) {
-                [self reportJITStage:@"2/7 Debugger found; requesting 16 KB JIT memory"];
+                [self reportJITStage:@"2/7 Debugger found; checking reusable 16 KB JIT memory"];
             } else {
                 [self reportJITStage:@"Debugger NOT found; using interpreter"];
             }
@@ -702,7 +759,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self reportJITStage:@"Universal JIT memory failed; using interpreter"];
             }
         } else {
-            [self reportJITStage:@"JIT OFF; initializing interpreter"];
+            [self reportJITStage:poolReady ? @"JIT OFF; initializing interpreter" : @"JIT pool unavailable; using interpreter"];
         }
 
         if (_stopping.load()) return;

@@ -62,6 +62,8 @@ jobs:
 
       - name: Test terminal GPU failure latch and diagnostics
         run: |
+          xcrun clang++ -std=c++17 -O2 -pthread -Iios-app/AzaharIOS tools/ios-input-tests/jit_pool.cpp -o "$RUNNER_TEMP/jit-pool-test"
+          "$RUNNER_TEMP/jit-pool-test"
           xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
           "$RUNNER_TEMP/gpu-health"
 
@@ -247,7 +249,97 @@ jobs:
             echo "::error::JIT halt bridge symbol is not exported by $dylib"
             exit 1
           fi
-          echo "Verified JIT halt bridge export in $dylib"
+          xcrun nm -gU "$dylib" | grep -E '(^|[[:space:]])_azahar_ios_jit_set_pool
+
+      - name: Verify MoltenVK frontend bridge exports
+        run: |
+          set -euo pipefail
+          dylib="$(find build-ios-libretro -name 'azahar_libretro*.dylib' -print -quit)"
+          test -n "$dylib"
+          nm -gU "$dylib" | grep -E '[[:space:]]_azahar_ios_jit_status$'
+          for sym in azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer azahar_ios_vk_present_frame azahar_ios_vk_present_extent azahar_ios_vk_present_stage azahar_ios_vk_set_async_present azahar_ios_vk_separate_present_queue azahar_ios_vk_presented_count azahar_ios_vk_set_presentation_suspended azahar_ios_vk_shader_status azahar_ios_vk_gpu_status; do
+            if ! xcrun nm -gU "$dylib" | grep -E "(^|[[:space:]])_${sym}$"; then
+              echo "::error::MoltenVK interface export is missing: $sym"
+              exit 1
+            fi
+          done
+
+      - name: Bundle the software core and package unsigned IPA
+        run: |
+          set -euo pipefail
+          app="ios-app/.derived/Build/Products/Release-iphoneos/AzaharIOS.app"
+          test -d "$app"
+          dylib="$(find build-ios-libretro -name 'azahar_libretro*.dylib' -print -quit)"
+          if [[ -z "$dylib" ]]; then
+            echo "::error::libretro dylib not produced."
+            exit 1
+          fi
+          echo "Core dylib: $dylib"
+          otool -L "$dylib"
+          lipo "$dylib" -verify_arch arm64
+          mkdir -p "$app/Frameworks"
+          cp "$dylib" "$app/Frameworks/azahar_libretro.dylib"
+          lipo "$app/AzaharIOS" -verify_arch arm64
+          plutil -lint "$app/Info.plist"
+          test "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist" )" = 'AzaharFE SUPER'
+          test -f "$app/Assets.car"
+
+          mkdir -p release/Payload
+          ditto "$app" release/Payload/AzaharIOS.app
+          (
+            cd release
+            zip -qry azahar-super-experimental-display-unsigned.ipa Payload
+            unzip -tq azahar-super-experimental-display-unsigned.ipa
+          )
+          test -s release/azahar-super-experimental-display-unsigned.ipa
+
+      - name: Upload unsigned IPA
+        uses: actions/upload-artifact@v4
+        with:
+          name: azahar-super-experimental-display-unsigned
+          path: release/azahar-super-experimental-display-unsigned.ipa
+          if-no-files-found: error
+          retention-days: 14
+
+  official-release:
+    if: github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY' && (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.1.0') || inputs.publish_v1_1_0 == true)
+    needs: [ios-frontend, jit-regression]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download the validated IPA from this exact run
+        uses: actions/download-artifact@v4
+        with:
+          name: azahar-super-experimental-display-unsigned
+          path: official
+      - name: Publish official AzaharFE v1.1.0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          cd official
+          mv azahar-super-experimental-display-unsigned.ipa AzaharFE.ipa
+          unzip -tq AzaharFE.ipa
+          python3 - <<'PY'
+          import plistlib, zipfile
+          with zipfile.ZipFile("AzaharFE.ipa") as z:
+              info = plistlib.loads(z.read("Payload/AzaharIOS.app/Info.plist"))
+              assert info["CFBundleShortVersionString"] == "1.1.0", info
+          PY
+          sha256sum AzaharFE.ipa > AzaharFE.ipa.sha256
+          # Never overwrite an existing release or its assets.
+          if gh release view v1.1.0 >/dev/null 2>&1; then
+            echo "::error::v1.1.0 already exists; refusing to overwrite."
+            exit 1
+          fi
+          gh release create v1.1.0 AzaharFE.ipa AzaharFE.ipa.sha256 \
+            --target "$RELEASE_SHA" --title "AzaharFE v1.1.0" --latest \
+            --notes "Second official AzaharFE release. Vulkan hardware graphics by default, improved JIT guarded memory and cache safety, GPU synchronization diagnostics, corrected save transfer layout and repository link. Unsigned IPA: sideload with your chosen signing tool. JIT requires a supported debugger setup. Host regressions and packaging passed; device-specific stability and performance remain experimental. Export or back up saves before reinstalling."
+
+          echo "Verified JIT halt and persistent pool bridge exports in $dylib"
 
       - name: Verify MoltenVK frontend bridge exports
         run: |

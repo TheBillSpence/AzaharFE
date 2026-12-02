@@ -44,6 +44,38 @@ constexpr u32 SIGILL = 4;
 constexpr u32 SIGTRAP = 5;
 #endif
 
+#if defined(IOS) && defined(__APPLE__) && defined(__aarch64__)
+// Registered once per frontend session, before any Dynarmic objects exist.
+// The executable mappings belong to the app and may outlive this core's CPU objects.
+using AzaharPoolAcquire = bool (*)(std::size_t, void**, void**);
+using AzaharPoolRelease = void (*)(void*, void*, std::size_t);
+static AzaharPoolAcquire gPoolAcquire = nullptr;
+static AzaharPoolRelease gPoolRelease = nullptr;
+
+extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_set_pool(
+    AzaharPoolAcquire acquire, AzaharPoolRelease release) {
+    if (!acquire || !release) {
+        return false;
+    }
+    gPoolAcquire = acquire;
+    gPoolRelease = release;
+    return true;
+}
+
+extern "C" int azahar_ios_jit_pool_acquire(std::size_t size, void** rx, void** rw) {
+    if (!gPoolAcquire || !gPoolRelease) {
+        return 0;
+    }
+    return gPoolAcquire(size, rx, rw) ? 1 : -1;
+}
+
+extern "C" void azahar_ios_jit_pool_release(void* rx, void* rw, std::size_t size) {
+    if (gPoolRelease) {
+        gPoolRelease(rx, rw, size);
+    }
+}
+#endif
+
 namespace Core {
 
 #ifdef IOS
