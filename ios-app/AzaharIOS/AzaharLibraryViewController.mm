@@ -8,6 +8,7 @@
 #import "AzaharEmulator.h"
 #import "AZPreferences.h"
 #import "AZSettings.h"
+#import "AZBuildIdentity.h"
 #import "AZSaveTransfer.h"
 #import "AZNavigationController.h"
 #include "AZGameInput.h"
@@ -1466,8 +1467,40 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
 }
 - (void)importGame { [self.library importGame]; }
 
+- (void)presentUnofficialBuildWarningIfNeeded {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive ||
+        !self.viewIfLoaded.window || self.navigationController.topViewController != self ||
+        self.presentedViewController || self.navigationController.presentedViewController) return;
+
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSURL *manifest = [bundle URLForResource:@"AZBuildIdentity" withExtension:@"json"];
+    NSData *data = manifest ? [NSData dataWithContentsOfURL:manifest] : nil;
+    NSString *token = AZBuildWarningToken(bundle.infoDictionary, data);
+    if (!token) return; // Matching canonical build metadata: no startup popup.
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    NSString *preference = @"AZAcknowledgedUnofficialBuild";
+    if ([[defaults stringForKey:preference] isEqualToString:token]) return;
+
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Unofficial or unverified build"
+        message:@"This copy does not have matching AzaharFE build identity metadata. It may be an independent or modified build. You can continue using all features or visit the official repository for trusted downloads. A matching build key alone is not proof of origin."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Official repository" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            [defaults setObject:token forKey:preference];
+            NSURL *url = [NSURL URLWithString:@"https://github.com/TheBillSpence/AzaharFE"];
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];
+        }]];
+    UIAlertAction *continueAction = [UIAlertAction actionWithTitle:@"Continue anyway"
+        style:UIAlertActionStyleCancel handler:^(UIAlertAction *action) {
+            [defaults setObject:token forKey:preference];
+        }];
+    [alert addAction:continueAction];
+    [self presentViewController:alert animated:YES completion:nil];
+}
 - (void)jitStatusChanged:(NSNotification *)notification {
     [self refreshLibraryStatus];
+    if ([notification.name isEqualToString:UIApplicationDidBecomeActiveNotification])
+        [self presentUnofficialBuildWarningIfNeeded];
 }
 - (void)refreshLibraryStatus {
     if (self.pages[self.page] != self.library) return;
@@ -1478,6 +1511,7 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
     [self refreshLibraryStatus];
+    [self presentUnofficialBuildWarningIfNeeded];
     __weak AZHome *weakSelf = self;
     [self.jitStatusTimer invalidate];
     self.jitStatusTimer = [NSTimer scheduledTimerWithTimeInterval:1 repeats:YES block:^(NSTimer *timer) {

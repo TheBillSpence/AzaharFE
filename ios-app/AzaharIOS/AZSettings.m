@@ -3,40 +3,13 @@
 #import "AzaharEmulator.h"
 #import <UniformTypeIdentifiers/UniformTypeIdentifiers.h>
 #import <ImageIO/ImageIO.h>
-#import <CommonCrypto/CommonDigest.h>
+#import "AZBuildIdentity.h"
 
-// The manifest is a public identity marker, not an activation key. Re-signing
-// an IPA changes executable bytes, so external attestation is the trust check.
 static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     NSBundle *bundle = NSBundle.mainBundle;
-    id expected = [bundle objectForInfoDictionaryKey:@"AZBuildKey"];
-    if (keyOut) *keyOut = [expected isKindOfClass:NSString.class] ? expected : nil;
     NSURL *url = [bundle URLForResource:@"AZBuildIdentity" withExtension:@"json"];
     NSData *data = url ? [NSData dataWithContentsOfURL:url] : nil;
-    if (!data || ![expected isKindOfClass:NSString.class]) {
-        if (status) *status = @"Local / unstamped build";
-        return nil;
-    }
-    if (data.length == 0 || data.length > 65536) {
-        if (status) *status = @"Build identity mismatch";
-        return nil;
-    }
-    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
-    CC_SHA256(data.bytes, (CC_LONG)data.length, digest);
-    NSMutableString *computed = [NSMutableString stringWithCapacity:64];
-    for (NSUInteger i = 0; i < sizeof(digest); i++) [computed appendFormat:@"%02x", digest[i]];
-    id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil];
-    if (![computed isEqualToString:expected] || ![object isKindOfClass:NSDictionary.class] ||
-        ![object[@"version"] isEqual:[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"]] ||
-        ![object[@"build"] isEqual:[bundle objectForInfoDictionaryKey:@"CFBundleVersion"]]) {
-        if (status) *status = @"Build identity mismatch";
-        return nil;
-    }
-    BOOL upstream = [object[@"repository"] isEqual:@"TheBillSpence/AzaharFE"] &&
-        [object[@"ref"] isEqual:@"refs/heads/SUPER-EXPERIMENTAL-DISPLAY"];
-    if (status) *status = upstream ? @"Build key matches · verify original IPA externally" :
-        @"Fork / alternate branch · build key matches";
-    return object;
+    return AZReadBuildIdentity(bundle.infoDictionary, data, status, keyOut);
 }
 
 @interface AZSettings () <UIDocumentPickerDelegate>

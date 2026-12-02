@@ -73,7 +73,12 @@ jobs:
           "$RUNNER_TEMP/raster-work"
 
       - name: Test public build key generation and tamper detection
-        run: python3 tools/release-identity.py self-test
+        run: |
+          set -euo pipefail
+          python3 tools/release-identity.py self-test
+          xcrun clang -fobjc-arc -Iios-app/AzaharIOS tools/ios-input-tests/build_identity.m \
+            ios-app/AzaharIOS/AZBuildIdentity.m -framework Foundation -o "$RUNNER_TEMP/build-identity-test"
+          "$RUNNER_TEMP/build-identity-test"
 
       - name: Install build tools
         run: brew install ninja xcodegen

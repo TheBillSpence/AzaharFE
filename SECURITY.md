@@ -41,6 +41,15 @@ the trust anchor. No embedded secret, account registration, device binding,
 remote kill switch, telemetry or activation gate is used. The GPL allows
 independent builds; they must not falsely impersonate this project.
 
+The home screen shows a non-blocking authenticity notice for unstamped,
+mismatched or noncanonical repository/branch metadata only. Matching
+canonical metadata stays silent, including experimental CI builds. The
+notice offers Continue anyway and the fixed official GitHub repository
+link. Acknowledgment is local and keyed to identifiable build metadata;
+it may persist for unstamped builds sharing the same version/build number.
+This is not an offline publisher signature or full IPA integrity check.
+Verify the original unsigned IPA externally as described above.
+
 ## Repository protection (maintainer setup)
 
 The two JSON files under .github/rulesets are templates, not active policies.
