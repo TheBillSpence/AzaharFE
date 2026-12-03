@@ -22,9 +22,9 @@
 #if defined(__APPLE__)
 #include <vulkan/vulkan_metal.h>
 #endif
+#include "citra_libretro/ios_flight_recorder.h"
 #include "libretro_vulkan.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
-#include "citra_libretro/ios_flight_recorder.h"
 
 namespace {
 namespace GPU = Vulkan::IOSGPU;
@@ -62,7 +62,9 @@ struct FlightStage {
         value.store(stage, order);
         AZFlight::Put(flight_record.load(std::memory_order_relaxed), slot, stage);
     }
-    unsigned load(std::memory_order order) const { return value.load(order); }
+    unsigned load(std::memory_order order) const {
+        return value.load(order);
+    }
 };
 FlightStage present_stage{AZFlight::MetalProducer};
 FlightStage async_worker_stage{AZFlight::MetalWorker};
@@ -1266,7 +1268,8 @@ extern "C" unsigned azahar_ios_vk_presented_count() {
 #endif
 }
 
-extern "C" __attribute__((visibility("default"))) void azahar_ios_vk_set_flight(AZFlight::Record* record) {
+extern "C" __attribute__((visibility("default"))) void azahar_ios_vk_set_flight(
+    AZFlight::Record* record) {
 #if defined(__APPLE__)
     flight_record.store(record, std::memory_order_relaxed);
 #else

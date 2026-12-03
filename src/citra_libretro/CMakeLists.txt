@@ -111,14 +111,14 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
     set(LIBRETRO_EXPORTS_FILE "${CMAKE_CURRENT_BINARY_DIR}/libretro.ios.def")
     configure_file("${CMAKE_CURRENT_SOURCE_DIR}/libretro.osx.def"
                    "${LIBRETRO_EXPORTS_FILE}" COPYONLY)
-    file(APPEND "${LIBRETRO_EXPORTS_FILE}" "_azahar_jit_request_halt\n_azahar_ios_jit_status\n_azahar_ios_jit_set_pool\n")
+    file(APPEND "${LIBRETRO_EXPORTS_FILE}" "_azahar_jit_request_halt\n_azahar_ios_jit_status\n_azahar_ios_jit_set_pool\n_azahar_ios_jit_set_flight\n")
     if(AZAHAR_IOS_MOLTENVK_BRIDGE)
       file(APPEND "${LIBRETRO_EXPORTS_FILE}"
           "_azahar_ios_vk_start\n_azahar_ios_vk_get_interface\n"
           "_azahar_ios_vk_readback\n_azahar_ios_vk_readback_frame\n_azahar_ios_vk_readback_failed\n"
           "_azahar_ios_vk_drain_readback\n_azahar_ios_vk_shutdown\n"
           "_azahar_ios_vk_game_loaded\n_azahar_ios_vk_set_metal_layer\n"
-          "_azahar_ios_vk_present_frame\n_azahar_ios_vk_present_extent\n_azahar_ios_vk_present_stage\n_azahar_ios_vk_set_async_present\n_azahar_ios_vk_separate_present_queue\n_azahar_ios_vk_presented_count\n_azahar_ios_vk_set_presentation_suspended\n_azahar_ios_vk_shader_status\n_azahar_ios_vk_gpu_status\n")
+          "_azahar_ios_vk_present_frame\n_azahar_ios_vk_present_extent\n_azahar_ios_vk_present_stage\n_azahar_ios_vk_set_async_present\n_azahar_ios_vk_separate_present_queue\n_azahar_ios_vk_presented_count\n_azahar_ios_vk_set_presentation_suspended\n_azahar_ios_vk_shader_status\n_azahar_ios_vk_gpu_status\n_azahar_ios_vk_set_flight\n")
     endif()
   endif()
   target_link_libraries(citra_libretro PRIVATE "-Wl,-exported_symbols_list,${LIBRETRO_EXPORTS_FILE}")

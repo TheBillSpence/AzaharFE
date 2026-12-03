@@ -14,8 +14,8 @@
 #include <string_view>
 #include <vector>
 #include "citra_libretro/environment.h"
-#include "citra_libretro/ios_perf_profile.h"
 #include "citra_libretro/ios_flight_recorder.h"
+#include "citra_libretro/ios_perf_profile.h"
 #include "core/arm/dynarmic/ios_jit_budget.h"
 #include "core/arm/dynarmic/ios_jit_microbench.h"
 #include "core/arm/dynarmic/ios_jit_optimizations.h"

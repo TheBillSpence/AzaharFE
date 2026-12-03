@@ -4,8 +4,21 @@
 #include <cstdint>
 namespace AZFlight {
 enum Slot : unsigned {
-    Magic, Session, Clean, FramePhase, VideoCount, MetalProducer, MetalWorker,
-    MetalSubmit, JitCore0, JitCore1, JitCore2, JitCore3, JitBudget, Watchdog, Count
+    Magic,
+    Session,
+    Clean,
+    FramePhase,
+    VideoCount,
+    MetalProducer,
+    MetalWorker,
+    MetalSubmit,
+    JitCore0,
+    JitCore1,
+    JitCore2,
+    JitCore3,
+    JitBudget,
+    Watchdog,
+    Count
 };
 constexpr std::uint64_t Version = 0x415a464c00000001ULL;
 struct Record {
