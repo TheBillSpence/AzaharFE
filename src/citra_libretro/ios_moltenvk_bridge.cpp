@@ -24,6 +24,7 @@
 #endif
 #include "libretro_vulkan.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "citra_libretro/ios_flight_recorder.h"
 
 namespace {
 namespace GPU = Vulkan::IOSGPU;
@@ -52,9 +53,20 @@ struct GPUQueueGuard {
 
 #if defined(__APPLE__)
 // Observed by the gameplay watchdog. Never acquire a Vulkan lock to sample it.
-std::atomic<unsigned> present_stage{0};
-std::atomic<unsigned> async_worker_stage{0};
-std::atomic<unsigned> async_submit_stage{0};
+std::atomic<AZFlight::Record*> flight_record{nullptr};
+struct FlightStage {
+    explicit FlightStage(AZFlight::Slot slot_) : slot{slot_} {}
+    std::atomic<unsigned> value{0};
+    AZFlight::Slot slot;
+    void store(unsigned stage, std::memory_order order) {
+        value.store(stage, order);
+        AZFlight::Put(flight_record.load(std::memory_order_relaxed), slot, stage);
+    }
+    unsigned load(std::memory_order order) const { return value.load(order); }
+};
+FlightStage present_stage{AZFlight::MetalProducer};
+FlightStage async_worker_stage{AZFlight::MetalWorker};
+FlightStage async_submit_stage{AZFlight::MetalSubmit};
 std::atomic<unsigned> accepted_presentations{0};
 std::atomic<bool> presentation_suspended{false};
 #if defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
@@ -1254,6 +1266,13 @@ extern "C" unsigned azahar_ios_vk_presented_count() {
 #endif
 }
 
+extern "C" __attribute__((visibility("default"))) void azahar_ios_vk_set_flight(AZFlight::Record* record) {
+#if defined(__APPLE__)
+    flight_record.store(record, std::memory_order_relaxed);
+#else
+    (void)record;
+#endif
+}
 extern "C" unsigned azahar_ios_vk_present_stage() {
 #if defined(__APPLE__)
     const unsigned submit = async_submit_stage.load(std::memory_order_relaxed);

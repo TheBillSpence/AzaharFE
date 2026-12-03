@@ -15,6 +15,7 @@
 #include <vector>
 #include "citra_libretro/environment.h"
 #include "citra_libretro/ios_perf_profile.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #include "core/arm/dynarmic/ios_jit_budget.h"
 #include "core/arm/dynarmic/ios_jit_microbench.h"
 #include "core/arm/dynarmic/ios_jit_optimizations.h"
@@ -99,6 +100,22 @@ static std::atomic<bool> gAzaharVideoStarted{false};
 
 // Lock-free watchdog observation: no inspection of mutable JIT state from
 // the frontend. Cache counters are updated only when emitting/clearing code.
+static std::atomic<AZFlight::Record*> gFlightRecord{nullptr};
+extern "C" __attribute__((visibility("default"))) void azahar_ios_jit_set_flight(
+    AZFlight::Record* record) {
+    gFlightRecord.store(record, std::memory_order_relaxed);
+}
+static void FlightJit(unsigned core, u32 pc, bool active) {
+    if (core < 4)
+        AZFlight::Put(gFlightRecord.load(std::memory_order_relaxed),
+                      static_cast<AZFlight::Slot>(AZFlight::JitCore0 + core),
+                      AZFlight::Jit(pc, active));
+}
+static void FlightBudget() {
+    AZFlight::Put(gFlightRecord.load(std::memory_order_relaxed), AZFlight::JitBudget,
+                  gAzaharJITBudgetCap);
+}
+
 static std::atomic<std::uint64_t> gJITActive{0}, gJITEntered{0}, gJITReturned{0};
 static std::atomic<std::uint64_t> gJITLastCore{0}, gJITLastPC{0};
 static std::atomic<std::uint64_t> gJITCompiled{0}, gJITCleared{0};
@@ -150,7 +167,8 @@ static std::vector<Dynarmic::A32::Jit*> gAzaharActiveJITs;
 class AzaharScopedJITRun final {
 public:
     explicit AzaharScopedJITRun(Dynarmic::A32::Jit* current, unsigned core = 0, u32 pc = 0)
-        : current(current), previous_profile(gAzaharJITProfileRun) {
+        : current(current), previous_profile(gAzaharJITProfileRun), core(core), pc(pc) {
+        FlightJit(core, pc, true);
         gAzaharJITProfileRun = AzaharProfile::Enabled();
         gJITLastCore.store(core, std::memory_order_relaxed);
         gJITLastPC.store(pc, std::memory_order_relaxed);
@@ -166,6 +184,7 @@ public:
         gJITActive.fetch_sub(1, std::memory_order_relaxed);
         gJITReturned.fetch_add(1, std::memory_order_relaxed);
         gAzaharJITProfileRun = previous_profile;
+        FlightJit(core, pc, false);
     }
     AzaharScopedJITRun(const AzaharScopedJITRun&) = delete;
     AzaharScopedJITRun& operator=(const AzaharScopedJITRun&) = delete;
@@ -173,6 +192,8 @@ public:
 private:
     Dynarmic::A32::Jit* current;
     bool previous_profile;
+    unsigned core;
+    u32 pc;
 };
 void AzaharRequestRunningJITToHalt() {
     unsigned active = 0;
@@ -551,6 +572,7 @@ void ARM_Dynarmic::Run() {
         gAzaharJITBudgetCap = gAzaharJITHyper.load(std::memory_order_relaxed)
                                   ? HyperJitCap(video_started)
                                   : PostStartupJitCap(video_started, true);
+        FlightBudget();
         if (first_run)
             LibRetro::DisplayMessage("JIT27TRACE turbo first full Run entered");
         jit->Run();
@@ -568,6 +590,7 @@ void ARM_Dynarmic::Run() {
                 ? HyperJitCap(video_started)
                 : PostStartupJitCap(video_started,
                                     gAzaharJITFastDispatch.load(std::memory_order_relaxed));
+        FlightBudget();
         jit->Run();
         return;
     }

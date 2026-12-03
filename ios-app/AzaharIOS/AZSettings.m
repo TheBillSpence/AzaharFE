@@ -209,7 +209,8 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
         UITextView *view=[UITextView new]; view.editable=NO; view.backgroundColor=AZNavy();
         view.textColor=UIColor.whiteColor; view.font=[UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightRegular];
         view.textContainerInset=UIEdgeInsetsMake(16,14,20,14);
-        view.text=[NSString stringWithContentsOfURL:AZLogURL() encoding:NSUTF8StringEncoding error:nil] ?: @"No session log yet.";
+        NSString *log = [NSString stringWithContentsOfURL:AZLogURL() encoding:NSUTF8StringEncoding error:nil] ?: @"No session log yet.";
+        view.text = [log stringByAppendingString:AZFlightDiagnostics()];
         logs.view=view; [self.navigationController pushViewController:logs animated:YES]; return;
     }
     if (ip.section==0) {

@@ -64,6 +64,8 @@ jobs:
         run: |
           xcrun clang++ -std=c++17 -O2 -pthread -Iios-app/AzaharIOS tools/ios-input-tests/jit_pool.cpp -o "$RUNNER_TEMP/jit-pool-test"
           "$RUNNER_TEMP/jit-pool-test"
+          xcrun clang++ -std=c++17 -O2 -Isrc tools/ios-input-tests/flight_recorder.cpp -o "$RUNNER_TEMP/flight-test"
+          "$RUNNER_TEMP/flight-test"
           xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
           "$RUNNER_TEMP/gpu-health"
 
@@ -264,7 +266,7 @@ jobs:
           exports="$RUNNER_TEMP/core-exports.txt"
           xcrun nm -gUj "$dylib" > "$exports"
           required=(
-            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status
+            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight
             azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
             azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback
             azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer

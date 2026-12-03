@@ -1,5 +1,6 @@
 #import <UIKit/UIKit.h>
 @class CAMetalLayer;
+FOUNDATION_EXPORT NSString *AZFlightDiagnostics(void);
 
 @class AzaharEmulator;
 
