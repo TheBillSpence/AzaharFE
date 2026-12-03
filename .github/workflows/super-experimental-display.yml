@@ -97,15 +97,17 @@ jobs:
           xcodegen --version
           cmake --version
 
-      - name: Prepare supplied AzaharFE lightning application icon
+      - name: Fit the original AzaharFE logo inside the iPhone icon
         run: |
           set -euo pipefail
-          source="ios-app/artwork/AzaharFE-lightning.webp"
+          source="ios-app/artwork/AzaharFE-logo.jpeg"
           icon="ios-app/AzaharIOS/Assets.xcassets/AppIcon.appiconset/AppIcon.png"
-          echo "6addf7ad0f0966a0c26aa1d99de5c30b14fca7588f31a7877476775695f4084f  $source" | shasum -a 256 -c -
+          echo "af0c01a57cd7e29954f83046338072b741c472b945cdf8314e957a268a17e7dc  $source" | shasum -a 256 -c -
           mkdir -p "$(dirname "$icon")"
-          sips -s format png "$source" --out "$RUNNER_TEMP/AzaharFE-icon-source.png"
-          sips -z 1024 1024 "$RUNNER_TEMP/AzaharFE-icon-source.png" --out "$icon"
+          # Scale the complete artwork proportionally and pad only the generated icon.
+          fitted="$RUNNER_TEMP/AzaharFE-fitted.png"
+          sips -s format png -Z 1024 "$source" --out "$fitted"
+          sips --padToHeightWidth 1024 1024 --padColor 000000 "$fitted" --out "$icon"
           python3 - "$icon" <<'PY'
           import struct
           import sys
@@ -116,7 +118,7 @@ jobs:
           width, height, depth, color = struct.unpack(">IIBB", data[16:26])
           assert (width, height) == (1024, 1024), "Incorrect icon size"
           assert color == 2 and depth == 8, "Icon must be opaque RGB"
-          print("Verified supplied 1024x1024 RGB lightning icon")
+          print("Verified opaque 1024x1024 AzaharFE icon")
           PY
 
       - name: Test stereo audio buffer
