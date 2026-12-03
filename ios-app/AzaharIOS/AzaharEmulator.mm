@@ -16,6 +16,7 @@
 #include <exception>
 #include <mutex>
 #include <thread>
+#include <vector>
 #include <mach/mach.h>
 #include <mach/vm_map.h>
 #include <libkern/OSCacheControl.h>
@@ -1141,6 +1142,9 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     unsigned frameCount = 0;
     auto performanceWindow = nextFrame;
     unsigned emulatedFrames = 0;
+    auto previousFrameEnd = nextFrame;
+    std::vector<double> frameIntervals;
+    frameIntervals.reserve(320);
     _readbackAttempts = 0;
     _readbackPending = 0;
     _readbackMilliseconds = 0;
@@ -1171,6 +1175,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self updateAudioForSampleRate:rate epoch:epoch retries:3];
             });
             nextFrame = fpsWindow = performanceWindow = std::chrono::steady_clock::now();
+            previousFrameEnd = performanceWindow;
+            frameIntervals.clear();
             frameCount = emulatedFrames = 0;
             coreRunMilliseconds = 0;
             _readbackAttempts = 0;
@@ -1207,19 +1213,25 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             std::chrono::duration<double, std::milli>(now - runStarted).count();
         if (firstFrame && _receivedFirstVideo) {
             firstFrame = false;
-            performanceWindow = now;
+            previousFrameEnd = performanceWindow = now;
             previousImages = _deliveredImages.load(std::memory_order_relaxed);
             [self reportJITStage:@"7/7 First video frame received or submitted; measuring emulation FPS"];
         } else if (!firstFrame) {
             ++emulatedFrames;
             coreRunMilliseconds += coreRunMs;
+            frameIntervals.push_back(std::chrono::duration<double, std::milli>(now - previousFrameEnd).count());
+            previousFrameEnd = now;
             const double seconds = std::chrono::duration<double>(now - performanceWindow).count();
             if (seconds >= 5.0) {
                 const auto images = _deliveredImages.load(std::memory_order_relaxed);
+                // Nearest-rank p95 of emulated frame intervals, including frame pacing.
+                auto p95 = frameIntervals.end() - 1 - frameIntervals.size() / 20;
+                std::nth_element(frameIntervals.begin(), p95, frameIntervals.end());
                 [self writeDiagnostic:[NSString stringWithFormat:
-                    @"Performance: %.1f emulated FPS, %.1f CPU images/s delivered to view over %.1fs; mean retro_run %.1f ms",
+                    @"Performance: %.1f emulated FPS, %.1f CPU images/s delivered to view over %.1fs; mean retro_run %.1f ms; p95 emulated frame interval %.1f ms",
                     emulatedFrames / seconds, (images - previousImages) / seconds, seconds,
-                    coreRunMilliseconds / emulatedFrames]];
+                    coreRunMilliseconds / emulatedFrames, *p95]];
+                frameIntervals.clear();
                 if (_readbackAttempts) {
                     [self writeDiagnostic:[NSString stringWithFormat:
                         @"MoltenVK readback: %u calls, %u pending, mean %.2f ms per call",
@@ -1513,6 +1525,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     _metalBusySince = now;
                 if (now - _metalBusySince < std::chrono::seconds(2)) return;
             }
+        } else if (_receivedFirstVideo && (size.width < 1 || size.height < 1)) {
+            // Layout temporarily has no drawable. Resume Metal when a visible size is published.
+            _metalBusySince = {};
+            _metalPending = 0;
+            return;
         } else {
             ++_metalPending;
             const auto now = std::chrono::steady_clock::now();

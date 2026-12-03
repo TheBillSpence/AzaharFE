@@ -2,6 +2,8 @@ name: citra-build
 
 on:
   push:
+    paths-ignore:
+      - ios-app/AzaharFE_AI_Handoff_Log.md
     branches: [ "*" ]
     tags: [ "*" ]
   pull_request:

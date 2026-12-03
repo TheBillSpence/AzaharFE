@@ -2,7 +2,13 @@ name: AzaharFE Software Rasterizer Regression
 on:
   workflow_dispatch:
   push:
-    branches: [ios-jit-experiment, SUPER-EXPERIMENTAL]
+    branches: [ios-jit-experiment, SUPER-EXPERIMENTAL, SUPER-EXPERIMENTAL-DISPLAY]
+    paths:
+      - 'src/video_core/renderer_software/**'
+      - 'tools/ios-video-tests/raster_work.cpp'
+      - '.github/workflows/ios-software-rasterizer-check.yml'
+  pull_request:
+    branches: [SUPER-EXPERIMENTAL-DISPLAY]
     paths:
       - 'src/video_core/renderer_software/**'
       - 'tools/ios-video-tests/raster_work.cpp'

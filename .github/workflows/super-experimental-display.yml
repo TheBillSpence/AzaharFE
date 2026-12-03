@@ -254,27 +254,25 @@ jobs:
           cmake --build build-ios-libretro \
             --target citra_libretro --parallel 3
 
-      - name: Verify JIT halt bridge is exported from the iOS core
+      - name: Verify frontend bridge exports
         run: |
           set -euo pipefail
           dylib="$(find build-ios-libretro -name 'azahar_libretro*.dylib' -print -quit)"
           test -n "$dylib"
-          if ! xcrun nm -gU "$dylib" | grep -E '(^|[[:space:]])_azahar_jit_request_halt$'; then
-            echo "::error::JIT halt bridge symbol is not exported by $dylib"
-            exit 1
-          fi
-          xcrun nm -gU "$dylib" | grep -E '(^|[[:space:]])_azahar_ios_jit_set_pool$'
-          echo "Verified JIT halt and persistent pool bridge exports in $dylib"
-
-      - name: Verify MoltenVK frontend bridge exports
-        run: |
-          set -euo pipefail
-          dylib="$(find build-ios-libretro -name 'azahar_libretro*.dylib' -print -quit)"
-          test -n "$dylib"
-          nm -gU "$dylib" | grep -E '[[:space:]]_azahar_ios_jit_status$'
-          for sym in azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer azahar_ios_vk_present_frame azahar_ios_vk_present_extent azahar_ios_vk_present_stage azahar_ios_vk_set_async_present azahar_ios_vk_separate_present_queue azahar_ios_vk_presented_count azahar_ios_vk_set_presentation_suspended azahar_ios_vk_shader_status azahar_ios_vk_gpu_status; do
-            if ! xcrun nm -gU "$dylib" | grep -E "(^|[[:space:]])_${sym}$"; then
-              echo "::error::MoltenVK interface export is missing: $sym"
+          exports="$RUNNER_TEMP/core-exports.txt"
+          xcrun nm -gUj "$dylib" > "$exports"
+          required=(
+            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status
+            azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
+            azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback
+            azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer
+            azahar_ios_vk_present_frame azahar_ios_vk_present_extent azahar_ios_vk_present_stage
+            azahar_ios_vk_set_async_present azahar_ios_vk_separate_present_queue azahar_ios_vk_presented_count
+            azahar_ios_vk_set_presentation_suspended azahar_ios_vk_shader_status azahar_ios_vk_gpu_status
+          )
+          for sym in "${required[@]}"; do
+            if ! grep -Fxq "_$sym" "$exports"; then
+              echo "::error::Missing frontend bridge export: $sym"
               exit 1
             fi
           done

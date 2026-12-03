@@ -22,6 +22,22 @@ struct ScanlineEdge {
     }
 };
 
+// Coefficients for one biased half-plane, using the same bounded 12.4 coordinates as ScanlineEdge.
+struct TileEdge {
+    int dx, dy, offset;
+
+    static constexpr TileEdge Make(int ax, int ay, int bx, int by, int bias) {
+        const int dx = ay - by;
+        const int dy = bx - ax;
+        return {dx, dy, bias - dx * ax - dy * ay};
+    }
+
+    // The maximum of a linear edge over the sample rectangle is at a corner.
+    constexpr bool Excludes(int left, int top, int right, int bottom) const {
+        return offset + dx * (dx < 0 ? left : right) + dy * (dy < 0 ? top : bottom) < 0;
+    }
+};
+
 // Intersect a span with the inclusive nonnegative range of each linear edge.
 // The caller uses bounded fixed-point coordinates; 64-bit intermediates also
 // keep negation and ceiling division safe for every int32 edge value.
