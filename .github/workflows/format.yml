@@ -2,6 +2,8 @@ name: citra-format
 
 on:
   push:
+    paths-ignore:
+      - ios-app/AzaharFE_AI_Handoff_Log.md
     branches: [ "*" ]
   pull_request:
     branches: [ master ]

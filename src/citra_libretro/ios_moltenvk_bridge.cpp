@@ -94,7 +94,7 @@ struct Context {
     std::array<StagingSlot, 3> slots{};
     std::uint64_t serial = 0;
     bool device_failed = false;
-    bool delivered = false;
+    std::uint64_t delivered_serial = 0;
     bool asynchronous = false;
     unsigned width = 0;
     unsigned height = 0;
@@ -359,7 +359,7 @@ bool ReadPixels(StagingSlot& slot, const void** pixels, std::size_t* pitch, bool
     *pixels = slot.mapped;
     *pitch = static_cast<std::size_t>(slot.width) * 4;
     *rgba = slot.format == VK_FORMAT_R8G8B8A8_UNORM;
-    state.delivered = true;
+    state.delivered_serial = slot.serial;
     return true;
 }
 #if defined(__APPLE__)
@@ -915,7 +915,7 @@ extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, con
         state.width = width;
         state.height = height;
         state.asynchronous = asynchronous;
-        state.delivered = false;
+        state.delivered_serial = 0;
     }
     const auto bytes = static_cast<VkDeviceSize>(width) * height * 4;
     StagingSlot* ready = nullptr;
@@ -925,7 +925,7 @@ extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, con
             const auto status = vkGetFenceStatus(state.device, slot.copied);
             if (status == VK_SUCCESS) {
                 slot.pending = false;
-                if (!ready || slot.serial > ready->serial)
+                if (slot.serial > (ready ? ready->serial : state.delivered_serial))
                     ready = &slot;
             } else if (status != VK_NOT_READY || std::chrono::steady_clock::now() - slot.submitted >
                                                      std::chrono::seconds(2)) {
@@ -951,7 +951,7 @@ extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, con
         return -1;
     }
     // First frame and compatibility mode keep the bounded blocking path.
-    if (!asynchronous || !state.delivered) {
+    if (!asynchronous || state.delivered_serial == 0) {
         if (!WaitCopy(*free, GPU::WaitNanoseconds))
             return -1;
         ready = free;
@@ -1332,7 +1332,8 @@ extern "C" bool azahar_ios_vk_drain_readback() {
 #endif
     const bool drained = DrainStagingCopies();
 #if defined(__APPLE__)
-    if (drained) present_stage.store(0, std::memory_order_relaxed);
+    if (drained)
+        present_stage.store(0, std::memory_order_relaxed);
 #endif
     return drained;
 }
@@ -1361,9 +1362,9 @@ extern "C" void azahar_ios_vk_shutdown() {
 #endif
     if (state.device) {
         GPUQueueGuard lock{state.queue_mutex};
-    #if defined(__APPLE__)
+#if defined(__APPLE__)
         present_stage.store(24, std::memory_order_relaxed);
-    #endif
+#endif
         const auto idle = vkDeviceWaitIdle(state.device);
         if (idle != VK_SUCCESS && idle != VK_ERROR_DEVICE_LOST) {
             GPU::FailAndPark(GPU::Failure::DriverQuery);
@@ -1407,7 +1408,7 @@ extern "C" void azahar_ios_vk_shutdown() {
     state.slots = {};
     state.serial = 0;
     state.device_failed = false;
-    state.delivered = false;
+    state.delivered_serial = 0;
     state.asynchronous = false;
     state.width = state.height = 0;
     state.command_pool = VK_NULL_HANDLE;

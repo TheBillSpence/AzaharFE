@@ -705,12 +705,29 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         output_merger.fragment_operation_mode == FramebufferRegs::FragmentOperationMode::Default) {
         const std::size_t tile_columns = (columns + 7) / 8;
         const std::size_t tile_rows = (rows + 7) / 8;
+        const auto edge0 =
+            TileEdge::Make(vtxpos[1].x, vtxpos[1].y, vtxpos[2].x, vtxpos[2].y, bias0);
+        const auto edge1 =
+            TileEdge::Make(vtxpos[2].x, vtxpos[2].y, vtxpos[0].x, vtxpos[0].y, bias1);
+        const auto edge2 =
+            TileEdge::Make(vtxpos[0].x, vtxpos[0].y, vtxpos[1].x, vtxpos[1].y, bias2);
         auto render_tile = [&](std::size_t index) {
             const auto tx = index % tile_columns;
             const auto ty = index / tile_columns;
             const auto first = tx * 8;
             const auto last = std::min(columns, first + 8);
-            for (auto row = ty * 8; row < std::min(rows, ty * 8 + 8); ++row) {
+            const auto first_row = ty * 8;
+            const auto end_row = std::min(rows, first_row + 8);
+            const int left = min_x + 8 + static_cast<int>(first) * 16;
+            const int right = min_x + 8 + static_cast<int>(last - 1) * 16;
+            const int top = min_y + 8 + static_cast<int>(first_row) * 16;
+            const int bottom = min_y + 8 + static_cast<int>(end_row - 1) * 16;
+            if (edge0.Excludes(left, top, right, bottom) ||
+                edge1.Excludes(left, top, right, bottom) ||
+                edge2.Excludes(left, top, right, bottom)) {
+                return;
+            }
+            for (auto row = first_row; row < end_row; ++row) {
                 process_span(static_cast<u16>(min_y + 8 + row * 16),
                              static_cast<u16>(min_x + 8 + first * 16),
                              static_cast<u16>(min_x + last * 16));

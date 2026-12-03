@@ -10,6 +10,22 @@
 #include "citra_libretro/ios_frame_control.h"
 #include "citra_libretro/ios_moltenvk_bridge.h"
 
+#ifdef AZ_TEST_DELAY_FENCE
+// Let the real GPU finish normally but delay selected observations of its fences. A later
+// slot can appear ready first when a queue advances between two host polls.
+static unsigned poll_pass = 0;
+static VkFence oldest_fence = VK_NULL_HANDLE;
+extern "C" VkResult __real_vkGetFenceStatus(VkDevice, VkFence);
+extern "C" VkResult __wrap_vkGetFenceStatus(VkDevice device, VkFence fence) {
+    if (poll_pass == 2 && !oldest_fence)
+        oldest_fence = fence;
+    if (((poll_pass == 2 || poll_pass == 3) && fence == oldest_fence) ||
+        (poll_pass == 4 && fence != oldest_fence))
+        return VK_NOT_READY;
+    return __real_vkGetFenceStatus(device, fence);
+}
+#endif
+
 namespace {
 void Check(bool passed, const char* operation) {
     if (!passed) {
@@ -114,9 +130,18 @@ void CheckFrames(const retro_hw_render_interface_vulkan& vk, VkFormat format, bo
             // Force previous copy completion for deterministic color comparisons.
             // The production bridge itself still uses nonblocking fence polling.
             Check(vkQueueWaitIdle(vk.queue) == VK_SUCCESS, "complete queued producer");
+#ifdef AZ_TEST_DELAY_FENCE
+            poll_pass = pass;
+            if (pass == 0)
+                oldest_fence = VK_NULL_HANDLE;
+#endif
             const int status =
                 azahar_ios_vk_readback_frame(width, 5, &pixels, &pitch, &rgba, true);
-            if (pass == 1 || pass == 7) {
+            bool pending = pass == 1 || pass == 7;
+#ifdef AZ_TEST_DELAY_FENCE
+            pending |= pass == 2 || pass == 4;
+#endif
+            if (pending) {
                 Check(status == 0 && !pixels && !azahar_ios_vk_readback_failed(),
                       "pending is not failure");
                 continue;

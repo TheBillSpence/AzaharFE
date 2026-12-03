@@ -22,6 +22,28 @@ int main() {
             value += edge.step;
         }
     }
+    // Reject a tile only when no sample passes this edge. Include clipped tiles, both
+    // fill biases, and exact zeros on horizontal, vertical and degenerate edges.
+    for (int i = 0; i < 100000; ++i) {
+        const int left = 8 + (coord(rng) % 1008) * 16;
+        const int top = 8 + (coord(rng) % 1008) * 16;
+        const int right = left + (i % 8) * 16;
+        const int bottom = top + ((i / 8) % 8) * 16;
+        const int ax = i % 3 == 0 ? left : coord(rng);
+        const int ay = i % 3 == 0 ? top : coord(rng);
+        const int bx = i % 5 == 0 ? ax : coord(rng);
+        const int by = i % 7 == 0 ? ay : coord(rng);
+        const int bias = -(i & 1);
+        bool outside = true;
+        for (int y = top; y <= bottom; y += 16) {
+            for (int x = left; x <= right; x += 16) {
+                const auto value = static_cast<std::int64_t>(bx - ax) * (y - ay) -
+                                   static_cast<std::int64_t>(by - ay) * (x - ax) + bias;
+                outside &= value < 0;
+            }
+        }
+        assert(TileEdge::Make(ax, ay, bx, by, bias).Excludes(left, top, right, bottom) == outside);
+    }
     // Compare clipped spans against a scalar coverage mask, including empty,
     // single-pixel, flat and negative-slope edges.
     std::uniform_int_distribution<int> first_value(-1000000, 1000000);

@@ -117,9 +117,10 @@ static void ConfigureAzaharCacheEvent(Config& config) {
     }
 }
 
-extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_status(
-    std::uint64_t* values, std::size_t count) {
-    if (!values || count < 9) return false;
+extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_status(std::uint64_t* values,
+                                                                             std::size_t count) {
+    if (!values || count < 9)
+        return false;
     values[0] = gJITActive.load(std::memory_order_relaxed);
     values[1] = gJITEntered.load(std::memory_order_relaxed);
     values[2] = gJITReturned.load(std::memory_order_relaxed);
@@ -133,8 +134,10 @@ extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_status(
 }
 
 static bool AzaharVideoStarted() {
-    if (gAzaharVideoStarted.load(std::memory_order_relaxed)) return true;
-    if (!LibRetro::HasSubmittedSoftwareFrame()) return false;
+    if (gAzaharVideoStarted.load(std::memory_order_relaxed))
+        return true;
+    if (!LibRetro::HasSubmittedSoftwareFrame())
+        return false;
     gAzaharVideoStarted.store(true, std::memory_order_relaxed);
     return true;
 }
