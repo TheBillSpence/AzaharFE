@@ -1,6 +1,7 @@
 // Copyright 2026 AzaharFE contributors
 // Licensed under GPLv3 or any later version.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 namespace AZFlight {
 enum Slot : unsigned {
@@ -18,9 +19,14 @@ enum Slot : unsigned {
     JitCore3,
     JitBudget,
     Watchdog,
+    AllocationBytes,
+    AllocationStage,
+    AllocationRPCs,
     Count
 };
-constexpr std::uint64_t Version = 0x415a464c00000001ULL;
+constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
+constexpr std::uint64_t Version = 0x415a464c00000002ULL;
+constexpr std::size_t LegacyBytes = AllocationBytes * sizeof(std::uint64_t);
 struct Record {
     alignas(8) std::uint64_t slots[Count];
 };

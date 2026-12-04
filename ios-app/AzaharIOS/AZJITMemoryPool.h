@@ -1,8 +1,11 @@
 // Process-lifetime JIT mapping leases. This class owns no platform-specific APIs.
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <limits>
 #include <mutex>
 
 namespace AZJIT {
@@ -17,6 +20,58 @@ class MemoryPool {
 public:
     static constexpr std::size_t MaxSlots = 64;
     static constexpr std::size_t MaxIdleBytes = 512ULL * 1024 * 1024;
+
+    static constexpr std::size_t PageSize = 16384;
+    static constexpr std::size_t MaxBatchBytes = 128ULL * 1024 * 1024;
+    enum class ReserveResult { Ready, Capacity, AllocationFailed };
+
+    // Reserve exact-sized, independently owned page-aligned subranges.
+    // Mach VM permits deallocation of individual page ranges; never destroy
+    // the parent range once it has been partitioned. No live leases are moved.
+    template <typename Create, typename Destroy>
+    ReserveResult Reserve(std::size_t size, std::size_t count, Create&& create, Destroy&& destroy) {
+        if (!size || size % PageSize || size > MaxBatchBytes || count > MaxSlots)
+            return ReserveResult::Capacity;
+        std::lock_guard<std::mutex> lock(mutex);
+        std::size_t available = 0, empty = 0;
+        for (const auto& slot : slots) {
+            if (!slot.mapping.rx)
+                ++empty;
+            else if (!slot.leased && slot.mapping.capacity == size)
+                ++available;
+        }
+        if (available >= count) return ReserveResult::Ready;
+        auto missing = count - available;
+        if (missing > empty || missing > (MaxIdleBytes - idle_bytes) / size)
+            return ReserveResult::Capacity;
+        while (missing) {
+            const auto batch = std::min(missing, MaxBatchBytes / size);
+            const auto bytes = batch * size;
+            Mapping arena = create(bytes);
+            const auto rx = reinterpret_cast<std::uintptr_t>(arena.rx);
+            const auto rw = reinterpret_cast<std::uintptr_t>(arena.rw);
+            if (!rx || !rw || rx == rw || arena.capacity != bytes)
+                return ReserveResult::AllocationFailed;
+            const auto limit = std::numeric_limits<std::uintptr_t>::max();
+            if (rx % PageSize || rw % PageSize || rx > limit - bytes || rw > limit - bytes ||
+                (rx < rw + bytes && rw < rx + bytes)) {
+                destroy(arena);
+                return ReserveResult::AllocationFailed;
+            }
+            std::size_t offset = 0;
+            for (auto& slot : slots) {
+                if (slot.mapping.rx) continue;
+                slot.mapping = {reinterpret_cast<void*>(rx + offset),
+                                reinterpret_cast<void*>(rw + offset), size};
+                slot.leased = 0;
+                offset += size;
+                idle_bytes += size;
+                if (offset == bytes) break;
+            }
+            missing -= batch;
+        }
+        return ReserveResult::Ready;
+    }
 
     // Best fit avoids consuming a large code cache for a small request.
     // Creation is serialized so simultaneous leases never alias one mapping.

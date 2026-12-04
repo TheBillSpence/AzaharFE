@@ -62,7 +62,7 @@ jobs:
 
       - name: Test terminal GPU failure latch and diagnostics
         run: |
-          xcrun clang++ -std=c++17 -O2 -pthread -Iios-app/AzaharIOS tools/ios-input-tests/jit_pool.cpp -o "$RUNNER_TEMP/jit-pool-test"
+          xcrun clang++ -std=c++17 -O2 -pthread -Iios-app/AzaharIOS -Isrc tools/ios-input-tests/jit_pool.cpp -o "$RUNNER_TEMP/jit-pool-test"
           "$RUNNER_TEMP/jit-pool-test"
           xcrun clang++ -std=c++17 -O2 -Isrc tools/ios-input-tests/flight_recorder.cpp -o "$RUNNER_TEMP/flight-test"
           "$RUNNER_TEMP/flight-test"

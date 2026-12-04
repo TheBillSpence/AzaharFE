@@ -2,6 +2,7 @@
 #include <cassert>
 #include <cstdint>
 #include "AZJITMemoryPool.h"
+#include "core/arm/dynarmic/ios_jit_cache_sizes.h"
 
 int main() {
     AZJIT::MemoryPool pool;
@@ -38,4 +39,62 @@ int main() {
     assert(pool.Release(a.rx, a.rw, AZJIT::MemoryPool::MaxIdleBytes, true, destroy));
     assert(destroys == 2 && pool.IdleBytes() == large);
     assert(!pool.Acquire(0, create, a, reused));
+
+    // Fresh SUPER JIT: four initial 16 MiB, three mapped 32 MiB and
+    // one mapped 128 MiB. Three bulk requests, no per-core RPC.
+    AZJIT::MemoryPool bulk;
+    constexpr size_t MiB = 1024 * 1024;
+    unsigned bulkCalls = 0;
+    std::size_t total = 0;
+    auto arena = [&](size_t bytes) {
+        ++bulkCalls;
+        total += bytes;
+        assert(bytes <= AZJIT::MemoryPool::MaxBatchBytes);
+        auto base = std::uintptr_t(bulkCalls) * 0x20000000ULL;
+        return AZJIT::Mapping{reinterpret_cast<void*>(base),
+            reinterpret_cast<void*>(base + 0x10000000ULL), bytes};
+    };
+    using Result = AZJIT::MemoryPool::ReserveResult;
+    assert(bulk.Reserve(16 * MiB, 4, arena, destroy) == Result::Ready);
+    assert(bulk.Reserve(32 * MiB, 3, arena, destroy) == Result::Ready);
+    assert(bulk.Reserve(128 * MiB, 1, arena, destroy) == Result::Ready);
+    assert(bulkCalls == 3 && total == 288 * MiB);
+    std::array<AZJIT::Mapping, 8> leases{};
+    std::array<size_t, 8> sizes{};
+    for (unsigned core = 0; core < 4; ++core) {
+        sizes[core] = Core::IOSJitCoreCacheSize("fastmem", false, core);
+        sizes[core + 4] = Core::IOSJitCoreCacheSize("fastmem", true, core);
+    }
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        assert(bulk.Acquire(sizes[i], arena, leases[i], reused) && reused);
+        assert(leases[i].capacity == sizes[i]);
+        for (size_t k = 0; k < i; ++k) {
+            const auto x = reinterpret_cast<std::uintptr_t>(leases[i].rx);
+            const auto y = reinterpret_cast<std::uintptr_t>(leases[k].rx);
+            assert(x + sizes[i] <= y || y + sizes[k] <= x);
+            const auto a = reinterpret_cast<std::uintptr_t>(leases[i].rw);
+            const auto b = reinterpret_cast<std::uintptr_t>(leases[k].rw);
+            assert(a + sizes[i] <= b || b + sizes[k] <= a);
+        }
+    }
+    assert(bulkCalls == 3 && bulk.IdleBytes() == 0);
+    for (size_t i = 0; i < sizes.size(); ++i)
+        assert(bulk.Release(leases[i].rx, leases[i].rw, sizes[i], true, destroy));
+    assert(bulk.IdleBytes() == total);
+    assert(bulk.Reserve(32 * MiB, 3, arena, destroy) == Result::Ready && bulkCalls == 3);
+    assert(bulk.Reserve(16 * MiB, 64, arena, destroy) == Result::Capacity);
+    AZJIT::MemoryPool failure;
+    assert(failure.Reserve(16 * MiB, 4, [](size_t) { return AZJIT::Mapping{}; }, destroy)
+        == Result::AllocationFailed);
+    assert(failure.IdleBytes() == 0);
+    // Evicting a split range releases only that range, not its siblings.
+    assert(bulk.Acquire(16 * MiB, arena, a, reused) && reused);
+    assert(bulk.Acquire(16 * MiB, arena, b, reused) && reused);
+    unsigned evictions = 0;
+    assert(bulk.Release(a.rx, a.rw, 16 * MiB, false, [&](AZJIT::Mapping evicted) {
+        assert(evicted.rx == a.rx && evicted.rw == a.rw && evicted.capacity == 16 * MiB);
+        ++evictions;
+    }));
+    assert(evictions == 1);
+    assert(bulk.Release(b.rx, b.rw, 16 * MiB, true, destroy));
 }

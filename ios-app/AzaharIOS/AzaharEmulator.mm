@@ -4,6 +4,7 @@
 #import <QuartzCore/CAMetalLayer.h>
 #import "AZDisplayGeometry.h"
 #include <algorithm>
+#include <array>
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
@@ -25,6 +26,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include "../../src/citra_libretro/ios_flight_recorder.h"
+#include "../../src/core/arm/dynarmic/ios_jit_cache_sizes.h"
 #include "AZControllerInput.h"
 #include "AZJITMemoryPool.h"
 #include "../../src/citra_libretro/ios_frame_control.h"
@@ -40,17 +42,21 @@ static NSString *AZDescribeFlight(NSURL *url) {
     int fd = open(url.fileSystemRepresentation, O_RDONLY);
     if (fd < 0) return nil;
     struct stat info = {};
-    if (fstat(fd, &info) != 0 || info.st_size != static_cast<off_t>(sizeof(AZFlight::Record))) {
+    if (fstat(fd, &info) != 0 || (info.st_size != static_cast<off_t>(sizeof(AZFlight::Record)) &&
+        info.st_size != static_cast<off_t>(AZFlight::LegacyBytes))) {
         close(fd);
         return nil;
     }
-    void *mapping = mmap(nullptr, sizeof(AZFlight::Record), PROT_READ, MAP_SHARED, fd, 0);
+    const auto bytes = static_cast<size_t>(info.st_size);
+    void *mapping = mmap(nullptr, bytes, PROT_READ, MAP_SHARED, fd, 0);
     close(fd);
     if (mapping == MAP_FAILED) return nil;
     const auto *r = static_cast<const AZFlight::Record *>(mapping);
     using namespace AZFlight;
     NSString *result = nil;
-    if (Get(r, Magic) == Version) {
+    const auto version = Get(r, Magic);
+    if ((version == Version && bytes == sizeof(Record)) ||
+        (version == LegacyVersion && bytes == LegacyBytes)) {
         const auto frame = Get(r, FramePhase);
         const auto j0 = Get(r, JitCore0), j1 = Get(r, JitCore1);
         const auto j2 = Get(r, JitCore2), j3 = Get(r, JitCore3);
@@ -67,7 +73,12 @@ static NSString *AZDescribeFlight(NSURL *url) {
             (unsigned long long)(j2 >> 1), (unsigned long long)(j2 & 1),
             (unsigned long long)(j3 >> 1), (unsigned long long)(j3 & 1)];
     }
-    munmap(mapping, sizeof(AZFlight::Record));
+    if (result && version == Version) {
+        result = [result stringByAppendingFormat:@"\nFLIGHT27 allocationBytes=%llu allocationStage=%llu allocationRPCs=%llu",
+            (unsigned long long)Get(r, AllocationBytes), (unsigned long long)Get(r, AllocationStage),
+            (unsigned long long)Get(r, AllocationRPCs)];
+    }
+    munmap(mapping, bytes);
     return result;
 }
 
@@ -118,6 +129,17 @@ static void *AzaharUniversalJITRegion(void *, size_t) {
 }
 // The frontend owns executable-memory leases for the whole app process.
 static AZJIT::MemoryPool sJITMemoryPool;
+static std::atomic<AZFlight::Record *> sAllocationFlight{nullptr};
+
+static void AZAllocationStage(unsigned stage, size_t bytes = 0) {
+    auto *record = sAllocationFlight.load(std::memory_order_relaxed);
+    if (stage == 1) {
+        AZFlight::Put(record, AZFlight::AllocationBytes, bytes);
+        AZFlight::Put(record, AZFlight::AllocationRPCs,
+                      AZFlight::Get(record, AZFlight::AllocationRPCs) + 1);
+    }
+    AZFlight::Put(record, AZFlight::AllocationStage, stage);
+}
 
 static void AzaharDestroyMapping(AZJIT::Mapping mapping) {
     vm_deallocate(mach_task_self(), reinterpret_cast<vm_address_t>(mapping.rw),
@@ -127,14 +149,20 @@ static void AzaharDestroyMapping(AZJIT::Mapping mapping) {
 
 static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *)) {
     if (!AzaharDebuggerIsEnabled() || !size || size % 16384) return {};
+    AZAllocationStage(1, size);
     if (report) report([NSString stringWithFormat:@"JIT27POOL rpc-begin bytes=%zu", size]);
     void *rx = AzaharUniversalJITRegion(nullptr, size);
+    AZAllocationStage(2);
     if (report) report([NSString stringWithFormat:@"JIT27POOL rpc-return bytes=%zu", size]);
     const uintptr_t addr = reinterpret_cast<uintptr_t>(rx);
     if (!rx || rx == MAP_FAILED || (addr & 0x3fff) ||
-        addr == 0x690000e0ULL || addr == 0xcccccccc690000e0ULL) return {};
+        addr == 0x690000e0ULL || addr == 0xcccccccc690000e0ULL) {
+        AZAllocationStage(6);
+        return {};
+    }
     vm_address_t rw = 0;
     vm_prot_t cur = 0, max = 0;
+    AZAllocationStage(3);
     if (report) report(@"JIT27POOL alias-begin");
     const kern_return_t result = vm_remap(mach_task_self(), &rw, (vm_size_t)size, 0,
                                          VM_FLAGS_ANYWHERE, mach_task_self(),
@@ -143,14 +171,18 @@ static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *
     if (result != KERN_SUCCESS) {
         if (report) report([NSString stringWithFormat:@"JIT27POOL vm_remap failed=%d", result]);
         munmap(rx, size);
+        AZAllocationStage(6);
         return {};
     }
+    AZAllocationStage(4);
     if (vm_protect(mach_task_self(), rw, (vm_size_t)size, FALSE,
                    VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS) {
         AzaharDestroyMapping({rx, reinterpret_cast<void*>(rw), size});
         if (report) report(@"JIT27POOL writable alias protection failed");
+        AZAllocationStage(6);
         return {};
     }
+    AZAllocationStage(5);
     if (report) report(@"JIT27POOL alias-ready");
     return {rx, reinterpret_cast<void*>(rw), size};
 }
@@ -165,6 +197,37 @@ static bool AzaharAcquireMapping(size_t size, AZJIT::Mapping& mapping,
     if (report) report([NSString stringWithFormat:@"JIT27POOL %@ bytes=%zu capacity=%zu",
         ok ? (reused ? @"reuse" : @"new") : @"failed", size, mapping.capacity]);
     return ok;
+}
+
+// Reserve the worst-case initial and first mapped address spaces before
+// entering retro_init. Same cache-size policy as Dynarmic itself.
+static bool AzaharPrewarmJITMappings(NSString *mode, const std::atomic<bool>& stopping,
+                                    void (^report)(NSString *)) {
+    const std::string_view selected = mode.UTF8String ?: "fast";
+    std::array<size_t, 8> sizes{};
+    for (unsigned core = 0; core < 4; ++core) {
+        sizes[core] = Core::IOSJitCoreCacheSize(selected, false, core);
+        sizes[core + 4] = Core::IOSJitCoreCacheSize(selected, true, core);
+    }
+    std::sort(sizes.begin(), sizes.end());
+    using Result = AZJIT::MemoryPool::ReserveResult;
+    for (size_t first = 0; first < sizes.size();) {
+        if (stopping.load()) return false;
+        size_t last = first + 1;
+        while (last < sizes.size() && sizes[last] == sizes[first]) ++last;
+        if (report) report([NSString stringWithFormat:@"JIT27POOL prewarm count=%zu each=%zu", last-first, sizes[first]]);
+        const auto result = sJITMemoryPool.Reserve(sizes[first], last-first,
+            [&](size_t bytes) { return AzaharCreateMapping(bytes, report); }, AzaharDestroyMapping);
+        if (result == Result::AllocationFailed) {
+            if (report) report(@"JIT27POOL prewarm allocation failed; using interpreter");
+            return false;
+        }
+        if (result == Result::Capacity && report)
+            report(@"JIT27POOL prewarm pool capacity reached; retain normal on-demand allocation");
+        first = last;
+    }
+    if (report) report(@"JIT27POOL prewarm finished");
+    return true;
 }
 
 static bool AzaharProbeJITMapping(void (^report)(NSString *)) {
@@ -647,6 +710,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         [self writeDiagnostic:@"LIFECYCLE core library opened"];
                         _flightJitRegister = reinterpret_cast<decltype(_flightJitRegister)>(dlsym(_libraryHandle, "azahar_ios_jit_set_flight"));
                         _flightMetalRegister = reinterpret_cast<decltype(_flightMetalRegister)>(dlsym(_libraryHandle, "azahar_ios_vk_set_flight"));
+                        sAllocationFlight.store(_flight.record, std::memory_order_relaxed);
                         if (_flightJitRegister) _flightJitRegister(_flight.record);
                         if (_flightMetalRegister) _flightMetalRegister(_flight.record);
                         [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr]];
@@ -670,6 +734,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             });
         }
         if (worker.joinable()) worker.join();
+        sAllocationFlight.store(nullptr, std::memory_order_relaxed);
         if (_flightJitRegister) _flightJitRegister(nullptr);
         if (_flightMetalRegister) _flightMetalRegister(nullptr);
         _flightJitRegister = _flightMetalRegister = nullptr;
@@ -845,6 +910,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             _jitEnabled = debugged && AzaharProbeJITMapping(^(NSString *message) {
                 [self reportJITStage:message];
             });
+            if (_jitEnabled && !_stopping.load()) {
+                _jitEnabled = AzaharPrewarmJITMappings(self.launchOptions[@"AzaharJITSpeed"], _stopping, ^(NSString *message) {
+                    [self reportJITStage:message];
+                });
+            }
             sJITProbeFailed.store(debugged && !_jitEnabled.load());
             if (_jitEnabled) {
                 [self reportJITStage:@"3/7 JIT mapping prepared; initializing core"];

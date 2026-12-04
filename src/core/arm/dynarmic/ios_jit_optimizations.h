@@ -8,21 +8,13 @@
 #include <string_view>
 
 #include <dynarmic/interface/optimization_flags.h>
+#include "ios_jit_cache_sizes.h"
 
 namespace Core {
 
 // Keep one policy shared by the actual iOS CPU and native ARM64 harness.
-constexpr bool IOSJitHyper(std::string_view mode) {
-    return mode == "hyper" || mode == "hyperfp" || mode == "fastmem" || mode == "fastmemfp";
-}
-constexpr bool IOSJitDirectMemory(std::string_view mode) {
-    return mode == "direct" || IOSJitHyper(mode);
-}
 constexpr bool IOSJitRelaxedFP(std::string_view mode) {
     return mode == "hyperfp" || mode == "fastmemfp";
-}
-constexpr bool IOSJitSkipProbes(std::string_view mode) {
-    return mode == "turbo" || IOSJitDirectMemory(mode);
 }
 // Keep the proven startup sequence on the most aggressive modes until the
 // device confirms a first frame. Turbo/direct remain raw-start comparisons.
@@ -32,17 +24,6 @@ constexpr bool IOSJitUseStartupProbes(std::string_view mode) {
 constexpr bool IOSJitTrueFastmem(std::string_view mode) {
     return mode == "fastmem" || mode == "fastmemfp";
 }
-constexpr std::size_t IOSJitCacheSize(std::string_view mode) {
-    return (IOSJitHyper(mode) ? 128 : IOSJitSkipProbes(mode) ? 32 : 16) * 1024 * 1024;
-}
-
-constexpr std::size_t IOSJitCoreCacheSize(std::string_view mode, bool mapped, unsigned core) {
-    constexpr std::size_t MiB = 1024 * 1024;
-    return !mapped     ? 16 * MiB
-           : core == 0 ? IOSJitCacheSize(mode)
-                       : std::min(IOSJitCacheSize(mode), 32 * MiB);
-}
-
 // Mode selection affects only newly constructed JITs. Never hot-patch code.
 inline Dynarmic::OptimizationFlag SelectIOSJitOptimizations(Dynarmic::OptimizationFlag upstream,
                                                             std::string_view mode) {
