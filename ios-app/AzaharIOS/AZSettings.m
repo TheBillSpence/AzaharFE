@@ -93,8 +93,9 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
+- (BOOL)showsSupportSandbox { return !self.perGame && !self.restartOnClose && !self.sessionOptions; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return !self.perGame ? 3 : (self.game && !self.sessionOptions ? 2 : 1);
+    if (section==0) return !self.perGame ? ([self showsSupportSandbox] ? 4 : 3) : (self.game && !self.sessionOptions ? 2 : 1);
     if (self.perGame && !self.game) return 0;
     if (section == 2) return 1 + (self.showAdvanced ? [self keysForSection:section].count : 0);
     return [self keysForSection:section].count;
@@ -151,7 +152,12 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
         content.imageProperties.maximumSize=CGSizeMake(96,128);
         content.imageProperties.cornerRadius=8;
     } else if (ip.section==0) {
-        if (ip.row == 2) {
+        if (ip.row == 3 && [self showsSupportSandbox]) {
+            content.text = @"Support AzaharFE";
+            content.secondaryText = @"Stripe sandbox · test payments only";
+            content.image = [UIImage systemImageNamed:@"heart"];
+            cell.accessibilityIdentifier = @"supportAzaharFESandbox";
+        } else if (ip.row == 2) {
             NSString *status = nil;
             AZBuildIdentity(&status, NULL);
             content.text = @"Build authenticity";
@@ -196,6 +202,10 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     }
     if (self.sessionOptions) return;
     if (ip.section==0 && !self.perGame) {
+        if (ip.row == 3) {
+            if ([self showsSupportSandbox]) [self showSupportSandbox];
+            return;
+        }
         if (ip.row == 2) {
             [self showBuildIdentity];
             return;
@@ -266,6 +276,29 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     }
     [self presentMenu:menu row:ip];
 }
+- (void)showSupportSandbox {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Support AzaharFE"
+        message:@"This is a Stripe sandbox preview. No real money will be accepted. Use Stripe test card details only. Supporting development is entirely optional; all emulator features remain free."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Open test checkout" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *action) {
+            NSURL *url = [NSURL URLWithString:@"https://buy.stripe.com/test_9B6dR93G08yN86r5ha83C00"];
+            [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
+                if (!success && self.viewIfLoaded.window) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        UIAlertController *error = [UIAlertController alertControllerWithTitle:@"Checkout unavailable"
+                            message:@"The Stripe test page could not be opened. Try again later."
+                            preferredStyle:UIAlertControllerStyleAlert];
+                        [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
+                        [self presentViewController:error animated:YES completion:nil];
+                    });
+                }
+            }];
+        }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
 - (void)showBuildIdentity {
     NSString *status = nil, *key = nil;
     NSDictionary *identity = AZBuildIdentity(&status, &key);
