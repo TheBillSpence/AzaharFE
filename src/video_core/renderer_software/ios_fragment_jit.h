@@ -451,10 +451,10 @@ private:
             out.LDR(W7, X1, 28);
             out.CMP(W6, W7);
             const auto cond = alpha_func == Compare::Equal             ? Cond::EQ
-                              : alpha_func == Compare::NotEqual         ? Cond::NE
-                              : alpha_func == Compare::LessThan         ? Cond::LT
-                              : alpha_func == Compare::LessThanOrEqual  ? Cond::LE
-                              : alpha_func == Compare::GreaterThan      ? Cond::GT
+                              : alpha_func == Compare::NotEqual        ? Cond::NE
+                              : alpha_func == Compare::LessThan        ? Cond::LT
+                              : alpha_func == Compare::LessThanOrEqual ? Cond::LE
+                              : alpha_func == Compare::GreaterThan     ? Cond::GT
                                                                        : Cond::GE;
             out.CSEL(W9, W9, WZR, cond);
         }
@@ -490,10 +490,9 @@ private:
             }
             uniforms[7] &= 255;
             const u32 reference = Reference(stages, masks, inputs, uniforms);
-            const u64 expected = static_cast<u64>(reference) |
-                                 (static_cast<u64>(AlphaPass(alpha_func, reference >> 24,
-                                                             uniforms[7]))
-                                  << 32);
+            const u64 expected =
+                static_cast<u64>(reference) |
+                (static_cast<u64>(AlphaPass(alpha_func, reference >> 24, uniforms[7])) << 32);
             if (result.run(inputs.data(), uniforms.data()) != expected) {
                 LibRetro::DisplayMessage("SUPER27 full TEV validation mismatch; using reference");
                 return {};

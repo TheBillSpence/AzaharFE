@@ -503,8 +503,8 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         std::array<Common::Vec4<u8>, 4> vector_colors{};
         u16 vector_start = 0;
         bool vector_valid = false;
-        const bool vector_candidate = incremental && !early_depth && !exclude_scissor &&
-                                      !w_buffer && optimize_rasterization;
+        const bool vector_candidate =
+            incremental && !early_depth && !exclude_scissor && !w_buffer && optimize_rasterization;
 #endif
         for (u16 x = first_x; x < end_x;
              x += 0x10, ew0 += e0.step, ew1 += e1.step, ew2 += e2.step) {
@@ -646,26 +646,24 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
                             const auto invalid = vmvnq_u32(vceqq_f32(result, result));
                             const auto operands_valid =
                                 vandq_u32(vceqq_f32(lhs, lhs), vceqq_f32(rhs, rhs));
-                            return vbslq_f32(vandq_u32(invalid, operands_valid),
-                                             vdupq_n_f32(0.0f), result);
+                            return vbslq_f32(vandq_u32(invalid, operands_valid), vdupq_n_f32(0.0f),
+                                             result);
                         };
                         const auto dot = [&](float p, float q, float r) {
-                            const auto ab = vaddq_f32(mul(a, vdupq_n_f32(p)),
-                                                      mul(b, vdupq_n_f32(q)));
+                            const auto ab =
+                                vaddq_f32(mul(a, vdupq_n_f32(p)), mul(b, vdupq_n_f32(q)));
                             return vaddq_f32(ab, mul(c, vdupq_n_f32(r)));
                         };
                         const auto inverse = vdivq_f32(
-                            vdupq_n_f32(1.0f),
-                            dot(w_inverse.x.ToFloat32(), w_inverse.y.ToFloat32(),
-                                w_inverse.z.ToFloat32()));
+                            vdupq_n_f32(1.0f), dot(w_inverse.x.ToFloat32(), w_inverse.y.ToFloat32(),
+                                                   w_inverse.z.ToFloat32()));
                         vector_valid = true;
                         for (unsigned channel = 0; channel < 4; ++channel) {
-                            const auto values = vmulq_n_f32(
-                                mul(dot(v0.color[channel].ToFloat32(),
-                                        v1.color[channel].ToFloat32(),
-                                        v2.color[channel].ToFloat32()),
-                                    inverse),
-                                255.0f);
+                            const auto values = vmulq_n_f32(mul(dot(v0.color[channel].ToFloat32(),
+                                                                    v1.color[channel].ToFloat32(),
+                                                                    v2.color[channel].ToFloat32()),
+                                                                inverse),
+                                                            255.0f);
                             float rgba[4];
                             vst1q_f32(rgba, values);
                             for (unsigned lane = 0; lane < 4; ++lane) {
@@ -975,8 +973,8 @@ std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
                     Common::Vec4<u8> color{};
                 };
                 static thread_local std::array<Entry, 128> cache{};
-                const u64 hash = encoded[0] ^ (encoded[0] >> 32) ^ encoded[1] ^
-                                 (encoded[1] >> 32) ^ (tag * 0x9e3779b9U);
+                const u64 hash = encoded[0] ^ (encoded[0] >> 32) ^ encoded[1] ^ (encoded[1] >> 32) ^
+                                 (tag * 0x9e3779b9U);
                 auto& entry = cache[hash & (cache.size() - 1)];
                 if (entry.tag != tag || entry.data != encoded) {
                     entry.data = encoded;

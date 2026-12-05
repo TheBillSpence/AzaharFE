@@ -1423,9 +1423,18 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 auto p95 = frameIntervals.end() - 1 - frameIntervals.size() / 20;
                 std::nth_element(frameIntervals.begin(), p95, frameIntervals.end());
                 [self writeDiagnostic:[NSString stringWithFormat:
-                    @"Performance: %.1f emulated FPS, %.1f CPU images/s delivered to view over %.1fs; mean retro_run %.1f ms; p95 emulated frame interval %.1f ms",
+                    @"Performance: %.1f emulated FPS, %.1f CPU images/s delivered to view over %.1fs; mean retro_run %.1f ms; p95 emulated frame interval %.1f ms; backend=%@ requested=%@ presentation=%@ cpuJITReady=%d guestJITObserved=%d jitMode=%@ shaderJITRequested=%@ resolutionRequested=%@ deepProfile=%@",
                     emulatedFrames / seconds, (images - previousImages) / seconds, seconds,
-                    coreRunMilliseconds / emulatedFrames, *p95]];
+                    coreRunMilliseconds / emulatedFrames, *p95,
+                    _vkInterface ? @"Vulkan-interface" : @"no-Vulkan-interface",
+                    self.launchOptions[@"citra_graphics_api"] ?: @"unknown",
+                    _metalActive ? (self.launchOptions[@"AzaharPresentation"] ?: @"Metal") :
+                        (_vkInterface ? @"CPU-readback" : @"software-video"),
+                    (int)_jitEnabled.load(), (int)_guestRan.load(),
+                    self.launchOptions[@"AzaharJITSpeed"] ?: @"unknown",
+                    self.launchOptions[@"AzaharShaderJIT"] ?: @"off",
+                    self.launchOptions[@"citra_resolution_factor"] ?: @"unknown",
+                    self.launchOptions[@"AzaharDeepProfile"] ?: @"off"]];
                 frameIntervals.clear();
                 if (_readbackAttempts) {
                     [self writeDiagnostic:[NSString stringWithFormat:
