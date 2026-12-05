@@ -318,7 +318,6 @@ static std::atomic<bool> sJITProbeFailed{false};
     BOOL _coreEnded;
     NSString *_coreError;
     BOOL _sharedMetalQueue;
-    BOOL _deferredReadbackLogged;
     std::atomic<unsigned> _uiProbeAge;
 
     // Experimental libretro Vulkan/MoltenVK bridge, deliberately optional.
@@ -663,7 +662,6 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _metalObserved.store(0);
         _metalQueuedWidth = _metalQueuedHeight = 0;
         _uiProbeAge.store(0);
-        _deferredReadbackLogged = NO;
         _metalBusySince = {};
         _lastSurfaceWidth = _lastSurfaceHeight = 0;
         _lastRequestedSurface = CGSizeZero;
@@ -1069,7 +1067,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 _gameOptions = [options copy];
                 _lastMessage = nil;
             }
-            @synchronized (AzaharEmulator.class) { _playSession = [NSObject new]; }
+            @synchronized (AzaharEmulator.class) {
+                _playSession = [NSObject new];
+                _uiProbeAge.store(0);
+            }
             _shutdownPhase.store(0);
             _startupPhase.store(4);
             _startupMonitoring.store(true);
@@ -1294,11 +1295,23 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             host->_metalObserved.load(std::memory_order_relaxed), frames != previous, paused);
         // Keep at most one ping queued even if UIKit is completely blocked.
         if (!paused) {
-            const unsigned age = host->_uiProbeAge.fetch_add(1);
+            unsigned age;
+            @synchronized (AzaharEmulator.class) {
+                if (sCurrentEmulator != host || host->_playSession != session ||
+                    !host->_gameplayMonitoring.load() || host->_stopping.load()) return;
+                age = host->_uiProbeAge.fetch_add(1);
+            }
             if (age == 0) {
                 dispatch_async(dispatch_get_main_queue(), ^{
                     AzaharEmulator *current = weakHost;
-                    if (current && current->_uiProbeAge.exchange(0) > 1)
+                    if (!current) return;
+                    unsigned acknowledged;
+                    @synchronized (AzaharEmulator.class) {
+                        if (sCurrentEmulator != current || current->_playSession != session ||
+                            !current->_gameplayMonitoring.load() || current->_stopping.load()) return;
+                        acknowledged = current->_uiProbeAge.exchange(0);
+                    }
+                    if (acknowledged > 1)
                         [current writeDiagnostic:@"STALL27 main queue responded after delay"];
                 });
             } else if (age == 1 || age % 5 == 0) {
@@ -1448,6 +1461,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     });
                 } else {
                     [self reportJITStage:@"Game requested shutdown"];
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        id<AzaharEmulatorDelegate> delegate = self.delegate;
+                        if ([delegate respondsToSelector:@selector(azaharEmulatorDidRequestShutdown:)])
+                            [delegate azaharEmulatorDidRequestShutdown:self];
+                    });
                 }
                 [self stop];
             }
@@ -1701,7 +1719,6 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     const unsigned accepted = total - _metalObserved.load(std::memory_order_relaxed);
     if (!accepted) return;
     _metalObserved.store(total, std::memory_order_relaxed);
-    _deferredReadbackLogged = NO;
     _metalSubmitted += accepted;
     _metalPending = 0;
     _metalBusySince = {};
@@ -1820,17 +1837,12 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
             if (_vkPresentStage) stage = _vkPresentStage();
         }
-        if (LibRetro::DeferReadback(_sharedMetalQueue, stage)) {
-            if (!_deferredReadbackLogged) {
-                _deferredReadbackLogged = YES;
-                [self writeDiagnostic:@"GPU27TRACE shared queue present still active; deferring CPU readback"];
-            }
-            return;
-        }
+        // The bridge performs the synchronized handoff. Its readback call
+        // returns pending while shared-queue presentation is outstanding.
         _metalActive = false;
         [self reportJITStage:[NSString stringWithFormat:
-            @"Metal surface unavailable or busy; using Vulkan CPU readback (stage=%u, consecutiveBusy=%u)",
-            stage, _metalPending]];
+            @"Metal surface unavailable or busy; requesting Vulkan CPU readback (stage=%u, consecutiveBusy=%u, sharedQueue=%d)",
+            stage, _metalPending, (int)_sharedMetalQueue]];
     }
     [self setGameplayPhase:4];
     if (_frameQueued.exchange(true)) return;

@@ -29,9 +29,22 @@ struct DisplayProgress {
     }
 };
 
-// A CPU copy needs the same graphics queue. Do not start one while the
-// asynchronous worker is inside vkQueuePresentKHR on that queue.
-constexpr bool DeferReadback(bool shared, unsigned stage) {
-    return shared && stage == 8;
+// Protected by the bridge's async_mutex. The fallback producer stops future
+// acquisition under that same mutex before testing for outstanding presents.
+enum class AsyncPresentationPhase {
+    Idle,
+    AcquireRequested,
+    Acquiring,
+    Ready,
+    SubmitQueued,
+    PresentRequested,
+    Presenting,
+    Failed,
+};
+
+constexpr bool DeferReadback(bool shared, AsyncPresentationPhase phase) {
+    using Phase = AsyncPresentationPhase;
+    return shared && (phase == Phase::SubmitQueued || phase == Phase::PresentRequested ||
+                      phase == Phase::Presenting);
 }
 } // namespace LibRetro

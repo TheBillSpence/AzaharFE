@@ -889,6 +889,13 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     });
 }
 
+- (void)azaharEmulatorDidRequestShutdown:(AzaharEmulator *)emulator {
+    // A normal guest shutdown follows the same safe asynchronous navigation
+    // as Stop. Do not override a user-initiated restart or a different session.
+    if (self.host != emulator || self.leavingGame || self.restartPending) return;
+    [self stopGame];
+}
+
 - (void)azaharEmulatorDidFinish:(AzaharEmulator *)emulator {
     if (self.host != emulator) return;
     emulator.delegate = nil;

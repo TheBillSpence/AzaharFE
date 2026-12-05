@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 
 #include <cassert>
+#include <initializer_list>
 #include "citra_libretro/ios_frame_health.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 
@@ -24,10 +25,26 @@ int main() {
     static_assert(ShouldEndSession(Result::ErrorNotInitialized));
     static_assert(ShouldEndSession(Result::ErrorCoreExceptionRaised));
     static_assert(ShouldEndSession(Result::ShutdownRequested));
-    static_assert(DeferReadback(true, 8));
-    static_assert(!DeferReadback(false, 8));
-    static_assert(!DeferReadback(true, 4));
-    static_assert(!DeferReadback(true, 0));
+    using Phase = AsyncPresentationPhase;
+    static_assert(DeferReadback(true, Phase::SubmitQueued));
+    static_assert(DeferReadback(true, Phase::PresentRequested));
+    static_assert(DeferReadback(true, Phase::Presenting));
+    static_assert(!DeferReadback(true, Phase::Idle));
+    static_assert(!DeferReadback(true, Phase::AcquireRequested));
+    static_assert(!DeferReadback(true, Phase::Acquiring));
+    static_assert(!DeferReadback(true, Phase::Ready));
+    static_assert(!DeferReadback(true, Phase::Failed));
+    for (auto phase : {Phase::Idle, Phase::AcquireRequested, Phase::Acquiring, Phase::Ready,
+                       Phase::SubmitQueued, Phase::PresentRequested, Phase::Presenting,
+                       Phase::Failed}) {
+        assert(!DeferReadback(false, phase));
+    }
+    // A submitted blit may become a present after fallback is requested.
+    // Defer throughout the entire transition, not just inside the driver.
+    for (auto phase : {Phase::SubmitQueued, Phase::PresentRequested, Phase::Presenting}) {
+        assert(DeferReadback(true, phase));
+    }
+    assert(!DeferReadback(true, Phase::Idle));
 
     DisplayProgress p{};
     p = p.Next(0, 1, true, false);
