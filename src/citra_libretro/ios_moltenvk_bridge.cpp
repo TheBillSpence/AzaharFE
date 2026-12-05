@@ -23,6 +23,7 @@
 #include <vulkan/vulkan_metal.h>
 #endif
 #include "citra_libretro/ios_flight_recorder.h"
+#include "citra_libretro/ios_frame_health.h"
 #include "libretro_vulkan.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 
@@ -141,16 +142,7 @@ struct Context {
     std::array<PresentSlot, 3> present_slots{};
     std::vector<VkImage> present_images;
     std::vector<VkSemaphore> present_ready;
-    enum class AsyncPhase {
-        Idle,
-        AcquireRequested,
-        Acquiring,
-        Ready,
-        SubmitQueued,
-        PresentRequested,
-        Presenting,
-        Failed
-    };
+    using AsyncPhase = LibRetro::AsyncPresentationPhase;
     std::mutex async_mutex;
     std::condition_variable async_cv;
     std::thread async_thread;
@@ -494,6 +486,21 @@ void RequestAsyncStop() {
     std::lock_guard lock{state.async_mutex};
     state.async_stop = true;
     state.async_cv.notify_one();
+}
+
+// Called only by the emulation producer. Stop admitting new acquisitions
+// and inspect pending submission/presentation as one synchronized operation.
+// A worker may finish an acquired or submitted image, but cannot start a new
+// present once no submitted image remains. Never wait for a driver under this
+// mutex. An in-flight acquisition alone does not own the graphics queue.
+bool BeginReadbackFallback() {
+    if (!state.async_thread.joinable())
+        return true;
+    std::lock_guard lock{state.async_mutex};
+    state.async_stop = true;
+    state.async_next = nullptr;
+    state.async_cv.notify_one();
+    return !LibRetro::DeferReadback(state.presentation_queue == state.queue, state.async_phase);
 }
 
 bool StopAsyncWorker() {
@@ -904,6 +911,13 @@ extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, con
          state.image_format != VK_FORMAT_B8G8R8A8_UNORM))
         return -1;
     *pixels = nullptr;
+#if defined(__APPLE__)
+    // Do not wait for producer dispatch or submit a CPU copy while an already
+    // queued presentation may still enter the shared graphics queue. The next
+    // video callback retries; the normal end-present path still flushes render.
+    if (!BeginReadbackFallback())
+        return 0;
+#endif
 #if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
     // A fallback must retain the old producer-before-copy ordering.
     if (present_scheduler && defer_render_flush) {
@@ -915,12 +929,7 @@ extern "C" int azahar_ios_vk_readback_frame(unsigned width, unsigned height, con
         GPU::FailAndPark(GPU::Failure::WorkerDrain);
     }
 #endif
-#if defined(__APPLE__)
-    // Fallback may be needed because acquisition is stalled. Stop requesting
-    // drawables, but do not wait for that worker to return before CPU readback.
     // The swapchain and its resources remain owned until safe session teardown.
-    RequestAsyncStop();
-#endif
     // Drain only staging copies before changing readback geometry or mode.
     // Presentation blits already restore the source on the graphics queue.
     if (state.width != width || state.height != height || state.asynchronous != asynchronous) {

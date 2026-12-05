@@ -13,6 +13,7 @@ FOUNDATION_EXPORT NSString *AZFlightDiagnostics(void);
 - (void)azaharEmulator:(AzaharEmulator *)emulator didPrecompilePipelines:(NSUInteger)completed total:(NSUInteger)total;
 - (void)azaharEmulatorDidPresentMetalFrameWidth:(unsigned)width height:(unsigned)height;
 - (void)azaharEmulatorDidFinish:(AzaharEmulator *)emulator;
+- (void)azaharEmulatorDidRequestShutdown:(AzaharEmulator *)emulator;
 @end
 
 @interface AzaharEmulator : NSObject

@@ -2,9 +2,67 @@
 // Licensed under GPLv3 or any later version.
 
 #include <cassert>
+#include <initializer_list>
+#include "citra_libretro/ios_frame_health.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 
+enum class Result {
+    Success,
+    ErrorShaderCacheCrash,
+    ErrorSavestate,
+    ErrorSavestateBuildMismatch,
+    ErrorNotInitialized,
+    ErrorCoreExceptionRaised,
+    ShutdownRequested,
+};
+
 int main() {
+    using namespace LibRetro;
+    static_assert(!ShouldEndSession(Result::Success));
+    static_assert(!ShouldEndSession(Result::ErrorShaderCacheCrash));
+    static_assert(!ShouldEndSession(Result::ErrorSavestate));
+    static_assert(!ShouldEndSession(Result::ErrorSavestateBuildMismatch));
+    static_assert(ShouldEndSession(Result::ErrorNotInitialized));
+    static_assert(ShouldEndSession(Result::ErrorCoreExceptionRaised));
+    static_assert(ShouldEndSession(Result::ShutdownRequested));
+    using Phase = AsyncPresentationPhase;
+    static_assert(DeferReadback(true, Phase::SubmitQueued));
+    static_assert(DeferReadback(true, Phase::PresentRequested));
+    static_assert(DeferReadback(true, Phase::Presenting));
+    static_assert(!DeferReadback(true, Phase::Idle));
+    static_assert(!DeferReadback(true, Phase::AcquireRequested));
+    static_assert(!DeferReadback(true, Phase::Acquiring));
+    static_assert(!DeferReadback(true, Phase::Ready));
+    static_assert(!DeferReadback(true, Phase::Failed));
+    for (auto phase : {Phase::Idle, Phase::AcquireRequested, Phase::Acquiring, Phase::Ready,
+                       Phase::SubmitQueued, Phase::PresentRequested, Phase::Presenting,
+                       Phase::Failed}) {
+        assert(!DeferReadback(false, phase));
+    }
+    // A submitted blit may become a present after fallback is requested.
+    // Defer throughout the entire transition, not just inside the driver.
+    for (auto phase : {Phase::SubmitQueued, Phase::PresentRequested, Phase::Presenting}) {
+        assert(DeferReadback(true, phase));
+    }
+    assert(!DeferReadback(true, Phase::Idle));
+
+    DisplayProgress p{};
+    p = p.Next(0, 1, true, false);
+    assert(!p.misses);
+    p = p.Next(0, 1, true, false);
+    assert(!p.Report());
+    p = p.Next(0, 1, true, false);
+    assert(p.Report());
+    assert(!p.Next(0, 1, false, false).misses);
+    assert(!p.Next(0, 1, true, true).misses);
+    assert(!p.Next(1, 1, true, false).misses);
+    assert(!p.Next(0, 2, true, false).misses);
+    assert(!p.Next(0, 1, true, false).Report());
+    for (unsigned i = 0; i < 3; ++i) {
+        p = p.Next(0, 1, true, false);
+    }
+    assert(p.Report());
+
     namespace GPU = Vulkan::IOSGPU;
     std::uint64_t values[8]{};
     assert(!GPU::Snapshot(nullptr, 8));

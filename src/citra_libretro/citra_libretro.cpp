@@ -39,6 +39,7 @@
 #ifdef IOS
 #include <chrono>
 #include <cstdio>
+#include "citra_libretro/ios_frame_health.h"
 #include "citra_libretro/ios_perf_profile.h"
 #endif
 
@@ -387,6 +388,16 @@ void retro_run() {
                 break;
             }
 
+#ifdef IOS
+            // End the frame before teardown. Keep recoverable warnings and other
+            // libretro frontends on their existing paths.
+            if (LibRetro::ShouldEndSession(result)) {
+                const bool shutdown = result == Core::System::ResultStatus::ShutdownRequested;
+                if (LibRetro::EndSession(shutdown ? nullptr : msg.c_str())) {
+                    return;
+                }
+            }
+#endif
             LibRetro::DisplayMessage(msg.c_str());
         }
     }
