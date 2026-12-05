@@ -1047,7 +1047,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     if (self.leavingGame || self.restartPending) return;
     self.shaderProgressPanel.hidden = YES;
     BOOL gpuHalted = [message hasPrefix:@"GPU session halted"];
-    self.status.text = gpuHalted ? @"GPU halted; reopen AzaharFE" : @"Game could not start";
+    self.status.text = gpuHalted ? @"GPU halted; reopen AzaharFE" : @"Emulation failed";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Azahar"
         message:message preferredStyle:UIAlertControllerStyleAlert];
     if (self.previousOptions && !gpuHalted) {

@@ -30,6 +30,7 @@
 #include "AZControllerInput.h"
 #include "AZJITMemoryPool.h"
 #include "../../src/citra_libretro/ios_frame_control.h"
+#include "../../src/citra_libretro/ios_frame_health.h"
 #include "../../src/citra_libretro/ios_moltenvk_bridge.h"
 
 // File-backed last-stage recorder: no per-frame file I/O or fsync.
@@ -314,6 +315,11 @@ static std::atomic<bool> sJITProbeFailed{false};
     NSString *_systemDirectory;
     NSString *_saveDirectory;
     NSString *_lastMessage;
+    BOOL _coreEnded;
+    NSString *_coreError;
+    BOOL _sharedMetalQueue;
+    BOOL _deferredReadbackLogged;
+    std::atomic<unsigned> _uiProbeAge;
 
     // Experimental libretro Vulkan/MoltenVK bridge, deliberately optional.
     struct retro_hw_render_callback _vkRenderCallback;
@@ -338,7 +344,8 @@ static std::atomic<bool> sJITProbeFailed{false};
     CGSize _lastRequestedSurface;
     bool _metalActive;
     unsigned _metalPending, _metalAttempts, _metalSubmitted, _metalWidth, _metalHeight;
-    unsigned _metalObserved, _metalQueuedWidth, _metalQueuedHeight;
+    std::atomic<unsigned> _metalObserved;
+    unsigned _metalQueuedWidth, _metalQueuedHeight;
     std::chrono::steady_clock::time_point _metalBusySince;
     CGSize _metalDisplaySize;
     BOOL _displayLandscape;
@@ -376,6 +383,7 @@ static std::atomic<bool> sJITProbeFailed{false};
 - (BOOL)startVulkanRenderer;
 - (void)runLoadedGame;
 - (void)recordGPUStatus;
+- (void)sampleGPUStatusLoggingHealthy:(BOOL)logHealthy;
 - (void)setGameplayPhase:(unsigned)phase;
 - (void)recordJITStatus;
 - (void)replaceAudioWithSampleRate:(double)rate;
@@ -652,7 +660,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _vkRequested = false;
         _metalActive = false;
         _metalPending = _metalAttempts = _metalSubmitted = _metalWidth = _metalHeight = 0;
-        _metalObserved = _metalQueuedWidth = _metalQueuedHeight = 0;
+        _metalObserved.store(0);
+        _metalQueuedWidth = _metalQueuedHeight = 0;
+        _uiProbeAge.store(0);
+        _deferredReadbackLogged = NO;
         _metalBusySince = {};
         _lastSurfaceWidth = _lastSurfaceHeight = 0;
         _lastRequestedSurface = CGSizeZero;
@@ -983,6 +994,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         struct retro_game_info game = {};
         game.path = url.fileSystemRepresentation;
         while (!_stopping.load()) {
+            _coreEnded = NO;
+            _coreError = nil;
             _startupPhase.store(4);
             [self reportJITStage:@"4/7 Calling retro_init"];
             _initCore();
@@ -1167,9 +1180,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         if (!_vkInterface) return NO;
         [self reportJITStage:@"MoltenVK device ready; initializing Vulkan PICA200"];
         if (_metalActive) {
+            _sharedMetalQueue = !(_vkSeparatePresentQueue && _vkSeparatePresentQueue());
             [self writeDiagnostic:[NSString stringWithFormat:@"METAL27 mode=%@ queue=%@",
                 asynchronous && _vkSetAsyncPresent ? @"async" : @"sync",
-                _vkSeparatePresentQueue && _vkSeparatePresentQueue() ? @"separate" : @"shared"]];
+                _sharedMetalQueue ? @"shared" : @"separate"]];
         }
         _startupPhase.store(6);
         _vkRenderCallback.context_reset();
@@ -1209,12 +1223,15 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         (unsigned long long)values[8]]];
 }
 
-- (void)recordGPUStatus {
+- (void)recordGPUStatus { [self sampleGPUStatusLoggingHealthy:YES]; }
+
+- (void)sampleGPUStatusLoggingHealthy:(BOOL)logHealthy {
     std::uint64_t values[8] = {};
     {
         std::unique_lock<std::mutex> lock(_jitBridgeMutex, std::try_to_lock);
         if (!lock.owns_lock() || !_vkGPUStatus || !_vkGPUStatus(values, 8)) return;
     }
+    if (!logHealthy && !values[0]) return;
     [self writeDiagnostic:[NSString stringWithFormat:
         @"GPU27TRACE failure=%llu failedTick=%llu queued=%llu submitted=%llu completed=%llu waiting=%llu submitStage=%llu acquireDeferred=%llu",
         (unsigned long long)values[0], (unsigned long long)values[1],
@@ -1226,9 +1243,13 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _audioEpoch.fetch_add(1);
         _input.Enable(false);
         dispatch_async(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
+        NSArray<NSString *> *reasons = @[@"unknown", @"timeline wait", @"fence wait",
+            @"queue lock", @"queue submission", @"worker drain", @"worker backlog",
+            @"drawable acquisition", @"presentation", @"driver query"];
+        NSString *reason = values[0] < reasons.count ? reasons[values[0]] : @"unknown";
         NSString *message = [NSString stringWithFormat:
-            @"GPU session halted (reason %llu, tick %llu). A graphics operation failed or timed out. The core and GPU resources are retained for safety. Export diagnostics, then force-close and reopen AzaharFE. Unsaved game progress may be lost.",
-            (unsigned long long)values[0], (unsigned long long)values[1]];
+            @"GPU session halted during %@ (reason %llu, tick %llu). The core and GPU resources are retained for safety. Export diagnostics, then force-close and reopen AzaharFE. Unsaved game progress may be lost.",
+            reason, (unsigned long long)values[0], (unsigned long long)values[1]];
         [self reportJITStage:message];
         dispatch_async(dispatch_get_main_queue(), ^{
             [self.delegate azaharEmulatorDidFail:message];
@@ -1239,7 +1260,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 // Low-frequency observation only: never halt JIT, reset a GPU queue, or
 // destroy resources from a watchdog thread during an active gameplay stall.
 - (void)scheduleGameplayCheck:(NSObject *)session frames:(uint64_t)previous
-                       videos:(uint64_t)previousVideos misses:(unsigned)misses {
+                       videos:(uint64_t)previousVideos misses:(unsigned)misses
+                      display:(LibRetro::DisplayProgress)display {
     __weak AzaharEmulator *weakHost = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC),
                    dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
@@ -1253,9 +1275,12 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         if (host->_stopping.load()) {
             [host recordGPUStatus];
             if (host->_gameplayMonitoring.load() && !host->_gpuFailureReported.load())
-                [host scheduleGameplayCheck:session frames:previous videos:previousVideos misses:misses];
+                [host scheduleGameplayCheck:session frames:previous videos:previousVideos misses:misses display:display];
             return;
         }
+        // A failed GPU worker can be parked even while paused or before video.
+        [host sampleGPUStatusLoggingHealthy:NO];
+        if (host->_gpuFailureReported.load()) return;
         const uint64_t frames = host->_returnedFrames.load();
         const uint64_t videos = host->_videoCallbacks.load();
         const unsigned phase = host->_gameplayPhase.load();
@@ -1265,33 +1290,50 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         const bool stuck = !host->_waitingForFirstFrame.load() &&
             (!paused || phase != 0) && frames == previous;
         const unsigned count = stuck ? misses + 1 : 0;
-        if (count >= 2 && count % 2 == 0) {
+        const auto progress = display.Next(host->_deliveredImages.load(std::memory_order_relaxed),
+            host->_metalObserved.load(std::memory_order_relaxed), frames != previous, paused);
+        // Keep at most one ping queued even if UIKit is completely blocked.
+        if (!paused) {
+            const unsigned age = host->_uiProbeAge.fetch_add(1);
+            if (age == 0) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    AzaharEmulator *current = weakHost;
+                    if (current && current->_uiProbeAge.exchange(0) > 1)
+                        [current writeDiagnostic:@"STALL27 main queue responded after delay"];
+                });
+            } else if (age == 1 || age % 5 == 0) {
+                [host writeDiagnostic:@"STALL27 main queue has not acknowledged watchdog probe"];
+            }
+        }
+        if ((count >= 2 && count % 2 == 0) || progress.Report()) {
             unsigned metalStage = 0;
             {
                 std::unique_lock<std::mutex> lock(host->_jitBridgeMutex, std::try_to_lock);
                 if (lock.owns_lock() && host->_vkPresentStage)
                     metalStage = host->_vkPresentStage();
             }
-            [host writeDiagnostic:[NSString stringWithFormat:
-                @"STALL27 no completed retro_run for ~%u s; phase=%u metalStage=%u sliceSamples=%llu frames=%llu video=%llu videoDelta=%llu paused=%d",
-                count*2, phase, metalStage, (unsigned long long)host->_completedSlices.load(),
-                (unsigned long long)frames, (unsigned long long)videos,
-                (unsigned long long)(videos-previousVideos), (int)paused]];
+            if (progress.Report()) {
+                [host writeDiagnostic:[NSString stringWithFormat:
+                    @"STALL27 emulation advancing without display delivery for ~%u s; frames=%llu video=%llu CPUImages=%llu MetalAccepted=%u metalStage=%u",
+                    progress.misses*2, (unsigned long long)frames, (unsigned long long)videos,
+                    (unsigned long long)progress.images, progress.presents, metalStage]];
+            } else {
+                [host writeDiagnostic:[NSString stringWithFormat:
+                    @"STALL27 no completed retro_run for ~%u s; phase=%u metalStage=%u sliceSamples=%llu frames=%llu video=%llu videoDelta=%llu paused=%d",
+                    count*2, phase, metalStage, (unsigned long long)host->_completedSlices.load(),
+                    (unsigned long long)frames, (unsigned long long)videos,
+                    (unsigned long long)(videos-previousVideos), (int)paused]];
+            }
             [host recordShaderStatus];
             [host recordGPUStatus];
             [host recordJITStatus];
-            if (count == 2) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    AzaharEmulator *current = weakHost;
-                    if (current && current->_gameplayMonitoring.load() && !current->_stopping.load())
-                        [current writeDiagnostic:@"STALL27 main queue responded to watchdog"];
-                });
-            }
+        } else if (display.misses >= 2 && !progress.misses) {
+            [host writeDiagnostic:@"STALL27 display delivery resumed or observation interrupted"];
         } else if (!stuck && misses >= 2) {
             [host writeDiagnostic:@"STALL27 worker progress resumed or session paused"];
         }
         if (!host->_gpuFailureReported.load())
-            [host scheduleGameplayCheck:session frames:frames videos:videos misses:count];
+            [host scheduleGameplayCheck:session frames:frames videos:videos misses:count display:progress];
     });
 }
 
@@ -1346,7 +1388,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     _gameplayMonitoring.store(true);
     _audioEpoch.fetch_add(1);
     _audioSessionRunning.store(true);
-    [self scheduleGameplayCheck:_playSession frames:0 videos:0 misses:0];
+    const LibRetro::DisplayProgress initialDisplay{};
+    [self scheduleGameplayCheck:_playSession frames:0 videos:0 misses:0 display:initialDisplay];
     if (_jitEnabled) {
         _waitingForFirstFrame.store(true);
         [self scheduleFirstFrameCheckForSession:_playSession started:nextFrame previousSlices:0 initial:YES];
@@ -1396,6 +1439,20 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
         _returnedFrames.fetch_add(1, std::memory_order_relaxed);
         [self setGameplayPhase:0];
+        if (_coreEnded) {
+            NSString *error = _coreError;
+            if (!_stopping.load()) {
+                if (error) {
+                    dispatch_async(dispatch_get_main_queue(), ^{
+                        [self.delegate azaharEmulatorDidFail:error];
+                    });
+                } else {
+                    [self reportJITStage:@"Game requested shutdown"];
+                }
+                [self stop];
+            }
+            break;
+        }
         // A worker can accept a drawable after the last video callback.
         if (_metalActive && _vkPresentedCount)
             [self acceptMetalPresentations:_vkPresentedCount()];
@@ -1488,6 +1545,15 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 - (BOOL)handleEnvironment:(unsigned)command data:(void *)data {
     switch (command) {
+        case LibRetro::EndGameSession: {
+            if (!data) return NO;
+            const char *error = static_cast<const LibRetro::SessionEnd *>(data)->error;
+            _coreEnded = YES;
+            if (error) _coreError = [NSString stringWithUTF8String:error] ?: @"Unknown core error";
+            NSString *detail = _coreError ?: @"guest requested shutdown";
+            [self writeDiagnostic:[@"CORE27 session ending: " stringByAppendingString:detail]];
+            return YES;
+        }
         case LibRetro::GetStopRequested:
             if (!data) return NO;
             *static_cast<bool *>(data) = _stopping.load();
@@ -1588,7 +1654,12 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         // changing the frontend JIT lifecycle state.
                         [self writeDiagnostic:text];
                     } else if (text) {
-                        @synchronized (self) { _lastMessage = text; }
+                        BOOL changed;
+                        @synchronized (self) {
+                            changed = ![_lastMessage isEqualToString:text];
+                            _lastMessage = text;
+                        }
+                        if (changed) [self writeDiagnostic:[@"CORE27 " stringByAppendingString:text]];
                     }
                 }
             }
@@ -1627,9 +1698,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 - (void)setCircleX:(int16_t)x y:(int16_t)y pressed:(BOOL)held { _input.Circle(x, y, held != NO); }
 
 - (void)acceptMetalPresentations:(unsigned)total {
-    const unsigned accepted = total - _metalObserved;
+    const unsigned accepted = total - _metalObserved.load(std::memory_order_relaxed);
     if (!accepted) return;
-    _metalObserved = total;
+    _metalObserved.store(total, std::memory_order_relaxed);
+    _deferredReadbackLogged = NO;
     _metalSubmitted += accepted;
     _metalPending = 0;
     _metalBusySince = {};
@@ -1743,12 +1815,19 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 _metalBusySince = now;
             if (now - _metalBusySince < std::chrono::seconds(2)) return;
         }
-        _metalActive = false;
         unsigned stage = 0;
         {
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
             if (_vkPresentStage) stage = _vkPresentStage();
         }
+        if (LibRetro::DeferReadback(_sharedMetalQueue, stage)) {
+            if (!_deferredReadbackLogged) {
+                _deferredReadbackLogged = YES;
+                [self writeDiagnostic:@"GPU27TRACE shared queue present still active; deferring CPU readback"];
+            }
+            return;
+        }
+        _metalActive = false;
         [self reportJITStage:[NSString stringWithFormat:
             @"Metal surface unavailable or busy; using Vulkan CPU readback (stage=%u, consecutiveBusy=%u)",
             stage, _metalPending]];

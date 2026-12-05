@@ -63,6 +63,11 @@ void UploadVideoFrame(const void* data, unsigned width, unsigned height, size_t 
 }
 
 #ifdef IOS
+bool EndSession(const char* error) {
+    SessionEnd end{error};
+    return environ_cb && environ_cb(EndGameSession, &end);
+}
+
 bool HasSubmittedSoftwareFrame() {
     return submitted_software_frame.load(std::memory_order_relaxed);
 }

@@ -8,6 +8,10 @@ namespace LibRetro {
 constexpr unsigned GetFrameStopCallback = RETRO_ENVIRONMENT_PRIVATE | 0x415a;
 constexpr unsigned GetAcceptedVideoFrame = RETRO_ENVIRONMENT_PRIVATE | 0x415b;
 constexpr unsigned GetStopRequested = RETRO_ENVIRONMENT_PRIVATE | 0x415c;
+constexpr unsigned EndGameSession = RETRO_ENVIRONMENT_PRIVATE | 0x415d;
+struct SessionEnd {
+    const char* error; // Null for a guest-requested shutdown. Borrowed for this callback only.
+};
 enum class ReadbackRecovery { Continue, RetrySoftware, ReportFailure };
 
 constexpr ReadbackRecovery CheckReadback(unsigned failures, bool received_video) {
