@@ -14,6 +14,7 @@
 #include <oaknut/oaknut.hpp>
 #include "common/common_types.h"
 #include "common/vector_math.h"
+#include "video_core/pica/regs_framebuffer.h"
 #include "video_core/pica/regs_texturing.h"
 #include "video_core/renderer_software/sw_texturing.h"
 #include "video_core/shader/ios_shader_code_pool.h"
@@ -21,7 +22,8 @@
 namespace SwRenderer {
 
 // Compile all defined TEV operations into immutable native ARM64 leaf routines.
-// Texture sampling, lighting, fog, depth/stencil and blending remain outside TEV.
+// Alpha testing is fused into the native result; texture sampling, lighting, fog,
+// depth/stencil and blending remain outside the compiled routine.
 // Constants and the initial combiner buffer are dynamic, so changing uniform
 // colors does not force recompilation.
 class IOSFragmentJit {
@@ -31,17 +33,19 @@ public:
     using Operation = Stage::Operation;
     using Color = Common::Vec4<u8>;
     using Inputs = std::array<u32, 7>;
-    using Uniforms = std::array<u32, 7>;
-    using Function = u32 (*)(const u32*, const u32*);
+    using Uniforms = std::array<u32, 8>;
+    using Compare = Pica::FramebufferRegs::CompareFunc;
+    using Function = u64 (*)(const u32*, const u32*);
     struct Program {
         std::shared_ptr<oaknut::CodeBlock> block;
         Function run = nullptr;
     };
 
-    const Program* Get(std::span<const Stage, 6> stages, u32 masks) {
+    const Program* Get(std::span<const Stage, 6> stages, u32 masks, Compare alpha_func) {
         masks &= 0xff;
-        std::array<u32, 25> key{};
+        std::array<u32, 26> key{};
         key[24] = masks;
+        key[25] = static_cast<u32>(alpha_func);
         for (std::size_t i = 0; i < stages.size(); ++i) {
             key[i * 4] = stages[i].sources_raw;
             key[i * 4 + 1] = stages[i].modifiers_raw;
@@ -68,7 +72,7 @@ public:
         }
         Program program;
         try {
-            program = Compile(stages, masks);
+            program = Compile(stages, masks, alpha_func);
         } catch (const std::bad_alloc&) {
             LibRetro::DisplayMessage("SUPER27 fragment code allocation failed; using reference");
         }
@@ -79,11 +83,13 @@ public:
 
     static Color Run(const Program& program, const Color& primary, const Color& lighting,
                      const Color& secondary, const std::array<Color, 4>& textures,
-                     const Uniforms& uniforms) {
+                     const Uniforms& uniforms, bool& alpha_pass) {
         const Inputs inputs{Pack(primary),     Pack(lighting),    Pack(secondary),
                             Pack(textures[0]), Pack(textures[1]), Pack(textures[2]),
                             Pack(textures[3])};
-        return Unpack(program.run(inputs.data(), uniforms.data()));
+        const u64 result = program.run(inputs.data(), uniforms.data());
+        alpha_pass = (result >> 32) != 0;
+        return Unpack(static_cast<u32>(result));
     }
 
     static u32 Pack(const Color& c) {
@@ -208,7 +214,29 @@ private:
         return Pack(previous);
     }
 
-    Program Compile(std::span<const Stage, 6> stages, u32 masks) {
+    static bool AlphaPass(Compare func, u32 a, u32 ref) {
+        switch (func) {
+        case Compare::Never:
+            return false;
+        case Compare::Always:
+            return true;
+        case Compare::Equal:
+            return a == ref;
+        case Compare::NotEqual:
+            return a != ref;
+        case Compare::LessThan:
+            return a < ref;
+        case Compare::LessThanOrEqual:
+            return a <= ref;
+        case Compare::GreaterThan:
+            return a > ref;
+        case Compare::GreaterThanOrEqual:
+            return a >= ref;
+        }
+        return false;
+    }
+
+    Program Compile(std::span<const Stage, 6> stages, u32 masks, Compare alpha_func) {
         using namespace oaknut;
         using namespace oaknut::util;
         for (std::size_t i = 0; i < stages.size(); ++i) {
@@ -283,13 +311,20 @@ private:
                 out.SUB(dst, W10, dst);
             }
         };
+        // Exact floor(n / 255) for 0 <= n <= 65025; avoid integer division.
+        const auto divide255 = [&] {
+            out.ADD(W6, W6, 1);
+            out.LSR(W9, W6, 8);
+            out.ADD(W6, W6, W9);
+            out.LSR(W6, W6, 8);
+        };
         const auto combine = [&](Operation op) {
             switch (op) {
             case Operation::Replace:
                 break;
             case Operation::Modulate:
                 out.MUL(W6, W6, W7);
-                out.UDIV(W6, W6, W10);
+                divide255();
                 break;
             case Operation::Add:
                 out.ADD(W6, W6, W7);
@@ -305,7 +340,7 @@ private:
                 out.SUB(W9, W10, W8);
                 out.MUL(W7, W7, W9);
                 out.ADD(W6, W6, W7);
-                out.UDIV(W6, W6, W10);
+                divide255();
                 break;
             case Operation::Subtract:
                 out.SUB(W6, W6, W7);
@@ -315,14 +350,16 @@ private:
                 out.MUL(W6, W6, W7);
                 out.MUL(W8, W8, W10);
                 out.ADD(W6, W6, W8);
-                out.UDIV(W6, W6, W10);
-                clamp(W6);
+                out.MOV(W9, 65025);
+                out.CMP(W6, W9);
+                out.CSEL(W6, W9, W6, Cond::GT);
+                divide255();
                 break;
             case Operation::AddThenMultiply:
                 out.ADD(W6, W6, W7);
                 clamp(W6);
                 out.MUL(W6, W6, W8);
-                out.UDIV(W6, W6, W10);
+                divide255();
                 break;
             default:
                 break; // dot3 emitted separately
@@ -405,7 +442,24 @@ private:
                 out.ORR(W4, W4, W9);
             }
         }
+        // Low 32 bits are RGBA; bit 32 is the alpha-test result. Reference is
+        // a dynamic uniform, so changing it does not recompile the program.
         out.MOV(W0, W2);
+        out.MOV(W9, alpha_func == Compare::Never ? 0 : 1);
+        if (alpha_func != Compare::Never && alpha_func != Compare::Always) {
+            out.UBFX(W6, W2, 24, 8);
+            out.LDR(W7, X1, 28);
+            out.CMP(W6, W7);
+            const auto cond = alpha_func == Compare::Equal             ? Cond::EQ
+                              : alpha_func == Compare::NotEqual         ? Cond::NE
+                              : alpha_func == Compare::LessThan         ? Cond::LT
+                              : alpha_func == Compare::LessThanOrEqual  ? Cond::LE
+                              : alpha_func == Compare::GreaterThan      ? Cond::GT
+                                                                       : Cond::GE;
+            out.CSEL(W9, W9, WZR, cond);
+        }
+        out.LSL(X9, X9, 32);
+        out.ORR(X0, X0, X9);
         out.RET();
         const auto bytes = code.size() * sizeof(u32);
         auto slice = pool.Allocate(bytes);
@@ -434,8 +488,13 @@ private:
             for (auto& uniform : uniforms) {
                 uniform = sample == 0 ? 0xffffffffU : sample == 1 ? 0 : random();
             }
-            if (result.run(inputs.data(), uniforms.data()) !=
-                Reference(stages, masks, inputs, uniforms)) {
+            uniforms[7] &= 255;
+            const u32 reference = Reference(stages, masks, inputs, uniforms);
+            const u64 expected = static_cast<u64>(reference) |
+                                 (static_cast<u64>(AlphaPass(alpha_func, reference >> 24,
+                                                             uniforms[7]))
+                                  << 32);
+            if (result.run(inputs.data(), uniforms.data()) != expected) {
                 LibRetro::DisplayMessage("SUPER27 full TEV validation mismatch; using reference");
                 return {};
             }
@@ -450,10 +509,10 @@ private:
     bool reported_native = false;
     bool reported_cache_limit = false;
     bool has_last_key = false;
-    std::array<u32, 25> last_key{};
+    std::array<u32, 26> last_key{};
     const Program* last_program = nullptr;
     Pica::Shader::IOSShaderCodePool pool;
-    std::map<std::array<u32, 25>, Program> cache;
+    std::map<std::array<u32, 26>, Program> cache;
 };
 
 } // namespace SwRenderer

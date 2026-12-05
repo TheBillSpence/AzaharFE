@@ -8,6 +8,11 @@
 
 int main() {
     using namespace SwRenderer;
+    // Exhaustively prove the fragment JIT's bounded division replacement.
+    for (unsigned n = 0; n <= 65025; ++n) {
+        const unsigned biased = n + 1;
+        assert(((biased + (biased >> 8)) >> 8) == n / 255);
+    }
     std::mt19937 rng(0x27);
     std::uniform_int_distribution<int> coord(0, 16384);
     for (int i = 0; i < 100000; ++i) {
@@ -76,7 +81,7 @@ int main() {
             const auto rows = iteration % 127 + 1;
             std::vector<int> hits(rows, 0);
             auto visit = [&](std::size_t row) { ++hits[row]; };
-            group.Run(rows, visit);
+            group.Run(rows, visit, (iteration & 1) != 0);
             for (const auto hit : hits) {
                 assert(hit == 1);
             }

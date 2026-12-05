@@ -3,6 +3,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
@@ -107,7 +108,7 @@ public:
     RasterWorkGroup& operator=(const RasterWorkGroup&) = delete;
 
     template <typename Fn>
-    void Run(std::size_t rows, Fn& fn) {
+    void Run(std::size_t rows, Fn& fn, bool balance_tiles = false) {
         if (lanes == 1) {
             for (std::size_t row = 0; row < rows; ++row) {
                 fn(row);
@@ -119,6 +120,8 @@ public:
             context = &fn;
             callback = [](void* ptr, std::size_t row) { (*static_cast<Fn*>(ptr))(row); };
             count = rows;
+            balanced = balance_tiles;
+            next.store(0, std::memory_order_relaxed);
             remaining = workers.size();
             ++generation;
         }
@@ -131,7 +134,19 @@ public:
     }
 
 private:
-    void Execute(std::size_t lane) const {
+    void Execute(std::size_t lane) {
+        if (balanced) {
+            constexpr std::size_t chunk = 4;
+            for (;;) {
+                const auto first = next.fetch_add(chunk, std::memory_order_relaxed);
+                if (first >= count) {
+                    return;
+                }
+                for (auto row = first; row < std::min(count, first + chunk); ++row) {
+                    callback(context, row);
+                }
+            }
+        }
         const auto first = count * lane / lanes;
         const auto end = count * (lane + 1) / lanes;
         for (auto row = first; row < end; ++row) {
@@ -163,6 +178,8 @@ private:
     std::size_t generation = 0;
     std::size_t remaining = 0;
     std::size_t count = 0;
+    std::atomic<std::size_t> next{0};
+    bool balanced = false;
     bool stopping = false;
     void* context = nullptr;
     void (*callback)(void*, std::size_t) = nullptr;

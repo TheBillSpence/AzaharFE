@@ -1301,6 +1301,21 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                   AZFlight::Frame(_returnedFrames.load(std::memory_order_relaxed), phase));
 }
 
+- (void)recordThermalState:(NSString *)reason {
+    NSProcessInfoThermalState state = NSProcessInfo.processInfo.thermalState;
+    NSString *name = @"unknown";
+    switch (state) {
+        case NSProcessInfoThermalStateNominal: name = @"nominal"; break;
+        case NSProcessInfoThermalStateFair: name = @"fair"; break;
+        case NSProcessInfoThermalStateSerious: name = @"serious"; break;
+        case NSProcessInfoThermalStateCritical: name = @"critical"; break;
+        default: break;
+    }
+    [self writeDiagnostic:[NSString stringWithFormat:
+        @"THERMAL27 state=%@ raw=%ld reason=%@ policy=observe-only temperatureC=unavailable",
+        name, (long)state, reason]];
+}
+
 - (void)runLoadedGame {
     struct retro_system_av_info av = {};
     _getAVInfo(&av);
@@ -1309,6 +1324,9 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     uint64_t audioEpoch = UINT64_MAX;
     auto nextFrame = std::chrono::steady_clock::now();
     auto fpsWindow = nextFrame;
+    auto lastThermalSample = nextFrame;
+    auto lastThermalState = NSProcessInfo.processInfo.thermalState;
+    [self recordThermalState:@"game-start"];
     unsigned frameCount = 0;
     auto performanceWindow = nextFrame;
     unsigned emulatedFrames = 0;
@@ -1334,6 +1352,13 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         [self scheduleFirstFrameCheckForSession:_playSession started:nextFrame previousSlices:0 initial:YES];
     }
     while (!_stopping.load()) {
+        const auto thermalNow = std::chrono::steady_clock::now();
+        if (thermalNow - lastThermalSample >= std::chrono::seconds(5)) {
+            const auto state = NSProcessInfo.processInfo.thermalState;
+            [self recordThermalState:state == lastThermalState ? @"periodic" : @"changed"];
+            lastThermalState = state;
+            lastThermalSample = thermalNow;
+        }
         const auto epoch = _audioEpoch.load();
         if (audioEpoch != epoch) {
             audioEpoch = epoch;
@@ -1444,6 +1469,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         if (nextFrame < now) nextFrame = now;
         std::this_thread::sleep_until(nextFrame);
     }
+    [self recordThermalState:@"game-end"];
     _audioSessionRunning.store(false);
     _audioEpoch.fetch_add(1);
     _gameplayMonitoring.store(false);

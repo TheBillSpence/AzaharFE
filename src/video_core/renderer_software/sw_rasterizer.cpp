@@ -3,6 +3,7 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <algorithm>
+#include <cstring>
 #if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
 #include <arm_neon.h>
 #endif
@@ -391,8 +392,12 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
     const auto& buffer_color = regs.texturing.tev_combiner_buffer_color;
     fragment_uniforms[6] = buffer_color.r.Value() | (buffer_color.g.Value() << 8) |
                            (buffer_color.b.Value() << 16) | (buffer_color.a.Value() << 24);
+    const auto& alpha_test = regs.framebuffer.output_merger.alpha_test;
+    fragment_uniforms[7] = alpha_test.ref.Value();
+    const auto alpha_func =
+        alpha_test.enable ? alpha_test.func.Value() : FramebufferRegs::CompareFunc::Always;
     const auto* native_fragment =
-        fragment_jit ? fragment_jit->Get(tev_stages, buffer_masks) : nullptr;
+        fragment_jit ? fragment_jit->Get(tev_stages, buffer_masks, alpha_func) : nullptr;
 #endif
     std::array<bool, 3> use_uv{true, true, true};
     if (optimize_rasterization) {
@@ -430,6 +435,16 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
     const auto& output_merger = regs.framebuffer.output_merger;
     const bool color_write = regs.framebuffer.framebuffer.allow_color_write != 0;
     const auto& framebuffer = regs.framebuffer.framebuffer;
+    // Whole-primitive rejection for tests that can never pass and have no
+    // stencil side effects. Shadow writes bypass the normal output merger.
+    if (optimize_rasterization &&
+        output_merger.fragment_operation_mode == FramebufferRegs::FragmentOperationMode::Default &&
+        ((output_merger.alpha_test.enable &&
+          output_merger.alpha_test.func == FramebufferRegs::CompareFunc::Never) ||
+         (output_merger.depth_test_enable && !output_merger.stencil_test.enable &&
+          output_merger.depth_test_func == FramebufferRegs::CompareFunc::Never))) {
+        return;
+    }
     const bool early_depth =
         optimize_rasterization && output_merger.depth_test_enable &&
         !output_merger.stencil_test.enable &&
@@ -484,6 +499,13 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
             ew1 += static_cast<s32>(span.first) * e1.step;
             ew2 += static_cast<s32>(span.first) * e2.step;
         }
+#if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
+        std::array<Common::Vec4<u8>, 4> vector_colors{};
+        u16 vector_start = 0;
+        bool vector_valid = false;
+        const bool vector_candidate = incremental && !early_depth && !exclude_scissor &&
+                                      !w_buffer && optimize_rasterization;
+#endif
         for (u16 x = first_x; x < end_x;
              x += 0x10, ew0 += e0.step, ew1 += e1.step, ew2 += e2.step) {
 #if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
@@ -585,24 +607,92 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
                 return interpolated_attr_over_w * interpolated_w_inverse;
             };
 
-            const Common::Vec4<u8> primary_color{
-                static_cast<u8>(
-                    round(get_interpolated_attribute(v0.color.r(), v1.color.r(), v2.color.r())
-                              .ToFloat32() *
-                          255)),
-                static_cast<u8>(
-                    round(get_interpolated_attribute(v0.color.g(), v1.color.g(), v2.color.g())
-                              .ToFloat32() *
-                          255)),
-                static_cast<u8>(
-                    round(get_interpolated_attribute(v0.color.b(), v1.color.b(), v2.color.b())
-                              .ToFloat32() *
-                          255)),
-                static_cast<u8>(
-                    round(get_interpolated_attribute(v0.color.a(), v1.color.a(), v2.color.a())
-                              .ToFloat32() *
-                          255)),
+            const auto scalar_color = [&] {
+                return Common::Vec4<u8>{
+                    static_cast<u8>(
+                        round(get_interpolated_attribute(v0.color.r(), v1.color.r(), v2.color.r())
+                                  .ToFloat32() *
+                              255)),
+                    static_cast<u8>(
+                        round(get_interpolated_attribute(v0.color.g(), v1.color.g(), v2.color.g())
+                                  .ToFloat32() *
+                              255)),
+                    static_cast<u8>(
+                        round(get_interpolated_attribute(v0.color.b(), v1.color.b(), v2.color.b())
+                                  .ToFloat32() *
+                              255)),
+                    static_cast<u8>(
+                        round(get_interpolated_attribute(v0.color.a(), v1.color.a(), v2.color.a())
+                                  .ToFloat32() *
+                              255)),
+                };
             };
+            Common::Vec4<u8> primary_color;
+#if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
+            if (vector_candidate && ((x - first_x) & 63) == 0) {
+                vector_valid = false;
+                if (x + 48 < end_x) {
+                    const int32x4_t lanes = {0, 1, 2, 3};
+                    const auto wa = vmlaq_n_s32(vdupq_n_s32(ew0), lanes, e0.step);
+                    const auto wb = vmlaq_n_s32(vdupq_n_s32(ew1), lanes, e1.step);
+                    const auto wc = vmlaq_n_s32(vdupq_n_s32(ew2), lanes, e2.step);
+                    if (vminvq_s32(vminq_s32(vminq_s32(wa, wb), wc)) >= 0) {
+                        const auto a = vcvtq_f32_s32(wa);
+                        const auto b = vcvtq_f32_s32(wb);
+                        const auto c = vcvtq_f32_s32(wc);
+                        // Match PICA Float multiplication, including its 0*inf rule.
+                        const auto mul = [](float32x4_t lhs, float32x4_t rhs) {
+                            const auto result = vmulq_f32(lhs, rhs);
+                            const auto invalid = vmvnq_u32(vceqq_f32(result, result));
+                            const auto operands_valid =
+                                vandq_u32(vceqq_f32(lhs, lhs), vceqq_f32(rhs, rhs));
+                            return vbslq_f32(vandq_u32(invalid, operands_valid),
+                                             vdupq_n_f32(0.0f), result);
+                        };
+                        const auto dot = [&](float p, float q, float r) {
+                            const auto ab = vaddq_f32(mul(a, vdupq_n_f32(p)),
+                                                      mul(b, vdupq_n_f32(q)));
+                            return vaddq_f32(ab, mul(c, vdupq_n_f32(r)));
+                        };
+                        const auto inverse = vdivq_f32(
+                            vdupq_n_f32(1.0f),
+                            dot(w_inverse.x.ToFloat32(), w_inverse.y.ToFloat32(),
+                                w_inverse.z.ToFloat32()));
+                        vector_valid = true;
+                        for (unsigned channel = 0; channel < 4; ++channel) {
+                            const auto values = vmulq_n_f32(
+                                mul(dot(v0.color[channel].ToFloat32(),
+                                        v1.color[channel].ToFloat32(),
+                                        v2.color[channel].ToFloat32()),
+                                    inverse),
+                                255.0f);
+                            float rgba[4];
+                            vst1q_f32(rgba, values);
+                            for (unsigned lane = 0; lane < 4; ++lane) {
+                                const float rounded = std::round(rgba[lane]);
+                                if (!std::isfinite(rounded) || rounded < 0 || rounded > 255) {
+                                    vector_valid = false;
+                                } else {
+                                    vector_colors[lane][channel] = static_cast<u8>(rounded);
+                                }
+                            }
+                        }
+                        vector_start = x;
+                        // Compare the first lane with the exact scalar path.
+                        // Fall back for this group if host FP behavior differs.
+                        if (vector_valid && vector_colors[0] != scalar_color()) {
+                            vector_valid = false;
+                        }
+                    }
+                }
+            }
+            if (vector_valid && x >= vector_start && x - vector_start < 64) {
+                primary_color = vector_colors[(x - vector_start) / 16];
+            } else
+#endif
+            {
+                primary_color = scalar_color();
+            }
 
             std::array<Common::Vec2<f24>, 3> uv{};
             if (use_uv[0]) {
@@ -647,11 +737,12 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
 
             // Write the TEV stages.
 #if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
+            bool native_alpha_pass = true;
             auto combiner_output =
                 native_fragment
                     ? IOSFragmentJit::Run(*native_fragment, primary_color, primary_fragment_color,
                                           secondary_fragment_color, texture_color,
-                                          fragment_uniforms)
+                                          fragment_uniforms, native_alpha_pass)
                     : WriteTevConfig(texture_color, tev_stages, primary_color,
                                      primary_fragment_color, secondary_fragment_color);
 #else
@@ -670,7 +761,11 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
             }
 
             // Does alpha testing happen before or after stencil?
+#if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
+            if (native_fragment ? !native_alpha_pass : !DoAlphaTest(combiner_output.a())) {
+#else
             if (!DoAlphaTest(combiner_output.a())) {
+#endif
                 continue;
             }
             WriteFog(depth, combiner_output);
@@ -733,7 +828,7 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
                              static_cast<u16>(min_x + last * 16));
             }
         };
-        raster_group->Run(tile_columns * tile_rows, render_tile);
+        raster_group->Run(tile_columns * tile_rows, render_tile, true);
         return;
     }
 #endif
@@ -858,7 +953,43 @@ std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
                                   : TextureInfo::FromPicaRegister(texture.config, texture.format);
 
             // TODO: Apply the min and mag filters to the texture
-            texture_color[i] = LookupTexture(texture_data, s, t, info);
+#if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
+            // Cache compressed texels by their actual encoded bytes, not guest
+            // addresses. Re-read the block on every sample: CPU/GPU writes,
+            // feedback textures and session changes cannot produce stale hits.
+            if (optimize_rasterization && texture_data && s >= 0 && t >= 0 &&
+                static_cast<u32>(s) < info.width && static_cast<u32>(t) < info.height &&
+                (info.format == TexturingRegs::TextureFormat::ETC1 ||
+                 info.format == TexturingRegs::TextureFormat::ETC1A4)) {
+                const bool alpha = info.format == TexturingRegs::TextureFormat::ETC1A4;
+                const std::size_t bytes = alpha ? 16 : 8;
+                const auto* tile = texture_data + (t / 8) * info.stride + (s / 8) * bytes * 4;
+                const auto* block = tile + ((s % 8) / 4 + 2 * ((t % 8) / 4)) * bytes;
+                std::array<u64, 2> encoded{};
+                std::memcpy(encoded.data(), block, bytes);
+                const unsigned x = s % 4, y = t % 4;
+                const unsigned tag = x + 4 * y + (alpha ? 16 : 0);
+                struct Entry {
+                    std::array<u64, 2> data{};
+                    unsigned tag = 32;
+                    Common::Vec4<u8> color{};
+                };
+                static thread_local std::array<Entry, 128> cache{};
+                const u64 hash = encoded[0] ^ (encoded[0] >> 32) ^ encoded[1] ^
+                                 (encoded[1] >> 32) ^ (tag * 0x9e3779b9U);
+                auto& entry = cache[hash & (cache.size() - 1)];
+                if (entry.tag != tag || entry.data != encoded) {
+                    entry.data = encoded;
+                    entry.tag = tag;
+                    entry.color = Pica::Texture::LookupTexelInTile(
+                        reinterpret_cast<const u8*>(encoded.data()), x, y, info, false);
+                }
+                texture_color[i] = entry.color;
+            } else
+#endif
+            {
+                texture_color[i] = LookupTexture(texture_data, s, t, info);
+            }
         }
 
         if (i == 0 && (texture.config.type == TexturingRegs::TextureConfig::Shadow2D ||
