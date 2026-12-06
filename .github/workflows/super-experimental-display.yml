@@ -3,8 +3,8 @@ name: SUPER-EXPERIMENTAL DISPLAY IPA
 on:
   workflow_dispatch:
     inputs:
-      publish_v1_1_0:
-        description: Publish the validated official v1.1.0 IPA (only if release does not exist)
+      publish_v1_2_0:
+        description: Publish the validated official v1.2.0 IPA (only if release does not exist)
         type: boolean
         default: false
   push:
@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   jit-regression:
-    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.1.0') || inputs.publish_v1_1_0 == true
+    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0') || inputs.publish_v1_2_0 == true
     uses: ./.github/workflows/jit-harness.yml
     with:
       include_macos: false
@@ -281,6 +281,14 @@ jobs:
             fi
           done
 
+      - name: Disable sandbox checkout for official release
+        if: (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0')) || inputs.publish_v1_2_0 == true
+        run: |
+          set -euo pipefail
+          app="ios-app/.derived/Build/Products/Release-iphoneos/AzaharIOS.app"
+          /usr/libexec/PlistBuddy -c "Set :AZSupportMode disabled" "$app/Info.plist"
+          python3 -c 'import plistlib,sys; p=sys.argv[1]; d=plistlib.load(open(p,"rb")); d["AZSupportLiveURL"]=""; plistlib.dump(d,open(p,"wb"))' "$app/Info.plist"
+
       - name: Bundle the software core and stamp build metadata
         run: |
           set -euo pipefail
@@ -380,7 +388,7 @@ jobs:
             --deny-self-hosted-runners
 
   official-release:
-    if: github.repository == 'TheBillSpence/AzaharFE' && github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY' && (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.1.0') || inputs.publish_v1_1_0 == true)
+    if: github.repository == 'TheBillSpence/AzaharFE' && github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY' && (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0') || inputs.publish_v1_2_0 == true)
     needs: [ios-frontend, jit-regression, attest-ipa]
     runs-on: ubuntu-latest
     permissions:
@@ -396,7 +404,7 @@ jobs:
         with:
           name: azahar-super-experimental-display-unsigned
           path: official
-      - name: Publish official AzaharFE v1.1.0
+      - name: Publish official AzaharFE v1.2.0
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -410,7 +418,9 @@ jobs:
           import plistlib, zipfile
           with zipfile.ZipFile("AzaharFE.ipa") as z:
               info = plistlib.loads(z.read("Payload/AzaharIOS.app/Info.plist"))
-              assert info["CFBundleShortVersionString"] == "1.1.0", info
+              assert info["CFBundleShortVersionString"] == "1.2.0", info
+              assert info.get("AZSupportMode") == "disabled", info
+              assert not info.get("AZSupportLiveURL"), info
           PY
           # Verify the original package before trusting any embedded metadata.
           gh attestation verify AzaharFE.ipa --repo TheBillSpence/AzaharFE --signer-workflow TheBillSpence/AzaharFE/.github/workflows/super-experimental-display.yml --source-ref refs/heads/SUPER-EXPERIMENTAL-DISPLAY --source-digest "$RELEASE_SHA" --deny-self-hosted-runners
@@ -421,10 +431,10 @@ jobs:
           python3 ../tools/release-identity.py verify-publisher publisher-check
           sha256sum AzaharFE.ipa > AzaharFE.ipa.sha256
           # Never overwrite an existing release or its assets.
-          if gh release view v1.1.0 >/dev/null 2>&1; then
-            echo "::error::v1.1.0 already exists; refusing to overwrite."
+          if gh release view v1.2.0 >/dev/null 2>&1; then
+            echo "::error::v1.2.0 already exists; refusing to overwrite."
             exit 1
           fi
-          gh release create v1.1.0 AzaharFE.ipa AzaharFE.ipa.sha256 \
-            --target "$RELEASE_SHA" --title "AzaharFE v1.1.0" --latest \
-            --notes "Second official AzaharFE release. Vulkan hardware graphics by default, improved JIT guarded memory and cache safety, GPU synchronization diagnostics, corrected save transfer layout and repository link. Unsigned IPA: sideload with your chosen signing tool. JIT requires a supported debugger setup. Host regressions and packaging passed; device-specific stability and performance remain experimental. Export or back up saves before reinstalling."
+          gh release create v1.2.0 AzaharFE.ipa AzaharFE.ipa.sha256 \
+            --target "$RELEASE_SHA" --title "AzaharFE v1.2.0" --latest \
+            --notes "AzaharFE v1.2.0. Optional Vulkan shader specialization, software fragment JIT and NEON improvements, shader cache recovery and GPU stall diagnostics. Optional support checkout disabled for this official build. Unsigned IPA: sideload with your chosen signing tool. JIT requires a supported debugger setup. Host regressions and packaging passed; device-specific stability and performance remain experimental. Export or back up saves before reinstalling."
