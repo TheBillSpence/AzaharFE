@@ -1,0 +1,12 @@
+# AzaharFE optional support — launch checklist
+
+All emulator functionality stays free. This is voluntary developer support, not a charitable tax-deductible donation, subscription, or paid entitlement.
+
+1. Complete Stripe account activation in the dashboard using truthful legal details. If under 18, Stripe requires a legal guardian to be the account owner before accepting charges or receiving payouts. Confirm their authority and consent with Stripe; never use another person's identity without permission. Verify the eligible payout bank account with Stripe.
+2. Configure customer-facing business name AzaharFE where legitimately permitted, statement descriptor, support contact, branding and receipt settings. Review the actual public checkout, receipt and card statement for personal information; do not promise anonymity. Check applicable Canadian/Québec tax, recordkeeping and language obligations with a qualified adviser.
+3. In live mode create a Payment Link for customer-chosen one-time support in CAD, suggested CA$5, minimum CA$1 (or the provider's actual minimum), no benefits, no automatic renewal. Confirm Stripe fees, refund handling, accepted cards and Apple Pay eligibility. Test in sandbox first. Verify the live checkout and payout readiness with the authorized account owner before publishing.
+4. Send only the public live HTTPS buy.stripe.com link for inclusion. Never put secret keys, identity documents, banking credentials or webhook signing keys into GitHub or the app.
+5. Change ios-app/AzaharIOS/Info.plist AZSupportMode from sandbox to live and set AZSupportLiveURL to the explicitly approved live link. Invalid/missing links hide the row; sandbox mode remains test-only. For App Store distribution set AZSupportMode to disabled and remove the live URL. Assess Apple rules for developer tips and use StoreKit where required; do not assume the sideloaded Stripe link is App Store compliant.
+6. Build and verify the unsigned IPA, publisher signature/provenance, UI, external checkout, cancellation, receipt and refunds. Confirm no features are locked. Publish only after maintainer approval. To stop accepting payments, deactivate the Payment Link in Stripe and disable the row in the next build.
+
+References: https://support.stripe.com/questions/age-requirement-to-create-a-stripe-account ; https://docs.stripe.com/payment-links ; https://developer.apple.com/app-store/review/guidelines/

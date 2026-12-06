@@ -1012,6 +1012,10 @@ static void ParseGraphicsOptions(void) {
     // Prefer correctness by default. Asynchronous Vulkan shaders are opt-in.
     Settings::values.async_shader_compilation =
         LibRetro::FetchVariable("AzaharAsyncShaders", "off") == "on";
+    // Opt-in GPU shader specialization; independent of CPU JIT permission.
+    Settings::values.disable_spirv_optimizer =
+        Settings::values.graphics_api.GetValue() != Settings::GraphicsAPI::Vulkan ||
+        LibRetro::FetchVariable("AzaharVulkanShaderOptimize", "off") != "on";
 #endif
 
     auto resolution = LibRetro::FetchVariable(config::graphics::resolution_factor, "1");

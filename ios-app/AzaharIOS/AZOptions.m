@@ -5,13 +5,13 @@ NSArray<NSString *> *AZOptionKeys(void) {
              @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"citra_graphics_api", @"citra_resolution_factor",
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile",
-             @"AzaharAsyncShaders", @"AzaharVulkanReadback", @"AzaharPresentation",
+             @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
 NSString *AZOptionTitle(NSString *key) {
     return @{@"AzaharJITPreset":@"JIT", @"AzaharExperimentalJIT":@"CPU JIT", @"AzaharJITSpeed":@"JIT performance mode",
              @"AzaharDeepProfile":@"Detailed CPU/GPU profiling",
-             @"AzaharShaderJIT":@"Vertex + fragment Shader JIT",
+             @"AzaharShaderJIT":@"Native shader JIT (CPU paths)",
              @"AzaharSoftwareThreads":@"Software graphics threads",
              @"AzaharSoftwareRasterizer":@"Software rasterizer",
              @"citra_graphics_api":@"Graphics API",
@@ -21,6 +21,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"citra_use_disk_shader_cache":@"Shader disk cache",
              @"AzaharShaderPrecompile":@"Shader precompilation",
              @"AzaharAsyncShaders":@"Async shader compilation",
+             @"AzaharVulkanShaderOptimize":@"Vulkan GPU shader specialization",
              @"AzaharVulkanReadback":@"Vulkan framebuffer readback",
              @"AzaharPresentation":@"Vulkan presentation", @"AzaharLandscapeLayout":@"Landscape layout",
              @"AzaharTouchSize":@"Touchscreen size", @"AzaharDisplayAspect":@"Display aspect ratio",
@@ -31,7 +32,7 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharExperimentalJIT"]) return @[@"off", @"on"];
     // The first value preserves the speed default for legacy manual configurations.
     if ([key isEqual:@"AzaharJITSpeed"]) return @[@"fast", @"fastmem", @"fastmemfp", @"hyper", @"hyperfp", @"turbo", @"direct", @"linked", @"safe"];
-    if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"]) return @[@"off", @"on"];
+    if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharVulkanShaderOptimize"]) return @[@"off", @"on"];
     if ([key isEqual:@"citra_use_disk_shader_cache"]) return @[@"enabled", @"disabled"];
     if ([key isEqual:@"AzaharShaderPrecompile"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharPresentation"]) return @[@"metal", @"metal_sync", @"readback"];

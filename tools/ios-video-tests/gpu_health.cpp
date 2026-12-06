@@ -4,6 +4,7 @@
 #include <cassert>
 #include <initializer_list>
 #include "citra_libretro/ios_frame_health.h"
+#include "video_core/shader/generator/tev_operand_count.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 
 enum class Result {
@@ -16,7 +17,21 @@ enum class Result {
     ShutdownRequested,
 };
 
+enum class TevOp {
+    Replace, Modulate, Add, AddSigned, Subtract, Dot3_RGB, Dot3_RGBA, Lerp,
+    MultiplyThenAdd, AddThenMultiply, Unknown
+};
+
 int main() {
+    using Pica::Shader::Generator::TevOperandCount;
+    static_assert(TevOperandCount(TevOp::Replace) == 1);
+    for (auto op : {TevOp::Modulate, TevOp::Add, TevOp::AddSigned, TevOp::Subtract,
+                    TevOp::Dot3_RGB, TevOp::Dot3_RGBA}) {
+        assert(TevOperandCount(op) == 2);
+    }
+    for (auto op : {TevOp::Lerp, TevOp::MultiplyThenAdd, TevOp::AddThenMultiply, TevOp::Unknown}) {
+        assert(TevOperandCount(op) == 3);
+    }
     using namespace LibRetro;
     static_assert(!ShouldEndSession(Result::Success));
     static_assert(!ShouldEndSession(Result::ErrorShaderCacheCrash));

@@ -4,6 +4,7 @@
 
 #include <boost/container/small_vector.hpp>
 #include "video_core/shader/generator/pica_fs_config.h"
+#include "video_core/shader/generator/tev_operand_count.h"
 #include "video_core/shader/generator/spv_fs_shader_gen.h"
 
 namespace Pica::Shader::Generator::SPIRV {
@@ -653,9 +654,15 @@ void FragmentModule::WriteTevStage(s32 index) {
     };
 
     if (!is_passthrough_tev_stage(stage)) {
+        const unsigned color_operands =
+            profile.vk_disable_spirv_optimizer ? 3 : TevOperandCount(stage.color_op.Value());
         color_results_1 = AppendColorModifier(stage.color_modifier1, stage.color_source1, index);
-        color_results_2 = AppendColorModifier(stage.color_modifier2, stage.color_source2, index);
-        color_results_3 = AppendColorModifier(stage.color_modifier3, stage.color_source3, index);
+        if (color_operands >= 2) {
+            color_results_2 = AppendColorModifier(stage.color_modifier2, stage.color_source2, index);
+        }
+        if (color_operands >= 3) {
+            color_results_3 = AppendColorModifier(stage.color_modifier3, stage.color_source3, index);
+        }
 
         // Round the output of each TEV stage to maintain the PICA's 8 bits of precision
         Id color_output{Byteround(AppendColorCombiner(stage.color_op), 3)};
@@ -667,10 +674,16 @@ void FragmentModule::WriteTevStage(s32 index) {
         } else {
             alpha_results_1 =
                 AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, index);
-            alpha_results_2 =
-                AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, index);
-            alpha_results_3 =
-                AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index);
+            const unsigned alpha_operands =
+                profile.vk_disable_spirv_optimizer ? 3 : TevOperandCount(stage.alpha_op.Value());
+            if (alpha_operands >= 2) {
+                alpha_results_2 =
+                    AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, index);
+            }
+            if (alpha_operands >= 3) {
+                alpha_results_3 =
+                    AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index);
+            }
 
             alpha_output = Byteround(AppendAlphaCombiner(stage.alpha_op));
         }

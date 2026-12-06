@@ -19,6 +19,30 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     return identity;
 }
 
+// Public checkout links only, never Stripe API keys. Fail closed for an
+// invalid live configuration; App Store builds must explicitly disable this.
+static NSURL *AZSupportURL(BOOL *live) {
+    NSString *mode = [NSBundle.mainBundle objectForInfoDictionaryKey:@"AZSupportMode"];
+    if (live) *live = NO;
+    if ([mode isEqualToString:@"sandbox"]) {
+        return [NSURL URLWithString:@"https://buy.stripe.com/test_9B6dR93G08yN86r5ha83C00"];
+    }
+    if (![mode isEqualToString:@"live"]) return nil;
+    id value = [NSBundle.mainBundle objectForInfoDictionaryKey:@"AZSupportLiveURL"];
+    if (![value isKindOfClass:NSString.class]) return nil;
+    NSURLComponents *parts = [NSURLComponents componentsWithString:value];
+    if (![parts.scheme isEqualToString:@"https"] || ![parts.host isEqualToString:@"buy.stripe.com"] ||
+        parts.user || parts.password || parts.port || parts.query || parts.fragment) return nil;
+    NSString *path = parts.path;
+    if (![path hasPrefix:@"/"] || path.length < 2 || [path hasPrefix:@"/test_"]) return nil;
+    NSString *token = [path substringFromIndex:1];
+    NSCharacterSet *allowed = [NSCharacterSet characterSetWithCharactersInString:
+        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"];
+    if ([token rangeOfCharacterFromSet:allowed.invertedSet].location != NSNotFound) return nil;
+    if (live) *live = YES;
+    return parts.URL;
+}
+
 @interface AZSettings () <UIDocumentPickerDelegate>
 @property (nonatomic) BOOL perGame;
 @property (nonatomic, strong) NSURL *pendingCoverGame;
@@ -90,12 +114,12 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
         return @[@"AzaharJITPreset", @"citra_graphics_api", @"citra_resolution_factor",
                  @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
                  @"AzaharShaderPrecompile"];
-    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanReadback", @"AzaharPresentation"];
+    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
-- (BOOL)showsSupportSandbox { return !self.perGame && !self.restartOnClose && !self.sessionOptions; }
+- (BOOL)showsSupportCheckout { return !self.perGame && !self.restartOnClose && !self.sessionOptions && AZSupportURL(NULL) != nil; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return !self.perGame ? ([self showsSupportSandbox] ? 4 : 3) : (self.game && !self.sessionOptions ? 2 : 1);
+    if (section==0) return !self.perGame ? ([self showsSupportCheckout] ? 4 : 3) : (self.game && !self.sessionOptions ? 2 : 1);
     if (self.perGame && !self.game) return 0;
     if (section == 2) return 1 + (self.showAdvanced ? [self keysForSection:section].count : 0);
     return [self keysForSection:section].count;
@@ -152,11 +176,13 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
         content.imageProperties.maximumSize=CGSizeMake(96,128);
         content.imageProperties.cornerRadius=8;
     } else if (ip.section==0) {
-        if (ip.row == 3 && [self showsSupportSandbox]) {
+        if (ip.row == 3 && [self showsSupportCheckout]) {
             content.text = @"Support AzaharFE";
-            content.secondaryText = @"Stripe sandbox · test payments only";
+            BOOL live = NO;
+            AZSupportURL(&live);
+            content.secondaryText = live ? @"Optional support · secure Stripe checkout" : @"Stripe sandbox · test payments only";
             content.image = [UIImage systemImageNamed:@"heart"];
-            cell.accessibilityIdentifier = @"supportAzaharFESandbox";
+            cell.accessibilityIdentifier = live ? @"supportAzaharFE" : @"supportAzaharFESandbox";
         } else if (ip.row == 2) {
             NSString *status = nil;
             AZBuildIdentity(&status, NULL);
@@ -203,7 +229,7 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     if (self.sessionOptions) return;
     if (ip.section==0 && !self.perGame) {
         if (ip.row == 3) {
-            if ([self showsSupportSandbox]) [self showSupportSandbox];
+            if ([self showsSupportCheckout]) [self showSupportCheckout];
             return;
         }
         if (ip.row == 2) {
@@ -241,12 +267,13 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:AZOptionTitle(key)
         message:[key isEqual:@"AzaharPresentation"] ? @"Async Metal acquires and presents drawables on a dedicated worker, with GPU-only blits. Direct Metal preserves synchronous presentation. CPU readback is the compatibility mode. Reopen the game to switch." :
                 [key isEqual:@"AzaharTouchSize"] ? @"Bottom touchscreen height relative to the main screen in landscape." :
-                [key isEqual:@"AzaharShaderJIT"] ? @"Experimental ARM64 vertex shader and full TEV fragment combiner compiler. Requires CPU JIT permission; invalid states or failed native validation use the reference combiner. Reopen the game to apply." :
+                [key isEqual:@"AzaharShaderJIT"] ? @"Native ARM64 vertex shader JIT for CPU-executed shaders and TEV/alpha JIT for the software rasterizer. Vulkan uses GPU shaders for accelerated draws. Requires JIT permission; reopen to apply." :
                 [key isEqual:@"AzaharSoftwareRasterizer"] ? @"Optimized uses a dedicated raster workgroup, runs small triangles inline and rejects safe hidden pixels before shading. Reference retains the previous dispatch and pixel path. Reopen the game to apply." :
                 [key isEqual:@"citra_use_disk_shader_cache"] ? @"Vulkan: store and reload encountered shaders and pipeline descriptions. Keep this enabled for faster repeat launches. Software rendering does not use this cache." :
                 [key isEqual:@"AzaharShaderPrecompile"] ? @"On: finish building previously cached Vulkan pipelines before gameplay, with a progress bar. Off: load the shader cache but build pipelines on demand. Requires Vulkan and the shader disk cache. New shaders still compile during gameplay. Reopen the game to apply." :
                 [key isEqual:@"AzaharVulkanReadback"] ? @"Pipelined readback polls three persistent staging buffers instead of blocking each frame. Synchronous preserves the compatibility path. Reopen the game to apply." :
-                [key isEqual:@"AzaharAsyncShaders"] ? @"Experimental Vulkan-only background shader compilation. It can reduce stalls but may temporarily omit graphics. Off is recommended for stability." :
+                [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"Optional Vulkan GPU shader specialization skips unused TEV operands and enables the existing GLSL-to-SPIR-V optimizer. Does not require StikDebug. May increase shader compilation time; off preserves the existing path. Reopen to apply." :
+                 [key isEqual:@"AzaharAsyncShaders"] ? @"Experimental Vulkan-only background shader compilation. It can reduce stalls but may temporarily omit graphics. Off is recommended for stability." :
                 [key isEqual:@"AzaharJITPreset"] ? @"SUPER Automatic combines guarded Fastmem, CPU JIT and both shader JIT paths. Optimized software rendering adds tiles and NEON; graphics API remains separately selectable. This branch is highly experimental." :
                 [key isEqual:@"AzaharExperimentalJIT"] ? @"On iOS 27, attach StikDebug with universal.js before launching with JIT." :
                 ([key isEqual:@"AzaharJITSpeed"] ? @"Hyper and Fastmem use a 128 MiB primary cache, 32 MiB secondary caches and full scheduler slices. Fastmem maps eligible RAM into a guest-address window; relaxed FP also reduces numerical accuracy. Experimental; back up saves and relaunch." :
@@ -276,18 +303,20 @@ static NSDictionary *AZBuildIdentity(NSString **status, NSString **keyOut) {
     }
     [self presentMenu:menu row:ip];
 }
-- (void)showSupportSandbox {
+- (void)showSupportCheckout {
+    BOOL live = NO;
+    NSURL *url = AZSupportURL(&live);
+    if (!url) return;
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Support AzaharFE"
-        message:@"This is a Stripe sandbox preview. No real money will be accepted. Use Stripe test card details only. Supporting development is entirely optional; all emulator features remain free."
+        message:live ? @"Support development with an optional real payment via Stripe. All emulator features remain free; no payment unlocks features. Stripe handles payment information." : @"This is a Stripe sandbox preview. No real money will be accepted. Use Stripe test card details only. Supporting development is entirely optional; all emulator features remain free."
         preferredStyle:UIAlertControllerStyleAlert];
-    [alert addAction:[UIAlertAction actionWithTitle:@"Open test checkout" style:UIAlertActionStyleDefault
+    [alert addAction:[UIAlertAction actionWithTitle:live ? @"Open secure checkout" : @"Open test checkout" style:UIAlertActionStyleDefault
         handler:^(UIAlertAction *action) {
-            NSURL *url = [NSURL URLWithString:@"https://buy.stripe.com/test_9B6dR93G08yN86r5ha83C00"];
             [UIApplication.sharedApplication openURL:url options:@{} completionHandler:^(BOOL success) {
                 if (!success && self.viewIfLoaded.window) {
                     dispatch_async(dispatch_get_main_queue(), ^{
                         UIAlertController *error = [UIAlertController alertControllerWithTitle:@"Checkout unavailable"
-                            message:@"The Stripe test page could not be opened. Try again later."
+                            message:@"The Stripe checkout could not be opened. Try again later."
                             preferredStyle:UIAlertControllerStyleAlert];
                         [error addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleCancel handler:nil]];
                         [self presentViewController:error animated:YES completion:nil];

@@ -3,6 +3,7 @@
 // Refer to the LICENSE.txt file included.
 
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
+#include "video_core/shader/generator/tev_operand_count.h"
 
 namespace Pica::Shader::Generator::GLSL {
 
@@ -441,10 +442,17 @@ void FragmentModule::WriteTevStage(u32 index) {
     if (!IsPassThroughTevStage(stage)) {
         out += "color_results_1 = ";
         AppendColorModifier(stage.color_modifier1, stage.color_source1, index);
-        out += ";\ncolor_results_2 = ";
-        AppendColorModifier(stage.color_modifier2, stage.color_source2, index);
-        out += ";\ncolor_results_3 = ";
-        AppendColorModifier(stage.color_modifier3, stage.color_source3, index);
+        const unsigned color_operands = profile.is_vulkan && !profile.vk_disable_spirv_optimizer
+                                            ? TevOperandCount(stage.color_op.Value())
+                                            : 3;
+        if (color_operands >= 2) {
+            out += ";\ncolor_results_2 = ";
+            AppendColorModifier(stage.color_modifier2, stage.color_source2, index);
+        }
+        if (color_operands >= 3) {
+            out += ";\ncolor_results_3 = ";
+            AppendColorModifier(stage.color_modifier3, stage.color_source3, index);
+        }
 
         // Round the output of each TEV stage to maintain the PICA's 8 bits of precision
         out += fmt::format(";\nvec3 color_output_{} = byteround(", index);
@@ -457,10 +465,17 @@ void FragmentModule::WriteTevStage(u32 index) {
         } else {
             out += "alpha_results_1 = ";
             AppendAlphaModifier(stage.alpha_modifier1, stage.alpha_source1, index);
-            out += ";\nalpha_results_2 = ";
-            AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, index);
-            out += ";\nalpha_results_3 = ";
-            AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index);
+            const unsigned alpha_operands = profile.is_vulkan && !profile.vk_disable_spirv_optimizer
+                                                ? TevOperandCount(stage.alpha_op.Value())
+                                                : 3;
+            if (alpha_operands >= 2) {
+                out += ";\nalpha_results_2 = ";
+                AppendAlphaModifier(stage.alpha_modifier2, stage.alpha_source2, index);
+            }
+            if (alpha_operands >= 3) {
+                out += ";\nalpha_results_3 = ";
+                AppendAlphaModifier(stage.alpha_modifier3, stage.alpha_source3, index);
+            }
 
             out += fmt::format(";\nfloat alpha_output_{} = byteround(", index);
             AppendAlphaCombiner(stage.alpha_op);
