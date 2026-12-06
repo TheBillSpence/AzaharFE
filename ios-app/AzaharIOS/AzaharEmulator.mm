@@ -1246,7 +1246,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         dispatch_async(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
         NSArray<NSString *> *reasons = @[@"unknown", @"timeline wait", @"fence wait",
             @"queue lock", @"queue submission", @"worker drain", @"worker backlog",
-            @"drawable acquisition", @"presentation", @"driver query"];
+            @"drawable acquisition", @"presentation", @"driver query",
+            @"shader compilation", @"pipeline compilation", @"shader/pipeline wait"];
         NSString *reason = values[0] < reasons.count ? reasons[values[0]] : @"unknown";
         NSString *message = [NSString stringWithFormat:
             @"GPU session halted during %@ (reason %llu, tick %llu). The core and GPU resources are retained for safety. Export diagnostics, then force-close and reopen AzaharFE. Unsaved game progress may be lost.",

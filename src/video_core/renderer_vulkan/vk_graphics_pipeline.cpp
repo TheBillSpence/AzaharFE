@@ -13,6 +13,8 @@
 #include "video_core/renderer_vulkan/vk_render_manager.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "video_core/renderer_vulkan/ios_shader_safety.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
 
@@ -102,6 +104,9 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
 
     // Ask the driver if it can give us the pipeline quickly.
     if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported() && Build(true)) {
+        return true;
+    }
+    if (IsDone()) {
         return true;
     }
 
@@ -284,9 +289,23 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         if (!shader->IsDone()) {
 #ifdef IOS
             IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::ShaderWait};
-#endif
+            if (!shader->WaitDoneFor(ShaderSafety::CompileWaitLimit)) {
+                IOSGPU::Latch(IOSGPU::Failure::ShaderWait);
+                MarkDone();
+                return false;
+            }
+#else
             shader->WaitDone();
+#endif
         }
+#ifdef IOS
+        if (!shader->Handle()) {
+            LOG_ERROR(Render_Vulkan, "Shader compilation failed; refusing invalid pipeline");
+            IOSGPU::Latch(IOSGPU::Failure::ShaderCompile);
+            MarkDone();
+            return false;
+        }
+#endif
         shader_stages[shader_count++] = vk::PipelineShaderStageCreateInfo{
             .stage = MakeShaderStage(i),
             .module = shader->Handle(),
@@ -335,12 +354,27 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     }();
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);
-    } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT) {
+    } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT &&
+               fail_on_compile_required) {
         return false;
     } else {
+#ifdef IOS
+        LOG_ERROR(Render_Vulkan, "Graphics pipeline creation failed");
+        IOSGPU::Latch(IOSGPU::Failure::PipelineCompile);
+        MarkDone();
+        return false;
+#else
         UNREACHABLE_MSG("Graphics pipeline creation failed!");
+#endif
     }
 
+#ifdef IOS
+    if (!pipeline) {
+        IOSGPU::Latch(IOSGPU::Failure::PipelineCompile);
+        MarkDone();
+        return false;
+    }
+#endif
     // A built pipeline no longer needs the driver cache; allow old titles to release it.
     pipeline_cache.reset();
     MarkDone();

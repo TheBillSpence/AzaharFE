@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <chrono>
 #include <memory>
 #ifdef IOS
 #include <shared_mutex>
@@ -32,6 +33,12 @@ public:
     void WaitDone() noexcept {
         std::unique_lock lock{mutex};
         condvar.wait(lock, [this] { return is_done.load(std::memory_order::acquire); });
+    }
+
+    bool WaitDoneFor(std::chrono::steady_clock::duration timeout) noexcept {
+        std::unique_lock lock{mutex};
+        return condvar.wait_for(lock, timeout,
+                                [this] { return is_done.load(std::memory_order::acquire); });
     }
 
     void MarkDone(bool done = true) noexcept {

@@ -10,6 +10,7 @@
 #include "common/literals.h"
 #include "common/logging/log.h"
 #include "common/settings.h"
+#include "video_core/renderer_vulkan/ios_shader_safety.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
@@ -230,6 +231,10 @@ vk::ShaderModule CompileSPV(std::span<const u32> code, vk::Device device) {
 #ifdef IOS
     IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::ShaderModule};
 #endif
+    if (!ShaderSafety::HasSpirvHeader(code)) {
+        LOG_ERROR(Render_Vulkan, "Invalid or empty SPIR-V shader module");
+        return {};
+    }
     const vk::ShaderModuleCreateInfo shader_info = {
         .codeSize = code.size() * sizeof(u32),
         .pCode = code.data(),

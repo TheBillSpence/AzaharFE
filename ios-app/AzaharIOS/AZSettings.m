@@ -113,7 +113,7 @@ static NSURL *AZSupportURL(BOOL *live) {
     if (section == 1)
         return @[@"AzaharJITPreset", @"citra_graphics_api", @"citra_resolution_factor",
                  @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
-                 @"AzaharShaderPrecompile"];
+                 @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache"];
     return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
@@ -272,7 +272,8 @@ static NSURL *AZSupportURL(BOOL *live) {
                 [key isEqual:@"citra_use_disk_shader_cache"] ? @"Vulkan: store and reload encountered shaders and pipeline descriptions. Keep this enabled for faster repeat launches. Software rendering does not use this cache." :
                 [key isEqual:@"AzaharShaderPrecompile"] ? @"On: finish building previously cached Vulkan pipelines before gameplay, with a progress bar. Off: load the shader cache but build pipelines on demand. Requires Vulkan and the shader disk cache. New shaders still compile during gameplay. Reopen the game to apply." :
                 [key isEqual:@"AzaharVulkanReadback"] ? @"Pipelined readback polls three persistent staging buffers instead of blocking each frame. Synchronous preserves the compatibility path. Reopen the game to apply." :
-                [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"Optional Vulkan GPU shader specialization skips unused TEV operands and enables the existing GLSL-to-SPIR-V optimizer. Does not require StikDebug. May increase shader compilation time; off preserves the existing path. Reopen to apply." :
+                [key isEqual:@"AzaharRebuildInterruptedCache"] ? @"If a previous shader cache load was interrupted, rebuild only that title’s Vulkan shader caches on launch. Does not delete saves. Off retains the existing recovery behavior." :
+                 [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"Optional Vulkan GPU shader specialization skips unused TEV operands and enables the existing GLSL-to-SPIR-V optimizer. Does not require StikDebug. May increase shader compilation time; off preserves the existing path. Reopen to apply." :
                  [key isEqual:@"AzaharAsyncShaders"] ? @"Experimental Vulkan-only background shader compilation. It can reduce stalls but may temporarily omit graphics. Off is recommended for stability." :
                 [key isEqual:@"AzaharJITPreset"] ? @"SUPER Automatic combines guarded Fastmem, CPU JIT and both shader JIT paths. Optimized software rendering adds tiles and NEON; graphics API remains separately selectable. This branch is highly experimental." :
                 [key isEqual:@"AzaharExperimentalJIT"] ? @"On iOS 27, attach StikDebug with universal.js before launching with JIT." :

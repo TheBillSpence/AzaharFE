@@ -4,7 +4,7 @@ NSArray<NSString *> *AZOptionKeys(void) {
     return @[@"AzaharJITPreset", @"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile",
              @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"citra_graphics_api", @"citra_resolution_factor",
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
-             @"AzaharShaderPrecompile",
+             @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
              @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
@@ -20,6 +20,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"citra_swap_screen":@"Primary screen",
              @"citra_use_disk_shader_cache":@"Shader disk cache",
              @"AzaharShaderPrecompile":@"Shader precompilation",
+             @"AzaharRebuildInterruptedCache":@"Rebuild interrupted shader cache",
              @"AzaharAsyncShaders":@"Async shader compilation",
              @"AzaharVulkanShaderOptimize":@"Vulkan GPU shader specialization",
              @"AzaharVulkanReadback":@"Vulkan framebuffer readback",
@@ -32,7 +33,7 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharExperimentalJIT"]) return @[@"off", @"on"];
     // The first value preserves the speed default for legacy manual configurations.
     if ([key isEqual:@"AzaharJITSpeed"]) return @[@"fast", @"fastmem", @"fastmemfp", @"hyper", @"hyperfp", @"turbo", @"direct", @"linked", @"safe"];
-    if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharVulkanShaderOptimize"]) return @[@"off", @"on"];
+    if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharVulkanShaderOptimize"] || [key isEqual:@"AzaharRebuildInterruptedCache"]) return @[@"off", @"on"];
     if ([key isEqual:@"citra_use_disk_shader_cache"]) return @[@"enabled", @"disabled"];
     if ([key isEqual:@"AzaharShaderPrecompile"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharPresentation"]) return @[@"metal", @"metal_sync", @"readback"];

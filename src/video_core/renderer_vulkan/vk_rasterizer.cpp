@@ -162,7 +162,13 @@ void RasterizerVulkan::LoadDefaultDiskResources(
     }
 
     pipeline_cache.SetAccurateMul(accurate_mul);
-    if (pipeline_cache.LoadCacheCrashed(program_id)) {
+    bool cache_crashed = pipeline_cache.LoadCacheCrashed(program_id);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (cache_crashed && pipeline_cache.RebuildInterruptedCache(program_id)) {
+        cache_crashed = false;
+    }
+#endif
+    if (cache_crashed) {
         LOG_WARNING(Render_Vulkan,
                     "Last load of the shader cache of title_id={:016X} crashed, not loading it",
                     program_id);

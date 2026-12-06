@@ -878,7 +878,12 @@ extern "C" const void* azahar_ios_vk_get_interface() {
 extern "C" void azahar_ios_vk_begin_present(void* opaque_scheduler) {
     {
         std::lock_guard lock{state.async_mutex};
-        defer_present = state.async_present && state.surface && !state.async_stop;
+        // Keep producer dispatch deferred while a stopped shared-queue
+        // presentation is still outstanding.
+        defer_present =
+            state.async_present && state.surface &&
+            (!state.async_stop ||
+             LibRetro::DeferReadback(state.presentation_queue == state.queue, state.async_phase));
     }
     present_scheduler = opaque_scheduler;
     defer_render_flush = defer_present && azahar_ios_vk_can_combine(present_scheduler);

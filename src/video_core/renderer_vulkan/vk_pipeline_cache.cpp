@@ -26,6 +26,8 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "video_core/renderer_vulkan/ios_shader_safety.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
 #include "video_core/shader/generator/glsl_fs_shader_gen.h"
@@ -170,10 +172,15 @@ void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
     LoadDriverPipelineDiskCache(stop_loading, callback);
     LoadDiskCache(stop_loading, callback);
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    if (!stop_loading && Settings::values.use_disk_shader_cache &&
+    if (!stop_loading && !LibRetro::IsStopRequested() && Settings::values.use_disk_shader_cache &&
         LibRetro::FetchVariable("AzaharShaderPrecompile", "on") == "on") {
         curr_disk_cache->PrecompileCachedPipelines(callback);
         pipeline_workers.WaitForRequests();
+    }
+#endif
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (LibRetro::IsStopRequested() || IOSGPU::Failed()) {
+        return;
     }
 #endif
     if (flag_set) {
@@ -230,6 +237,36 @@ bool PipelineCache::LoadCacheCrashed(u64 title_id) const {
            FileUtil::Exists(GetLoadFlagPath(title_id));
 }
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+bool PipelineCache::RebuildInterruptedCache(u64 title_id) {
+    // Initial title load only, before cache workers reference these files.
+    if (!LoadCacheCrashed(title_id) ||
+        LibRetro::FetchVariable("AzaharRebuildInterruptedCache", "off") != "on" ||
+        LibRetro::IsStopRequested()) {
+        return false;
+    }
+    const auto remove = [](const std::string& path) {
+        return !FileUtil::Exists(path) || FileUtil::Delete(path);
+    };
+    for (const auto* stage : {"vs", "fs", "gs", "pl"}) {
+        for (const auto* suffix : {"", "_temp"}) {
+            const auto path = GetTransferableDir() + DIR_SEP +
+                              fmt::format("{:016X}_{}{}.vkch", title_id, stage, suffix);
+            if (!remove(path)) {
+                return false;
+            }
+        }
+    }
+    const auto driver = fmt::format("{}{:016X}-{:X}{:X}.bin", GetPipelineCacheDir(), title_id,
+                                    instance.GetVendorID(), instance.GetDeviceID());
+    if (!remove(driver) || !remove(GetLoadFlagPath(title_id))) {
+        return false;
+    }
+    LibRetro::DisplayMessage("SHADER27 interrupted title cache cleared; rebuilding on demand");
+    return true;
+}
+#endif
+
 bool PipelineCache::SetCacheLoadFlag(u64 title_id) {
     // Buggy drivers can crash while building the cached pipelines, and the crash would then repeat
     // on every load. The flag lets the next load detect it and warn the user.
@@ -247,6 +284,11 @@ bool PipelineCache::SetCacheLoadFlag(u64 title_id) {
 void PipelineCache::QueueClearCacheLoadFlag(u64 title_id) {
     pipeline_workers.QueueWork([path = GetLoadFlagPath(title_id), disk_cache = curr_disk_cache] {
         disk_cache->WaitLoadCachedPipelines();
+#ifdef IOS
+        if (IOSGPU::Failed()) {
+            return;
+        }
+#endif
         FileUtil::Delete(path);
     });
 }
@@ -509,6 +551,9 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
     if (!pipeline->IsDone() && !pipeline->TryBuild(wait_built)) {
         return false;
     }
+#ifdef IOS
+    IOSGPU::Check();
+#endif
 #if defined(IOS) && !defined(HAVE_LIBRETRO)
     // The iOS LibRetro driver cache is saved at orderly stop/title switch.
     // Avoid live cache serialization competing with GPU work or new shaders.
@@ -624,9 +669,19 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
             if (!pipeline->IsDone()) {
 #ifdef IOS
                 IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineWait};
-#endif
+                if (!pipeline->WaitDoneFor(ShaderSafety::CompileWaitLimit)) {
+                    IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
+                }
+#else
                 pipeline->WaitDone();
+#endif
             }
+#ifdef IOS
+            IOSGPU::Check();
+            if (!pipeline->Handle()) {
+                IOSGPU::FailAndPark(IOSGPU::Failure::PipelineCompile);
+            }
+#endif
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
         }
 

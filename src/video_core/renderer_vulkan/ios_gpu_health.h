@@ -20,6 +20,9 @@ enum class Failure : std::uint64_t {
     DrawableAcquire,
     Present,
     DriverQuery,
+    ShaderCompile,
+    PipelineCompile,
+    ShaderWait,
 };
 
 inline constexpr auto WaitLimit = std::chrono::seconds(5);

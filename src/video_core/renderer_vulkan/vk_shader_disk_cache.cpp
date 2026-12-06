@@ -13,6 +13,10 @@
 #include "common/settings.h"
 #include "common/static_lru_cache.h"
 #include "common/zstd_compression.h"
+#include "video_core/renderer_vulkan/ios_shader_safety.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
+#endif
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_shader_disk_cache.h"
@@ -43,6 +47,17 @@ namespace Vulkan {
 using namespace Pica::Shader::Generator;
 using namespace Pica::Shader;
 
+static bool CacheStopRequested(const std::atomic_bool& stop_loading) {
+    if (stop_loading.load()) {
+        return true;
+    }
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    return LibRetro::IsStopRequested();
+#else
+    return false;
+#endif
+}
+
 static VideoCore::DiskResourceLoadCallback MakeThrottledCallback(
     VideoCore::DiskResourceLoadCallback original) {
 
@@ -69,16 +84,16 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
 
     auto new_callback = MakeThrottledCallback(callback);
 
-    if (!stop_loading && !InitVSCache(stop_loading, new_callback)) {
+    if (!CacheStopRequested(stop_loading) && !InitVSCache(stop_loading, new_callback)) {
         RecreateCache(vs_cache, CacheFileType::VS_CACHE);
     }
-    if (!stop_loading && !InitFSCache(stop_loading, new_callback)) {
+    if (!CacheStopRequested(stop_loading) && !InitFSCache(stop_loading, new_callback)) {
         RecreateCache(fs_cache, CacheFileType::FS_CACHE);
     }
-    if (!stop_loading && !InitGSCache(stop_loading, new_callback)) {
+    if (!CacheStopRequested(stop_loading) && !InitGSCache(stop_loading, new_callback)) {
         RecreateCache(gs_cache, CacheFileType::GS_CACHE);
     }
-    if (!stop_loading && !InitPLCache(stop_loading, new_callback)) {
+    if (!CacheStopRequested(stop_loading) && !InitPLCache(stop_loading, new_callback)) {
         RecreateCache(pl_cache, CacheFileType::PL_CACHE);
     }
 }
@@ -130,10 +145,12 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
             const vk::Device device = parent.instance.GetDevice();
             parent.shader_workers.QueueWork([device, &shader, this, spirv_id] {
                 auto spirv = CompileGLSL(shader.program, vk::ShaderStageFlagBits::eVertex);
-                AppendVSSPIRV(vs_cache, spirv, spirv_id);
                 shader.program.clear();
                 shader.module = CompileSPV(spirv, device);
                 shader.MarkDone();
+                if (shader.module) {
+                    AppendVSSPIRV(vs_cache, spirv, spirv_id);
+                }
             });
         }
 
@@ -176,7 +193,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
             }
             shader.MarkDone();
 
-            if (user.IsCacheable()) {
+            if (shader.module && user.IsCacheable()) {
                 // Only cache to disk if the user config is cacheable
                 AppendFSSPIRV(fs_cache, spirv, fs_config_hash);
                 FSConfigEntry entry{.version = FSConfigEntry::EXPECTED_VERSION,
@@ -227,6 +244,9 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
                 shader.module = CompileSPV(spirv, parent.instance.GetDevice());
                 shader.MarkDone();
 
+                if (!shader.module) {
+                    return;
+                }
                 AppendGSSPIRV(gs_cache, spirv, gs_config_hash);
                 GSConfigEntry entry{
                     .version = GSConfigEntry::EXPECTED_VERSION,
@@ -294,6 +314,7 @@ void ShaderDiskCache::PrecompileCachedPipelines(
     std::size_t completed = 0;
     auto drain_batch = [&] {
         std::size_t previous = completed;
+        auto last_progress = std::chrono::steady_clock::now();
         for (;;) {
             std::size_t ready = 0;
             for (auto* pipeline : pending) {
@@ -303,7 +324,18 @@ void ShaderDiskCache::PrecompileCachedPipelines(
                 callback(VideoCore::LoadCallbackStage::Build, completed + ready, total,
                          "Pipeline precompile");
             }
+            if (completed + ready != previous) {
+                last_progress = std::chrono::steady_clock::now();
+            }
             previous = completed + ready;
+            if (IOSGPU::Failed()) {
+                IOSGPU::Park();
+            }
+            if (std::chrono::steady_clock::now() - last_progress >=
+                ShaderSafety::CompileWaitLimit) {
+                LibRetro::DisplayMessage("SHADER27 pipeline warmup has made no progress for 30 seconds");
+                IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
+            }
             if (ready == pending.size()) {
                 completed += ready;
                 pending.clear();
@@ -330,7 +362,13 @@ void ShaderDiskCache::PrecompileCachedPipelines(
 
 void ShaderDiskCache::WaitLoadCachedPipelines() {
     for (GraphicsPipeline* const pipeline : loaded_cached_pipelines) {
+#ifdef IOS
+        if (!pipeline->WaitDoneFor(ShaderSafety::CompileWaitLimit)) {
+            IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
+        }
+#else
         pipeline->WaitDone();
+#endif
     }
     loaded_cached_pipelines.clear();
 }
@@ -704,7 +742,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
     // later.
     for (int i = 1; i < tot_entries; i++) {
 
-        if (stop_loading) {
+        if (CacheStopRequested(stop_loading)) {
             cleanup_on_error();
             return true;
         }
@@ -743,6 +781,9 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
 
                 const u8* spirv_data = curr.Data().data();
                 const size_t spirv_size = curr.Data().size();
+                if (spirv_size % sizeof(u32) != 0) {
+                    MALFORMED_DISK_CACHE;
+                }
 
                 auto [iter_prog, new_program] =
                     programmable_vertex_cache.try_emplace(curr.Id(), parent.instance);
@@ -784,7 +825,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
         std::make_unique<Common::StaticLRUCache<u64, VSProgramEntry, 10>>();
 
     for (auto& offset : pending_configs) {
-        if (stop_loading) {
+        if (CacheStopRequested(stop_loading)) {
             cleanup_on_error();
             return true;
         }
@@ -911,6 +952,11 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
 
                     iter_prog->second.module = CompileSPV(spirv, parent.instance.GetDevice());
                     iter_prog->second.MarkDone();
+                    if (!iter_prog->second.module) {
+                        programmable_vertex_cache.erase(iter_prog);
+                        programmable_vertex_map.erase(iter_config);
+                        continue;
+                    }
 
                     if (regenerate_file) {
                         // If we are regenerating, save the new spirv to disk.
@@ -1013,7 +1059,7 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
     // SPIRV can be compiled directly, if a config has a missing
     // SPIRV entry it can be regenerated later.
     for (int i = 1; i < tot_entries; i++) {
-        if (stop_loading) {
+        if (CacheStopRequested(stop_loading)) {
             cleanup_on_error();
             return true;
         }
@@ -1044,6 +1090,9 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
 
                 const u8* spirv_data = curr.Data().data();
                 const size_t spirv_size = curr.Data().size();
+                if (spirv_size % sizeof(u32) != 0) {
+                    MALFORMED_DISK_CACHE;
+                }
 
                 auto [iter_spirv, new_program] =
                     fragment_shaders.try_emplace(curr.Id(), parent.instance);
@@ -1078,7 +1127,7 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
     LOG_DEBUG(Render_Vulkan, "Linking with config entries.");
 
     for (auto& offset : pending_configs) {
-        if (stop_loading) {
+        if (CacheStopRequested(stop_loading)) {
             cleanup_on_error();
             return true;
         }
@@ -1143,6 +1192,10 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
             shader.module = CompileSPV(spirv, parent.instance.GetDevice());
         }
         shader.MarkDone();
+        if (!shader.module) {
+            fragment_shaders.erase(it);
+            continue;
+        }
 
         if (regenerate_file) {
             // Append the config and SPIRV to the new file.
@@ -1236,7 +1289,7 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
     // SPIRV can be compiled directly, if a config has a missing
     // SPIRV entry it can be regenerated later.
     for (int i = 1; i < tot_entries; i++) {
-        if (stop_loading) {
+        if (CacheStopRequested(stop_loading)) {
             cleanup_on_error();
             return true;
         }
@@ -1277,6 +1330,9 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
 
                 const u8* spirv_data = curr.Data().data();
                 const size_t spirv_size = curr.Data().size();
+                if (spirv_size % sizeof(u32) != 0) {
+                    MALFORMED_DISK_CACHE;
+                }
 
                 auto [iter_spirv, new_program] =
                     fixed_geometry_shaders.try_emplace(curr.Id(), parent.instance);
@@ -1311,7 +1367,7 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
     LOG_DEBUG(Render_Vulkan, "Linking with config entries.");
 
     for (auto& offset : pending_configs) {
-        if (stop_loading) {
+        if (CacheStopRequested(stop_loading)) {
             cleanup_on_error();
             return true;
         }
@@ -1369,6 +1425,10 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
         spirv = CompileGLSL(code_glsl, vk::ShaderStageFlagBits::eGeometry);
         shader.module = CompileSPV(spirv, parent.instance.GetDevice());
         shader.MarkDone();
+        if (!shader.module) {
+            fixed_geometry_shaders.erase(it);
+            continue;
+        }
 
         if (regenerate_file) {
             // Append the config and SPIRV to the new file.
@@ -1434,7 +1494,7 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
     // There is only one entry type in the pipeline info cache,
     // no need to keep track of anything.
     for (int i = 1; i < tot_entries; i++) {
-        if (stop_loading) {
+        if (CacheStopRequested(stop_loading)) {
             cleanup_on_error();
             return true;
         }

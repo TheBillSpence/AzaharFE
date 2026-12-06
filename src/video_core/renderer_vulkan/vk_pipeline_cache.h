@@ -72,6 +72,9 @@ public:
 
     /// Returns true when the emulator crashed the last time it loaded the caches of the title
     bool LoadCacheCrashed(u64 title_id) const;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    bool RebuildInterruptedCache(u64 title_id);
+#endif
 
     /// Binds a pipeline using the provided information
     bool BindPipeline(PipelineInfo& info, bool wait_built = false);

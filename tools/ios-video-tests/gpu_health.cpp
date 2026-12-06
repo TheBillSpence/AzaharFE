@@ -6,6 +6,7 @@
 #include "citra_libretro/ios_frame_health.h"
 #include "video_core/shader/generator/tev_operand_count.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "video_core/renderer_vulkan/ios_shader_safety.h"
 
 enum class Result {
     Success,
@@ -23,6 +24,15 @@ enum class TevOp {
 };
 
 int main() {
+    using Vulkan::ShaderSafety::HasSpirvHeader;
+    constexpr std::uint32_t valid_spirv[]{0x07230203, 0x00010300, 0, 1, 0};
+    constexpr std::uint32_t bad_magic[]{0, 0x00010300, 0, 1, 0};
+    constexpr std::uint32_t bad_bound[]{0x07230203, 0x00010300, 0, 0, 0};
+    static_assert(HasSpirvHeader(valid_spirv));
+    static_assert(!HasSpirvHeader(bad_magic));
+    static_assert(!HasSpirvHeader(bad_bound));
+    static_assert(!HasSpirvHeader({}));
+    static_assert(!HasSpirvHeader(std::span{valid_spirv}.first(4)));
     using Pica::Shader::Generator::TevOperandCount;
     static_assert(TevOperandCount(TevOp::Replace) == 1);
     for (auto op : {TevOp::Modulate, TevOp::Add, TevOp::AddSigned, TevOp::Subtract,

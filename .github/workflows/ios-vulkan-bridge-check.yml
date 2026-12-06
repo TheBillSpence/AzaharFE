@@ -6,6 +6,7 @@ on:
     paths:
       - 'src/citra_libretro/**'
       - 'src/video_core/renderer_vulkan/**'
+      - 'src/video_core/shader/generator/**'
       - 'ios-app/AzaharIOS/AzaharEmulator.mm'
       - 'externals/vulkan-headers'
       - 'externals/libretro-common'
@@ -16,6 +17,7 @@ on:
     paths:
       - 'src/citra_libretro/**'
       - 'src/video_core/renderer_vulkan/**'
+      - 'src/video_core/shader/generator/**'
       - 'ios-app/AzaharIOS/AzaharEmulator.mm'
       - 'externals/vulkan-headers'
       - 'externals/libretro-common'
