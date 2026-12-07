@@ -3,6 +3,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 
 // Bounded stereo PCM FIFO. Producer never waits for the hardware to drain.
@@ -26,11 +27,11 @@ public:
         const auto drop = count + frames > Capacity ? count + frames - Capacity : 0;
         read = (read + drop) % Capacity;
         count -= drop;
-        for (std::size_t i = 0; i < frames; ++i) {
-            const auto pos = (read + count + i) % Capacity;
-            pcm[pos * 2] = samples[i * 2];
-            pcm[pos * 2 + 1] = samples[i * 2 + 1];
-        }
+        const auto pos = (read + count) % Capacity;
+        const auto first = std::min(frames, Capacity - pos);
+        std::memcpy(pcm.data() + pos * 2, samples, first * 2 * sizeof(std::int16_t));
+        if (frames > first)
+            std::memcpy(pcm.data(), samples + first * 2, (frames - first) * 2 * sizeof(std::int16_t));
         count += frames;
     }
     std::size_t Pull(std::int16_t* output, std::size_t frames) {
@@ -38,13 +39,7 @@ public:
         std::unique_lock<std::mutex> lock(mutex, std::try_to_lock);
         if (!lock.owns_lock()) return 0;
         const auto take = std::min(frames, count);
-        for (std::size_t i = 0; i < take; ++i) {
-            const auto pos = (read + i) % Capacity;
-            output[i * 2] = pcm[pos * 2];
-            output[i * 2 + 1] = pcm[pos * 2 + 1];
-        }
-        read = (read + take) % Capacity;
-        count -= take;
+        CopyOut(output, take);
         return take;
     }
     // Start only after accumulating several audio blocks. Rebuffer after a
@@ -57,13 +52,7 @@ public:
         if (!primed && count < std::min(threshold, Capacity)) return 0;
         primed = true;
         const auto take = std::min(frames, count);
-        for (std::size_t i = 0; i < take; ++i) {
-            const auto pos = (read + i) % Capacity;
-            output[i * 2] = pcm[pos * 2];
-            output[i * 2 + 1] = pcm[pos * 2 + 1];
-        }
-        read = (read + take) % Capacity;
-        count -= take;
+        CopyOut(output, take);
         if (take) {
             lastL = output[(take - 1) * 2];
             lastR = output[(take - 1) * 2 + 1];
@@ -80,6 +69,16 @@ public:
         return take;
     }
 private:
+    // At most two bulk copies under the mutex, instead of modulo per sample.
+    void CopyOut(std::int16_t* output, std::size_t take) {
+        if (!take) return;
+        const auto first = std::min(take, Capacity - read);
+        std::memcpy(output, pcm.data() + read * 2, first * 2 * sizeof(std::int16_t));
+        if (take > first)
+            std::memcpy(output + first * 2, pcm.data(), (take - first) * 2 * sizeof(std::int16_t));
+        read = (read + take) % Capacity;
+        count -= take;
+    }
     bool primed = false;
     std::int16_t lastL = 0, lastR = 0;
     std::array<std::int16_t, Capacity * 2> pcm{};

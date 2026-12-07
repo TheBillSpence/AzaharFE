@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <algorithm>
 #include "common/arch.h"
 #include "common/archives.h"
 #include "common/microprofile.h"
@@ -312,8 +313,13 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                     for (u32 i = 0; i < run; ++i) {
                         const u32 id = ids[i];
                         const u32 write_mask = ExpandBitsToBytes[masks[i]];
-                        regs.internal.reg_array[id] =
-                            (regs.internal.reg_array[id] & ~write_mask) | (values[i] & write_mask);
+                        // Full-mask writes do not require reading the old register.
+                        if (masks[i] == 15) {
+                            regs.internal.reg_array[id] = values[i];
+                        } else {
+                            regs.internal.reg_array[id] =
+                                (regs.internal.reg_array[id] & ~write_mask) | (values[i] & write_mask);
+                        }
                         dirty_regs.Set(id);
                     }
                     cmd_list.current_index = index;
@@ -921,8 +927,12 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values, 
             // Verified in MSVC that vectorization is happening.
             u32* __restrict batch_dst = dst + offset;
             const u32* __restrict batch_src = values + offset;
-            for (u32 i = 0; i < batch_count; ++i) {
-                batch_dst[i] = (batch_dst[i] & ~write_mask) | (batch_src[i] & write_mask);
+            if (mask == 15) {
+                std::copy_n(batch_src, batch_count, batch_dst);
+            } else if (mask != 0) {
+                for (u32 i = 0; i < batch_count; ++i) {
+                    batch_dst[i] = (batch_dst[i] & ~write_mask) | (batch_src[i] & write_mask);
+                }
             }
 
             dirty_regs.SetRange(reg, batch_count);

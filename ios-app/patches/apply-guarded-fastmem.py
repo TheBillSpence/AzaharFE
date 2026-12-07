@@ -68,6 +68,72 @@ edit("backend/arm64/emit_arm64_memory.cpp",
      "FastmemEmitVAddrLookup<bitsize>(code, ctx, Xaddr, fallback, ordered)", 2)
 print("Patched ARM64 guarded fastmem.")
 
+# Guard misses can still refer to valid ordinary 4 KiB RAM pages which
+# cannot be mapped as a complete 16 KiB iOS host page. Execute a native
+# page-table lookup only on the deferred path, leaving alias hits unchanged.
+# A null entry, cross-page access or misaligned ordered access still calls
+# the real memory callback (MMIO, rasterizer coherency, watchpoints, etc).
+edit("backend/arm64/emit_arm64_memory.cpp",
+     "template<size_t bitsize>\nvoid FastmemEmitReadMemory(",
+     """template<size_t bitsize>
+void EmitGuardMissPageLookup(oaknut::CodeGenerator& code, EmitContext& ctx,
+                            oaknut::XReg Xaddr, const SharedLabel& callback, bool ordered) {
+    static_assert(bitsize == 8 || bitsize == 16 || bitsize == 32 ||
+                  bitsize == 64 || bitsize == 128);
+    if constexpr (bitsize > 8) {
+        if (ordered) {
+            code.TST(Xaddr, bitsize / 8 - 1);
+            code.B(NE, *callback);
+        } else {
+            code.AND(Xscratch0, Xaddr, 0xfff);
+            code.CMP(Xscratch0, 4096 - bitsize / 8);
+            code.B(HI, *callback);
+        }
+    }
+    code.MOV(Xscratch1, ctx.conf.page_table_pointer);
+    code.UBFX(Xscratch0, Xaddr, 12, 20);
+    code.LDR(Xscratch0, Xscratch1, Xscratch0, LSL, 3);
+    code.CBZ(Xscratch0, *callback);
+    code.AND(Xscratch1, Xaddr, 0xfff);
+}
+
+inline bool CanUseGuardMissPageTable(const EmitContext& ctx) {
+    return ctx.conf.guarded_fastmem_table && ctx.conf.page_table_pointer &&
+           ctx.conf.page_table_address_space_bits == 32 &&
+           !ctx.conf.absolute_offset_page_table && !ctx.conf.page_table_pointer_mask_bits;
+}
+
+template<size_t bitsize>
+void FastmemEmitReadMemory(""")
+edit("backend/arm64/emit_arm64_memory.cpp",
+     "            });\n\n        code.l(*fallback);\n        code.MOV(Xscratch0, Xaddr);",
+     """            });
+
+        code.l(*fallback);
+        if (CanUseGuardMissPageTable(ctx)) {
+            const auto callback = GenSharedLabel();
+            EmitGuardMissPageLookup<bitsize>(code, ctx, Xaddr, callback, ordered);
+            EmitMemoryLdr<bitsize>(code, Rvalue.index(), Xscratch0, Xscratch1, ordered);
+            code.B(*end);
+            code.l(*callback);
+        }
+        code.MOV(Xscratch0, Xaddr);""")
+edit("backend/arm64/emit_arm64_memory.cpp",
+     "            });\n\n        code.l(*fallback);\n        if constexpr (bitsize == 128) {",
+     """            });
+
+        code.l(*fallback);
+        if (CanUseGuardMissPageTable(ctx)) {
+            const auto callback = GenSharedLabel();
+            EmitGuardMissPageLookup<bitsize>(code, ctx, Xaddr, callback, ordered);
+            EmitMemoryStr<bitsize>(code, Rvalue.index(), Xscratch0, Xscratch1, ordered);
+            code.B(*end);
+            code.l(*callback);
+        }
+        if constexpr (bitsize == 128) {""")
+print("Patched native 4 KiB fastmem guard-miss path.")
+
+
 # A32 cache generation and direct dispatch cache. Keep invalidated/recycled
 # host addresses out of both the dispatcher and the return stack.
 edit("interface/A32/config.h",

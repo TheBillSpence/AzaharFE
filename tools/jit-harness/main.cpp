@@ -602,8 +602,48 @@ void TestGuardedFastmem() {
         Require(cpu.Regs()[0] == 99 && env.data_reads == 2,
                 "valid alias did not resume native access");
     }
+    // Hybrid path: guard miss on a mapped 4 KiB page must not call C++.
+    // Reuse the translated instructions after changing the raw page entry.
+    auto pages = std::make_unique<std::array<u8*, Dynarmic::A32::UserConfig::NUM_PAGE_TABLE_ENTRIES>>();
+    pages->fill(nullptr);
+    (*pages)[kData >> 12] = env.memory.bytes.data() + kData;
+    config.page_table = pages.get();
+    config.detect_misaligned_access_via_page_table = 16 | 32 | 64;
+    config.only_detect_misalignment_via_page_table_on_page_boundary = true;
+    (*guards)[0] = 0;
+    env.data_reads = env.data_writes = 0;
+    {
+        Dynarmic::A32::Jit cpu(config);
+        InitCPU(cpu);
+        env.memory.Write32(kData, 19);
+        cpu.Regs()[3] = 29;
+        auto step = [&] { env.ticks_left = 1; cpu.Step(); };
+        step();
+        Require(cpu.Regs()[0] == 19 && env.data_reads == 0, "4 KiB RAM read used callback");
+        step();
+        Require(env.memory.Read32(kData) == 29 && env.data_writes == 0, "4 KiB RAM write used callback");
+        (*pages)[kData >> 12] = nullptr;
+        cpu.Regs()[15] = kCode;
+        step();
+        Require(cpu.Regs()[0] == 29 && env.data_reads == 1, "null page did not call memory");
+        cpu.Regs()[3] = 39;
+        step();
+        Require(env.memory.Read32(kData) == 39 && env.data_writes == 1, "null page write did not call memory");
+        (*pages)[kData >> 12] = env.memory.bytes.data() + kData;
+        cpu.Regs()[15] = kCode;
+        cpu.Regs()[2] = kData + 4094;
+        step();
+        Require(env.data_reads == 2, "cross-4 KiB read did not call memory");
+        step();
+        Require(env.data_writes == 2, "cross-4 KiB write did not call memory");
+        cpu.Regs()[15] = kCode;
+        cpu.Regs()[2] = kData;
+        (*guards)[0] = 1;
+        step();
+        Require(cpu.Regs()[0] == 99 && env.data_reads == 2, "16 KiB alias did not take priority");
+    }
     munmap(mapping, window);
-    std::cout << "PASS guarded 4 GiB ARM64 fastmem loads, stores and fallback\n";
+    std::cout << "PASS guarded 4 GiB ARM64 fastmem loads, stores and native 4 KiB fallback\n";
 }
 
 void TestExclusive(const std::string& mode) {

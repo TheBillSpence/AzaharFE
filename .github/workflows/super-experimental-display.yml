@@ -22,7 +22,7 @@ permissions:
 
 jobs:
   jit-regression:
-    if: github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0') || inputs.publish_v1_2_0 == true
+    if: github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0') || contains(github.event.head_commit.message, '[jit-test]')) || inputs.publish_v1_2_0 == true
     uses: ./.github/workflows/jit-harness.yml
     with:
       include_macos: false
