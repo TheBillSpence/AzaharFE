@@ -25,6 +25,22 @@ enum class TevOp {
 
 int main() {
     using Vulkan::ShaderSafety::HasSpirvHeader;
+    using Budget = Vulkan::ShaderSafety::DrainBudget;
+    using namespace std::chrono_literals;
+    const auto start = Budget::Time{} + 1s;
+    Budget ordinary{start, 5s};
+    assert(ordinary.OnTimeout(start + 5s, {}) == Budget::Result::DrainExpired);
+    Budget compile{start, 5s};
+    assert(compile.OnTimeout(start + 5s, start + 30s) == Budget::Result::Wait);
+    assert(compile.Next() <= start + 5050ms);
+    assert(compile.OnTimeout(start + 6s, {}) == Budget::Result::Wait);
+    assert(compile.Next() == start + 11s);
+    assert(compile.OnTimeout(start + 11s, {}) == Budget::Result::DrainExpired);
+    Budget cap{start, 5s};
+    assert(cap.OnTimeout(start + 5s, start + 60s) == Budget::Result::Wait);
+    assert(cap.OnTimeout(start + 30s, start + 60s) == Budget::Result::DrainExpired);
+    Budget expired{start, 5s};
+    assert(expired.OnTimeout(start + 5s, start + 4s) == Budget::Result::DependencyExpired);
     constexpr std::uint32_t valid_spirv[]{0x07230203, 0x00010300, 0, 1, 0};
     constexpr std::uint32_t bad_magic[]{0, 0x00010300, 0, 1, 0};
     constexpr std::uint32_t bad_bound[]{0x07230203, 0x00010300, 0, 0, 0};

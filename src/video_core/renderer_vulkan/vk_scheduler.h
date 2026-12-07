@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <atomic>
 #include <chrono>
 #include <functional>
 #include <memory>
@@ -45,6 +46,8 @@ public:
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     // Wait only for already-dispatched work; never enqueue or block indefinitely.
     bool WaitDispatchedWorkFor(std::chrono::milliseconds timeout);
+    // Published only by this scheduler's worker while blocked on a required bind.
+    void SetWorkerDependency(std::chrono::steady_clock::time_point deadline);
     // Custom ordered submission for an already-recorded iOS presentation blit.
     void FlushWithSubmit(std::function<void(vk::CommandBuffer, u64)> submit);
 #endif
@@ -213,6 +216,7 @@ private:
     std::function<void()> on_dispatch;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     std::timed_mutex execution_mutex;
+    std::atomic<std::int64_t> worker_dependency_ns{0};
 #else
     std::mutex execution_mutex;
 #endif

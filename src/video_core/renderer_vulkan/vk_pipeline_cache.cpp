@@ -669,9 +669,19 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
             if (!pipeline->IsDone()) {
 #ifdef IOS
                 IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineWait};
-                if (!pipeline->WaitDoneFor(ShaderSafety::CompileWaitLimit)) {
+                const auto deadline = pipeline->BuildDeadline();
+#if defined(HAVE_LIBRETRO)
+                scheduler.SetWorkerDependency(deadline);
+#endif
+                const auto remaining = deadline == std::chrono::steady_clock::time_point{}
+                    ? std::chrono::steady_clock::duration(ShaderSafety::CompileWaitLimit)
+                    : deadline - std::chrono::steady_clock::now();
+                if (!pipeline->WaitDoneFor(remaining)) {
                     IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
                 }
+#if defined(HAVE_LIBRETRO)
+                scheduler.SetWorkerDependency({});
+#endif
 #else
                 pipeline->WaitDone();
 #endif

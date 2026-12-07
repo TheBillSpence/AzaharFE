@@ -102,6 +102,11 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
         return false;
     }
 
+#ifdef IOS
+    if (build_deadline == std::chrono::steady_clock::time_point{}) {
+        build_deadline = std::chrono::steady_clock::now() + ShaderSafety::CompileWaitLimit;
+    }
+#endif
     // Ask the driver if it can give us the pipeline quickly.
     if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported() && Build(true)) {
         return true;
@@ -289,7 +294,11 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
         if (!shader->IsDone()) {
 #ifdef IOS
             IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::ShaderWait};
-            if (!shader->WaitDoneFor(ShaderSafety::CompileWaitLimit)) {
+            const auto deadline = build_deadline;
+            const auto remaining = deadline == std::chrono::steady_clock::time_point{}
+                ? std::chrono::steady_clock::duration(ShaderSafety::CompileWaitLimit)
+                : deadline - std::chrono::steady_clock::now();
+            if (!shader->WaitDoneFor(remaining)) {
                 IOSGPU::Latch(IOSGPU::Failure::ShaderWait);
                 MarkDone();
                 return false;

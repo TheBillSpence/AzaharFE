@@ -14,6 +14,7 @@
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/ios_flight_recorder.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "video_core/renderer_vulkan/ios_shader_safety.h"
 #endif
 
 MICROPROFILE_DEFINE(Vulkan_WaitForWorker, "Vulkan", "Wait for worker", MP_RGB(255, 192, 192));
@@ -108,29 +109,52 @@ void Scheduler::FlushWithSubmit(std::function<void(vk::CommandBuffer, u64)> subm
     SubmitExecution({}, {}, std::move(submit));
 }
 
+void Scheduler::SetWorkerDependency(std::chrono::steady_clock::time_point deadline) {
+    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+                        deadline.time_since_epoch()).count();
+    worker_dependency_ns.store(ns, std::memory_order_release);
+    AZFlight::Mark(AZFlight::WorkerDependencyDeadline, static_cast<std::uint64_t>(ns));
+}
+
 bool Scheduler::WaitDispatchedWorkFor(std::chrono::milliseconds timeout) {
     if (!use_worker_thread) {
         return true;
     }
+    using Budget = ShaderSafety::DrainBudget;
     AZFlight::Scope flight{AZFlight::SchedulerProducer, 5};
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    Budget budget{Budget::Clock::now(), timeout};
+    auto retry = [&](IOSGPU::DrainPhase phase) {
+        if (IOSGPU::Failed()) {
+            return false;
+        }
+        const auto dep = Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
+            std::chrono::nanoseconds(worker_dependency_ns.load(std::memory_order_acquire)))};
+        const auto outcome = budget.OnTimeout(Budget::Clock::now(), dep);
+        if (outcome == Budget::Result::Wait) {
+            return true;
+        }
+        IOSGPU::Latch(outcome == Budget::Result::DependencyExpired
+                          ? IOSGPU::Failure::ShaderWait : IOSGPU::Failure::WorkerDrain,
+                      CurrentTick(), phase);
+        return false;
+    };
     {
         std::unique_lock lock{queue_mutex};
-        if (std::chrono::steady_clock::now() >= deadline) {
+        if (Budget::Clock::now() >= budget.Next()) {
             AZFlight::Mark(AZFlight::QueueLockLate, CurrentTick());
         }
-        if (!event_cv.wait_until(lock, deadline, [this] { return work_queue.empty(); })) {
-            IOSGPU::Latch(IOSGPU::Failure::WorkerDrain, CurrentTick(),
-                          IOSGPU::DrainPhase::Queue);
-            return false;
+        while (!event_cv.wait_until(lock, budget.Next(), [this] { return work_queue.empty(); })) {
+            if (!retry(IOSGPU::DrainPhase::Queue)) {
+                return false;
+            }
         }
     }
     flight.Set(6);
     std::unique_lock lock{execution_mutex, std::defer_lock};
-    if (!lock.try_lock_until(deadline)) {
-        IOSGPU::Latch(IOSGPU::Failure::WorkerDrain, CurrentTick(),
-                      IOSGPU::DrainPhase::Execution);
-        return false;
+    while (!lock.try_lock_until(budget.Next())) {
+        if (!retry(IOSGPU::DrainPhase::Execution)) {
+            return false;
+        }
     }
     return true;
 }
@@ -165,10 +189,19 @@ void Scheduler::DispatchWork() {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         // Only apply backpressure when a slow worker has accumulated a backlog.
         constexpr std::size_t max_queued_chunks = 64;
-        if (!event_cv.wait_for(ql, IOSGPU::WaitLimit,
-                               [this] { return work_queue.size() < max_queued_chunks; })) {
-            ql.unlock();
-            IOSGPU::FailAndPark(IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+        using Budget = ShaderSafety::DrainBudget;
+        Budget budget{Budget::Clock::now(), IOSGPU::WaitLimit};
+        while (!event_cv.wait_until(ql, budget.Next(),
+                                    [this] { return work_queue.size() < max_queued_chunks; })) {
+            const auto dep = Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
+                std::chrono::nanoseconds(worker_dependency_ns.load(std::memory_order_acquire)))};
+            const auto result = budget.OnTimeout(Budget::Clock::now(), dep);
+            if (IOSGPU::Failed() || result != Budget::Result::Wait) {
+                ql.unlock();
+                IOSGPU::FailAndPark(result == Budget::Result::DependencyExpired
+                                        ? IOSGPU::Failure::ShaderWait
+                                        : IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+            }
         }
 #endif
         work_queue.push(std::move(chunk));

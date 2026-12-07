@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 #pragma once
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <span>
@@ -14,5 +15,44 @@ constexpr bool HasSpirvHeader(std::span<const std::uint32_t> words) {
 }
 
 inline constexpr auto CompileWaitLimit = std::chrono::seconds(30);
+
+// One budget for both drain phases. Only the dependency currently blocking
+// this scheduler worker can grant grace; never extend GPU driver deadlines.
+class DrainBudget {
+public:
+    using Clock = std::chrono::steady_clock;
+    using Time = Clock::time_point;
+    enum class Result { Wait, DrainExpired, DependencyExpired };
+    DrainBudget(Time start, Clock::duration ordinary)
+        : normal{ordinary}, hard{start + std::max(ordinary, Clock::duration(CompileWaitLimit))},
+          next{start + ordinary} {}
+    Time Next() const { return next; }
+    Result OnTimeout(Time now, Time dependency) {
+        if (now >= hard) {
+            return Result::DrainExpired;
+        }
+        if (dependency != Time{}) {
+            if (now >= dependency) {
+                return Result::DependencyExpired;
+            }
+            grace = true;
+            next = std::min({hard, dependency, now + std::chrono::milliseconds(50)});
+            return Result::Wait;
+        }
+        if (grace) {
+            // The required compile finished. Restore an ordinary stall budget,
+            // capped by the original hard deadline, not the old compile deadline.
+            grace = false;
+            next = std::min(hard, now + normal);
+            return Result::Wait;
+        }
+        return Result::DrainExpired;
+    }
+private:
+    Clock::duration normal;
+    Time hard;
+    Time next;
+    bool grace = false;
+};
 
 } // namespace Vulkan::ShaderSafety

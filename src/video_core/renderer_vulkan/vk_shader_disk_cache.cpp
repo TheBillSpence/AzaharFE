@@ -318,7 +318,12 @@ void ShaderDiskCache::PrecompileCachedPipelines(
         for (;;) {
             std::size_t ready = 0;
             for (auto* pipeline : pending) {
-                ready += pipeline->IsDone() ? 1 : 0;
+                const bool done = pipeline->IsDone();
+                if (!done && pipeline->BuildDeadline() != std::chrono::steady_clock::time_point{} &&
+                    std::chrono::steady_clock::now() >= pipeline->BuildDeadline()) {
+                    IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
+                }
+                ready += done ? 1 : 0;
             }
             if (completed + ready != previous && callback) {
                 callback(VideoCore::LoadCallbackStage::Build, completed + ready, total,

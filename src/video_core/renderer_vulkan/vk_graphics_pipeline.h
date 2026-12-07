@@ -343,6 +343,10 @@ public:
     bool TryBuild(bool wait_built);
 
     bool Build(bool fail_on_compile_required = false);
+#ifdef IOS
+    // Assigned by the producer before queueing the build, immutable thereafter.
+    std::chrono::steady_clock::time_point BuildDeadline() const { return build_deadline; }
+#endif
 
     [[nodiscard]] vk::Pipeline Handle() const noexcept {
         return *pipeline;
@@ -361,6 +365,9 @@ private:
     PipelineInfo info;
     std::array<Shader*, 3> stages;
     bool is_pending{};
+#ifdef IOS
+    std::chrono::steady_clock::time_point build_deadline{};
+#endif
 };
 
 } // namespace Vulkan
