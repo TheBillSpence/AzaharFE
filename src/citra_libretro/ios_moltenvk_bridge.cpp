@@ -1190,6 +1190,10 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
             next = nullptr;
         {
             std::lock_guard lock{state.async_mutex};
+            // Admission is serialized by the existing phase ownership. The
+            // prior callback has finished before another slot can be ready.
+            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalCombined, 0);
+            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalDirect, 0);
             state.async_phase = AsyncPhase::SubmitQueued;
         }
 #if defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
@@ -1209,6 +1213,7 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
             return 1;
         }
         if (present_scheduler && defer_present) {
+            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalDirect, 1);
             // Record only a host callback. Earlier Flush work is ahead of this
             // chunk and future rendering is behind it, even when CPU runs ahead.
             azahar_ios_vk_schedule_present(

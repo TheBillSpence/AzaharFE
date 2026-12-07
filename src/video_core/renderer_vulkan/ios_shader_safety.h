@@ -31,6 +31,9 @@ public:
         if (now >= hard) {
             return Result::DrainExpired;
         }
+        if (now < next) {
+            return Result::Wait; // A timed mutex can fail spuriously.
+        }
         if (dependency != Time{}) {
             if (now >= dependency) {
                 return Result::DependencyExpired;

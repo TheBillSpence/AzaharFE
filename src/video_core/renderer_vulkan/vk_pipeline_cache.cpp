@@ -41,6 +41,17 @@ MICROPROFILE_DEFINE(Vulkan_Bind, "Vulkan", "Pipeline Bind", MP_RGB(192, 32, 32))
 
 namespace Vulkan {
 
+#ifdef IOS
+namespace {
+void WaitCompiler(Common::ThreadWorker& worker) {
+    if (!worker.WaitForRequestsFor(ShaderSafety::CompileWaitLimit)) {
+        IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
+    }
+    IOSGPU::Check();
+}
+} // namespace
+#endif
+
 u32 AttribBytes(Pica::PipelineRegs::VertexAttributeFormat format, u32 size) {
     switch (format) {
     case Pica::PipelineRegs::VertexAttributeFormat::FLOAT:
@@ -157,8 +168,13 @@ void PipelineCache::BuildLayout() {
 }
 
 PipelineCache::~PipelineCache() {
+#ifdef IOS
+    WaitCompiler(pipeline_workers);
+    WaitCompiler(shader_workers);
+#else
     pipeline_workers.WaitForRequests();
     shader_workers.WaitForRequests();
+#endif
     SaveDriverPipelineDiskCache();
 }
 
@@ -166,8 +182,8 @@ void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
                               const VideoCore::DiskResourceLoadCallback& callback) {
     const bool flag_set = !stop_loading && SetCacheLoadFlag(GetProgramID());
 #ifdef IOS
-    shader_workers.WaitForRequests();
-    pipeline_workers.WaitForRequests();
+    WaitCompiler(shader_workers);
+    WaitCompiler(pipeline_workers);
 #endif
     LoadDriverPipelineDiskCache(stop_loading, callback);
     LoadDiskCache(stop_loading, callback);
@@ -175,7 +191,7 @@ void PipelineCache::LoadCache(const std::atomic_bool& stop_loading,
     if (!stop_loading && !LibRetro::IsStopRequested() && Settings::values.use_disk_shader_cache &&
         LibRetro::FetchVariable("AzaharShaderPrecompile", "on") == "on") {
         curr_disk_cache->PrecompileCachedPipelines(callback);
-        pipeline_workers.WaitForRequests();
+        WaitCompiler(pipeline_workers);
     }
 #endif
 #if defined(IOS) && defined(HAVE_LIBRETRO)
@@ -216,8 +232,8 @@ void PipelineCache::SwitchCache(u64 title_id, const std::atomic_bool& stop_loadi
     // Save current driver cache, if one was loaded, update program ID and load the new driver cache
 #ifdef IOS
     // Checkpoint tasks and pipeline builds must finish before replacing the cache handle.
-    shader_workers.WaitForRequests();
-    pipeline_workers.WaitForRequests();
+    WaitCompiler(shader_workers);
+    WaitCompiler(pipeline_workers);
 #endif
     if (curr_disk_cache) {
         SaveDriverPipelineDiskCache();
@@ -475,6 +491,16 @@ void PipelineCache::MaybeCheckpointDriverPipelineCache() {
 void PipelineCache::LoadDiskCache(const std::atomic_bool& stop_loading,
                                   const VideoCore::DiskResourceLoadCallback& callback) {
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Only at a cache replacement, not on the gameplay path. Retire all
+    // recorded commands and submitted GPU uses before freeing their pipelines.
+    if (curr_disk_cache) {
+        scheduler.WaitWorker();
+        scheduler.Finish();
+        current_pipeline = nullptr;
+        scheduler.MakeDirty(StateFlags::Pipeline | StateFlags::DescriptorSets);
+    }
+#endif
     disk_caches.clear();
     curr_disk_cache =
         disk_caches.emplace_back(std::make_shared<ShaderDiskCache>(*this, GetProgramID()));
@@ -492,6 +518,14 @@ void PipelineCache::SwitchDiskCache(u64 title_id, const std::atomic_bool& stop_l
         return;
     }
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (curr_disk_cache) {
+        scheduler.WaitWorker();
+        scheduler.Finish();
+        current_pipeline = nullptr;
+        scheduler.MakeDirty(StateFlags::Pipeline | StateFlags::DescriptorSets);
+    }
+#endif
     // Search for an existing manager
     size_t new_pos = 0;
     for (new_pos = 0; new_pos < disk_caches.size(); new_pos++) {
@@ -676,10 +710,10 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
 #if defined(HAVE_LIBRETRO)
                 scheduler.SetWorkerDependency(deadline);
 #endif
-                const auto remaining = deadline == std::chrono::steady_clock::time_point{}
-                    ? std::chrono::steady_clock::duration(ShaderSafety::CompileWaitLimit)
-                    : deadline - std::chrono::steady_clock::now();
-                if (!pipeline->WaitDoneFor(remaining)) {
+                const bool done = deadline == std::chrono::steady_clock::time_point{}
+                    ? pipeline->WaitDoneFor(ShaderSafety::CompileWaitLimit)
+                    : pipeline->WaitDoneUntil(deadline);
+                if (!done) {
                     IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
                 }
 #if defined(HAVE_LIBRETRO)

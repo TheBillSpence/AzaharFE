@@ -5,6 +5,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <functional>
 #include <mutex>
@@ -98,6 +99,15 @@ public:
         });
         std::unique_lock lock{queue_mutex};
         wait_condition.wait(lock, [this] {
+            return workers_stopped >= workers_queued || work_done >= work_scheduled;
+        });
+    }
+
+    // Same completion predicate as WaitForRequests, with a bounded wait for
+    // callers that must retain resources when a task does not finish.
+    bool WaitForRequestsFor(std::chrono::steady_clock::duration timeout) {
+        std::unique_lock lock{queue_mutex};
+        return wait_condition.wait_for(lock, timeout, [this] {
             return workers_stopped >= workers_queued || work_done >= work_scheduled;
         });
     }

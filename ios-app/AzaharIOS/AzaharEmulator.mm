@@ -1358,6 +1358,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 AZFlight::Get(host->_flight.record, AZFlight::Watchdog) + 1);
             AZFlight::Put(host->_flight.record, AZFlight::WatchdogPhase, 1);
         }
+        [host reportDelayedAllocation:session];
         if (host->_stopping.load()) {
             [host recordGPUStatus];
             if (host->_gameplayMonitoring.load() && !host->_gpuFailureReported.load())

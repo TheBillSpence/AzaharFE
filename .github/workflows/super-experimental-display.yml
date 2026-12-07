@@ -66,7 +66,7 @@ jobs:
           "$RUNNER_TEMP/jit-pool-test"
           xcrun clang++ -std=c++17 -O2 -Isrc tools/ios-input-tests/flight_recorder.cpp -o "$RUNNER_TEMP/flight-test"
           "$RUNNER_TEMP/flight-test"
-          xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
+          xcrun clang++ -std=c++20 -O2 -pthread -DIOS=1 -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
           "$RUNNER_TEMP/gpu-health"
 
       - name: Test raster workgroup

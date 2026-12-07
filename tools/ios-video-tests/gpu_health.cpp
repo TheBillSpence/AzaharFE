@@ -3,6 +3,8 @@
 
 #include <cassert>
 #include <initializer_list>
+#include <thread>
+#include "video_core/renderer_vulkan/vk_async_handle.h"
 #include "citra_libretro/ios_frame_health.h"
 #include "video_core/shader/generator/tev_operand_count.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
@@ -24,6 +26,17 @@ enum class TevOp {
 };
 
 int main() {
+    Common::AsyncHandle pending;
+    assert(!pending.IsDone() && !pending.IsReady());
+    std::thread complete([&] { pending.MarkDone(false); });
+    assert(pending.WaitDoneFor(std::chrono::seconds(2)));
+    complete.join();
+    pending.MarkDone(true);
+    assert(pending.IsDone() && !pending.IsReady());
+    Common::AsyncHandle ready;
+    ready.MarkDone(true);
+    ready.MarkDone(false);
+    assert(ready.IsDone() && ready.IsReady());
     using Vulkan::ShaderSafety::HasSpirvHeader;
     using Budget = Vulkan::ShaderSafety::DrainBudget;
     using namespace std::chrono_literals;
@@ -121,21 +134,26 @@ int main() {
     AZFlight::RegisterCore(&failure_record);
     AZFlight::Mark(AZFlight::SchedulerWorker, 3);
 #endif
-    GPU::Latch(GPU::Failure::TimelineWait, 14, GPU::DrainPhase::Execution);
-    GPU::Latch(GPU::Failure::QueueSubmit, 20, GPU::DrainPhase::Queue);
+    std::thread first([] { GPU::Latch(GPU::Failure::TimelineWait, 14, GPU::DrainPhase::Execution); });
+    std::thread second([] { GPU::Latch(GPU::Failure::QueueSubmit, 20, GPU::DrainPhase::Queue); });
+    first.join();
+    second.join();
+    assert(GPU::Snapshot(values, 8));
+    const auto reason = values[0], tick = values[1];
+    assert((reason == 1 && tick == 14) || (reason == 4 && tick == 20));
 #ifdef IOS
-    assert(AZFlight::ReadPublished(&failure_record, AZFlight::FailureContextReady) == (14u << 8 | 1u));
-    assert(AZFlight::Get(&failure_record, AZFlight::FailureWait) == 2);
+    assert(AZFlight::ReadPublished(&failure_record, AZFlight::FailureContextReady) == (tick << 8 | reason));
+    assert(AZFlight::Get(&failure_record, AZFlight::FailureWait) == (reason == 1 ? 2 : 1));
     assert(AZFlight::Get(&failure_record, AZFlight::FailureWorker) == 3);
     AZFlight::RegisterCore(nullptr);
 #endif
     assert(GPU::Failed());
     assert(GPU::Snapshot(values, 8));
-    assert(values[0] == 1 && values[1] == 14);
+    assert(values[0] == reason && values[1] == tick);
     assert(values[2] == 21 && values[3] == 20 && values[4] == 13);
     assert(values[5] == 14 && values[6] == 2 && values[7] == 5);
     GPU::ResetCompletedSessionCounters();
     assert(GPU::Snapshot(values, 8));
-    assert(GPU::Failed() && values[0] == 1 && values[1] == 14);
+    assert(GPU::Failed() && values[0] == reason && values[1] == tick);
     for (unsigned i = 2; i < 8; ++i) assert(values[i] == 0);
 }

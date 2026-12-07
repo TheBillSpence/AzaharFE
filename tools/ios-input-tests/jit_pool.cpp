@@ -4,6 +4,9 @@
 #include "AZJITMemoryPool.h"
 #include "core/arm/dynarmic/ios_jit_cache_sizes.h"
 
+static unsigned resolutions = 0;
+static void Resolved() { ++resolutions; }
+
 int main() {
     AZJIT::MemoryPool pool;
     unsigned creates = 0, destroys = 0;
@@ -87,6 +90,21 @@ int main() {
     assert(failure.Reserve(16 * MiB, 4, [](size_t) { return AZJIT::Mapping{}; }, destroy)
         == Result::AllocationFailed);
     assert(failure.IdleBytes() == 0);
+    // A failed later batch retains previously validated capacity; every
+    // create attempt resolves exactly once under the pool mutex.
+    AZJIT::MemoryPool partial;
+    unsigned attempts = 0;
+    auto partial_create = [&](size_t bytes) {
+        if (++attempts == 2) return AZJIT::Mapping{};
+        return arena(bytes);
+    };
+    assert(partial.Reserve(128 * MiB, 2, partial_create, destroy, Resolved) == Result::AllocationFailed);
+    assert(resolutions == 2 && partial.IdleBytes() == 128 * MiB);
+    assert(partial.Reserve(128 * MiB, 1, partial_create, destroy, Resolved) == Result::Ready);
+    assert(resolutions == 2 && attempts == 2);
+    assert(partial.Acquire(128 * MiB, partial_create, a, reused, Resolved) && reused);
+    assert(resolutions == 2);
+    assert(partial.Release(a.rx, a.rw, 128 * MiB, true, destroy));
     // Evicting a split range releases only that range, not its siblings.
     assert(bulk.Acquire(16 * MiB, arena, a, reused) && reused);
     assert(bulk.Acquire(16 * MiB, arena, b, reused) && reused);

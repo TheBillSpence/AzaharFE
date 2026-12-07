@@ -62,5 +62,5 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/check-gpu-health"
+          clang++ -std=c++20 -O2 -pthread -DIOS=1 -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/check-gpu-health"
           "$RUNNER_TEMP/check-gpu-health"
