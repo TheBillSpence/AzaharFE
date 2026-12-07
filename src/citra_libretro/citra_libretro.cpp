@@ -39,6 +39,7 @@
 #ifdef IOS
 #include <chrono>
 #include <cstdio>
+#include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_frame_health.h"
 #include "citra_libretro/ios_perf_profile.h"
 #endif
@@ -67,6 +68,10 @@
 
 // Experimental AzaharFE safe-exit bridge, independently implemented.
 #ifdef IOS
+extern "C" __attribute__((visibility("default"))) void azahar_ios_core_set_flight(
+    AZFlight::Record* record) {
+    AZFlight::RegisterCore(record);
+}
 namespace Core {
 void AzaharRequestRunningJITToHalt();
 }
@@ -255,6 +260,11 @@ static void UpdateSettings() {
  * libretro callback; Called every game tick.
  */
 void retro_run() {
+#ifdef IOS
+    AZFlight::RoleScope role{AZFlight::Role::Producer};
+    AZFlight::Scope flight{AZFlight::CorePhase, 1};
+    AZFlight::Mark(AZFlight::CoreSlices, 0);
+#endif
 #if defined(IOS) && defined(ENABLE_VULKAN)
     Vulkan::IOSGPU::Check();
 #endif
@@ -266,6 +276,9 @@ void retro_run() {
         return;
     }
 
+#ifdef IOS
+    flight.Set(2);
+#endif
     // Check to see if we actually have any config updates to process.
     if (LibRetro::HasUpdatedConfig()) {
         LibRetro::ParseCoreOptions();
@@ -273,6 +286,9 @@ void retro_run() {
         emu_instance->emu_window->UpdateLayout();
     }
 
+#ifdef IOS
+    flight.Set(3);
+#endif
     // Poll microphone input from the frontend and buffer it for the emulator
     // This must be done from the main thread as LibRetro's mic interface is not thread-safe
     if (auto* mic_input = AudioCore::GetLibRetroInput()) {
@@ -339,6 +355,9 @@ void retro_run() {
 #ifdef IOS
     uint64_t completed_slices = 0;
 #endif
+#ifdef IOS
+    flight.Set(4);
+#endif
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
 #if defined(IOS) && defined(ENABLE_VULKAN)
         Vulkan::IOSGPU::Check();
@@ -351,9 +370,14 @@ void retro_run() {
             LibRetro::DisplayMessage("JIT27TRACE entering first System::RunLoop");
         }
 #endif
+#ifdef IOS
+        flight.Set(5);
+#endif
         auto result = Core::System::GetInstance().RunLoop();
 #ifdef IOS
         ++completed_slices;
+        AZFlight::Mark(AZFlight::CoreSlices, completed_slices);
+        flight.Set(4);
         if (trace_jit_first_frame) {
             if (completed_slices == 1) {
                 LibRetro::DisplayMessage("JIT27TRACE first System::RunLoop returned");
@@ -402,6 +426,7 @@ void retro_run() {
         }
     }
 #ifdef IOS
+    flight.Set(6);
     if (trace_jit_first_frame) {
         LibRetro::DisplayMessage("JIT27TRACE video frame submitted");
     }

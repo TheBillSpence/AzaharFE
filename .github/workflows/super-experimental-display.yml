@@ -266,7 +266,7 @@ jobs:
           exports="$RUNNER_TEMP/core-exports.txt"
           xcrun nm -gUj "$dylib" > "$exports"
           required=(
-            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight
+            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
             azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
             azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback
             azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer

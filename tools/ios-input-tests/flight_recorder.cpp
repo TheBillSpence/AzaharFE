@@ -7,6 +7,33 @@
 
 int main() {
     using namespace AZFlight;
+    static_assert(LegacyBytes == 112);
+    static_assert(AllocationBytesV2 == 136);
+    static_assert(sizeof(Record) == 224);
+    Record local{};
+    RegisterCore(&local);
+    {
+        Scope outer{CorePhase, 5};
+        assert(Get(&local, CorePhase) == 5);
+        {
+            Scope inner{CorePhase, 6};
+            assert(Get(&local, CorePhase) == 6);
+        }
+        assert(Get(&local, CorePhase) == 5);
+        {
+            RoleScope role{Role::Worker};
+            Scope driver{DriverSlot(), 2};
+            assert(Get(&local, DriverWorker) == 2);
+            assert(Get(&local, DriverProducer) == 0);
+        }
+        assert(DriverSlot() == Count && Get(&local, DriverWorker) == 0);
+    }
+    assert(Get(&local, CorePhase) == 0);
+    RegisterCore(nullptr);
+    {
+        Scope disabled{CorePhase, 5};
+        Scope unknown{DriverSlot(), 2};
+    }
     char path[] = "/tmp/azflight-XXXXXX";
     int fd = mkstemp(path);
     assert(fd >= 0);
@@ -22,6 +49,11 @@ int main() {
         Put(r, FramePhase, Frame(1234, 2));
         Put(r, MetalWorker, 8);
         Put(r, JitCore0, Jit(0x3019e0, true));
+        RegisterCore(r);
+        Scope core{CorePhase, 5};
+        Scope present{PresentPhase, 5};
+        Scope scheduler{SchedulerProducer, 8};
+        Mark(VideoReturned, 1235);
         _exit(0);
     }
     int status = 0;
@@ -31,6 +63,8 @@ int main() {
     assert(Get(r, Magic) == Version && Get(r, Session) == 3 && Get(r, Clean) == 0);
     assert(Get(r, FramePhase) == Frame(1234, 2) && Get(r, MetalWorker) == 8);
     assert(Get(r, JitCore0) == Jit(0x3019e0, true));
+    assert(Get(r, CorePhase) == 5 && Get(r, PresentPhase) == 5);
+    assert(Get(r, SchedulerProducer) == 8 && Get(r, VideoReturned) == 1235);
     Put(nullptr, Clean, 1);
     assert(Get(nullptr, Clean) == 0);
     munmap(r, sizeof(Record));

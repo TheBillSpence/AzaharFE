@@ -23,6 +23,7 @@
 #include "core/frontend/emu_window.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #ifdef IOS
+#include "citra_libretro/ios_flight_recorder.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
@@ -811,6 +812,9 @@ void PresentWindow::RecreateFrame(Frame* frame, u32 width, u32 height) {
 }
 
 void PresentWindow::Present(Frame* frame) {
+#ifdef IOS
+    AZFlight::Scope flight{AZFlight::PresentPhase, 1};
+#endif
     if (!frame) {
         LOG_ERROR(Render_Vulkan, "Cannot present null frame");
         return;
@@ -828,7 +832,9 @@ void PresentWindow::Present(Frame* frame) {
     azahar_ios_vk_begin_present(&scheduler);
     struct EndPresent {
         ~EndPresent() {
+            AZFlight::Mark(AZFlight::PresentPhase, 5);
             azahar_ios_vk_end_present();
+            AZFlight::Mark(AZFlight::PresentPhase, 6);
         }
     } end_present;
 #elif defined(IOS)
@@ -843,11 +849,20 @@ void PresentWindow::Present(Frame* frame) {
     persistent_libretro_image.create_info =
         static_cast<VkImageViewCreateInfo>(output_view_create_info);
 
+#ifdef IOS
+    flight.Set(2);
+#endif
     vulkan_intf->set_image(vulkan_intf->handle, &persistent_libretro_image, 0, nullptr,
                            instance.GetGraphicsQueueFamilyIndex());
 
     // Call EmuWindow SwapBuffers to trigger LibRetro video frame submission
+#ifdef IOS
+    flight.Set(3);
+#endif
     emu_window.SwapBuffers();
+#ifdef IOS
+    flight.Set(4);
+#endif
 
     // LibRetro manages frame indices via sync_index, so we don't manually increment
     // current_frame_index = (current_frame_index + 1) % frame_pool.size();
@@ -939,6 +954,7 @@ void MasterSemaphoreLibRetro::Refresh() {
         return;
     }
 #ifdef IOS
+    AZFlight::Scope flight{AZFlight::DriverSlot(), 1};
     u64 counter = 0;
     const auto result = instance.GetDevice().getSemaphoreCounterValueKHR(*timeline, &counter);
     if (result != vk::Result::eSuccess) {
@@ -975,6 +991,7 @@ void MasterSemaphoreLibRetro::Wait(u64 tick) {
             .pValues = &tick,
         };
 #ifdef IOS
+        AZFlight::Scope flight{AZFlight::DriverSlot(), 2};
         IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::TimelineWait};
         IOSGPU::waiting_tick.store(tick, std::memory_order_relaxed);
         const auto result =
@@ -993,6 +1010,9 @@ void MasterSemaphoreLibRetro::Wait(u64 tick) {
         Refresh();
         return;
     }
+#ifdef IOS
+    AZFlight::Scope flight{AZFlight::DriverSlot(), 3};
+#endif
     std::unique_lock lock{free_mutex};
 #ifdef IOS
     IOSGPU::waiting_tick.store(tick, std::memory_order_relaxed);
@@ -1012,6 +1032,7 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
                                              vk::Fence fence, u64 tick) {
 #ifdef IOS
     IOSGPU::Check();
+    AZFlight::Scope flight{AZFlight::DriverSlot(), 4};
     IOSGPU::submit_stage.store(1, std::memory_order_relaxed);
 #endif
     render.end();
@@ -1043,6 +1064,9 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
         last.commandBufferCount = 1;
         last.pCommandBuffers = &blit;
     }
+#ifdef IOS
+    flight.Set(5);
+#endif
     struct QueueLock {
         QueueLock() {
             if (vulkan_intf->lock_queue) {
@@ -1056,6 +1080,7 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
         }
     } lock;
 #ifdef IOS
+    flight.Set(6);
     IOSGPU::submit_stage.store(2, std::memory_order_relaxed);
 #endif
     const vk::Result result = vk::Queue{vulkan_intf->queue}.submit(count, submits.data(), fence);
@@ -1064,6 +1089,7 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
         IOSGPU::submitted_tick.store(tick, std::memory_order_relaxed);
     }
     IOSGPU::submit_stage.store(0, std::memory_order_relaxed);
+    flight.Set(7);
 #endif
     if (result != vk::Result::eSuccess) {
         LOG_ERROR(Render_Vulkan, "iOS GPU timeline submit failed: {}", vk::to_string(result));

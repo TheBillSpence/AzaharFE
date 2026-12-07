@@ -12,6 +12,7 @@
 #include "citra_libretro/libretro_vk.h"
 #endif
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/ios_flight_recorder.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 #endif
 
@@ -111,6 +112,7 @@ bool Scheduler::WaitDispatchedWorkFor(std::chrono::milliseconds timeout) {
     if (!use_worker_thread) {
         return true;
     }
+    AZFlight::Scope flight{AZFlight::SchedulerProducer, 5};
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     {
         std::unique_lock lock{queue_mutex};
@@ -118,6 +120,7 @@ bool Scheduler::WaitDispatchedWorkFor(std::chrono::milliseconds timeout) {
             return false;
         }
     }
+    flight.Set(6);
     std::unique_lock lock{execution_mutex, std::defer_lock};
     return lock.try_lock_until(deadline);
 }
@@ -139,9 +142,15 @@ void Scheduler::DispatchWork() {
         return;
     }
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    AZFlight::Scope flight{AZFlight::SchedulerProducer, 2};
+#endif
     on_dispatch();
 
     {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        flight.Set(3);
+#endif
         std::unique_lock ql{queue_mutex};
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         // Only apply backpressure when a slow worker has accumulated a backlog.
@@ -156,11 +165,17 @@ void Scheduler::DispatchWork() {
     }
 
     event_cv.notify_all();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    flight.Set(4);
+#endif
     AcquireNewChunk();
 }
 
 void Scheduler::WorkerThread(std::stop_token stop_token) {
     Common::SetCurrentThreadName("VulkanWorker");
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    AZFlight::RoleScope role{AZFlight::Role::Worker};
+#endif
 
     const auto TryPopQueue{[this](auto& work) -> bool {
         if (work_queue.empty()) {
@@ -174,11 +189,17 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     }};
 
     while (!stop_token.stop_requested()) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        AZFlight::Scope flight{AZFlight::SchedulerWorker, 1};
+#endif
         std::unique_ptr<CommandChunk> work;
 
         {
             std::unique_lock lk{queue_mutex};
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            flight.Set(0); // Normal idle wait, not a stall.
+#endif
             // Wait for work.
             Common::CondvarWait(event_cv, lk, stop_token, [&] { return TryPopQueue(work); });
 
@@ -190,21 +211,33 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
             // Exchange lock ownership so that we take the execution lock before
             // the queue lock goes out of scope. This allows us to force execution
             // to complete in the next step.
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            flight.Set(2);
+#endif
             std::unique_lock execution_lock{execution_mutex};
             lk.unlock();
 
             // Perform the work, tracking whether the chunk was a submission
             // before executing.
             const bool has_submit = work->HasSubmit();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            flight.Set(3);
+#endif
             work->ExecuteAll(current_cmdbuf);
 
             // If the chunk was a submission, reallocate the command buffer.
             if (has_submit) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+                flight.Set(4);
+#endif
                 AllocateWorkerCommandBuffers();
             }
         }
 
         {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            flight.Set(5);
+#endif
             std::scoped_lock rl{reserve_mutex};
 
             // Recycle the chunk back to the reserve.
@@ -226,6 +259,7 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
                                 std::function<void(vk::CommandBuffer, u64)> submit) {
     state = StateFlags::AllDirty;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+    AZFlight::Scope flight{AZFlight::SchedulerProducer, 1};
     // Bound outstanding GPU submissions (not emulated FPS). Normal frames
     // never wait while the GPU keeps up; preserve asynchronous overlap.
     IOSGPU::Check();
@@ -241,12 +275,21 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
     IOSGPU::queued_tick.store(signal_value, std::memory_order_relaxed);
 #endif
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    flight.Set(7);
+#endif
     on_submit();
 
     Record([signal_semaphore, wait_semaphore, signal_value, this,
             submit = std::move(submit)](vk::CommandBuffer cmdbuf) {
         MICROPROFILE_SCOPE(Vulkan_Submit);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        AZFlight::Scope flight{AZFlight::SchedulerWorker, 6};
+#endif
         std::scoped_lock lock{submit_mutex};
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        flight.Set(7);
+#endif
         if (submit) {
             submit(cmdbuf, signal_value);
         } else {
@@ -254,6 +297,9 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
         }
     });
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    flight.Set(8);
+#endif
     master_semaphore->Refresh();
 
     if (!use_worker_thread) {

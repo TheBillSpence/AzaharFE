@@ -7,6 +7,9 @@
 #include <cstddef>
 #include <cstdint>
 #include <thread>
+#ifdef IOS
+#include "citra_libretro/ios_flight_recorder.h"
+#endif
 
 namespace Vulkan::IOSGPU {
 
@@ -40,8 +43,15 @@ inline std::atomic<std::uint64_t> acquire_deferred{0};
 inline void Latch(Failure reason, std::uint64_t tick = 0) {
     std::uint64_t expected = 0;
     const auto value = (tick << 8) | static_cast<std::uint64_t>(reason);
-    failure.compare_exchange_strong(expected, value, std::memory_order_release,
-                                    std::memory_order_relaxed);
+    const bool first = failure.compare_exchange_strong(expected, value, std::memory_order_release,
+                                                       std::memory_order_relaxed);
+#ifdef IOS
+    if (first) {
+        AZFlight::Mark(AZFlight::GpuFailure, value);
+    }
+#else
+    (void)first;
+#endif
 }
 
 inline bool Failed() {
