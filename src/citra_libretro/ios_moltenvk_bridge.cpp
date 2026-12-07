@@ -564,9 +564,12 @@ void SubmitAsyncBlit(Context::PresentSlot* slot, Context::PresentSlot* next, VkS
     async_submit_stage.store(6, std::memory_order_relaxed);
     VkResult result;
     {
+        AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalDirect, 2);
         GPUQueueGuard lock{state.queue_mutex};
+        AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalDirect, 3);
         async_submit_stage.store(7, std::memory_order_relaxed);
         result = vkQueueSubmit(state.queue, 1, &submit, slot->fence);
+        AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalDirect, 4);
     }
     CompleteAsyncBlit(slot, next, result == VK_SUCCESS);
     if (result != VK_SUCCESS) {
@@ -1195,6 +1198,7 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
             // the acquired drawable blit. The slot fence covers both batches.
             defer_render_flush = false;
             async_submit_stage.store(7, std::memory_order_relaxed);
+            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalCombined, 1);
             azahar_ios_vk_schedule_combined(
                 present_scheduler, slot->command, slot->acquired, ready, slot->fence,
                 [](void* current, void* following, bool success) {

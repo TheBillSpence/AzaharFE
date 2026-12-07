@@ -100,8 +100,19 @@ int main() {
     GPU::waiting_tick.store(14);
     GPU::submit_stage.store(2);
     GPU::acquire_deferred.store(5);
-    GPU::Latch(GPU::Failure::TimelineWait, 14);
-    GPU::Latch(GPU::Failure::QueueSubmit, 20);
+#ifdef IOS
+    AZFlight::Record failure_record{};
+    AZFlight::RegisterCore(&failure_record);
+    AZFlight::Mark(AZFlight::SchedulerWorker, 3);
+#endif
+    GPU::Latch(GPU::Failure::TimelineWait, 14, GPU::DrainPhase::Execution);
+    GPU::Latch(GPU::Failure::QueueSubmit, 20, GPU::DrainPhase::Queue);
+#ifdef IOS
+    assert(AZFlight::ReadPublished(&failure_record, AZFlight::FailureContextReady) == (14u << 8 | 1u));
+    assert(AZFlight::Get(&failure_record, AZFlight::FailureWait) == 2);
+    assert(AZFlight::Get(&failure_record, AZFlight::FailureWorker) == 3);
+    AZFlight::RegisterCore(nullptr);
+#endif
     assert(GPU::Failed());
     assert(GPU::Snapshot(values, 8));
     assert(values[0] == 1 && values[1] == 14);

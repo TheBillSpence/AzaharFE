@@ -9,7 +9,8 @@ int main() {
     using namespace AZFlight;
     static_assert(LegacyBytes == 112);
     static_assert(AllocationBytesV2 == 136);
-    static_assert(sizeof(Record) == 224);
+    static_assert(CoreBytesV3 == 224);
+    static_assert(sizeof(Record) == 320);
     Record local{};
     RegisterCore(&local);
     {
@@ -54,6 +55,8 @@ int main() {
         Scope present{PresentPhase, 5};
         Scope scheduler{SchedulerProducer, 8};
         Mark(VideoReturned, 1235);
+        Mark(FailureWait, 2);
+        Publish(r, FailureContextReady, 5);
         _exit(0);
     }
     int status = 0;
@@ -65,6 +68,7 @@ int main() {
     assert(Get(r, JitCore0) == Jit(0x3019e0, true));
     assert(Get(r, CorePhase) == 5 && Get(r, PresentPhase) == 5);
     assert(Get(r, SchedulerProducer) == 8 && Get(r, VideoReturned) == 1235);
+    assert(ReadPublished(r, FailureContextReady) == 5 && Get(r, FailureWait) == 2);
     Put(nullptr, Clean, 1);
     assert(Get(nullptr, Clean) == 0);
     munmap(r, sizeof(Record));

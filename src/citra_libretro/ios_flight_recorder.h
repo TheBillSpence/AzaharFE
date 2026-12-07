@@ -34,11 +34,25 @@ enum Slot : unsigned {
     VideoReturned,
     UIAcknowledged,
     WatchdogPhase,
+    FailureContextReady,
+    FailureWait,
+    FailureWorker,
+    FailureDriver,
+    FailureMetal,
+    WorkerDependencyDeadline,
+    FailureDependencyDeadline,
+    MetalCombined,
+    MetalDirect,
+    AllocationDetail,
+    AllocationStartedNs,
+    QueueLockLate,
     Count
 };
 constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
 constexpr std::uint64_t AllocationVersion = 0x415a464c00000002ULL;
-constexpr std::uint64_t Version = 0x415a464c00000003ULL;
+constexpr std::uint64_t CoreVersion = 0x415a464c00000003ULL;
+constexpr std::uint64_t Version = 0x415a464c00000004ULL;
+constexpr std::size_t CoreBytesV3 = FailureContextReady * sizeof(std::uint64_t);
 constexpr std::size_t AllocationBytesV2 = CorePhase * sizeof(std::uint64_t);
 constexpr std::size_t LegacyBytes = AllocationBytes * sizeof(std::uint64_t);
 struct Record {
@@ -51,6 +65,13 @@ inline void Put(Record* r, Slot slot, std::uint64_t value) {
 }
 inline std::uint64_t Get(const Record* r, Slot slot) {
     return r ? __atomic_load_n(&r->slots[slot], __ATOMIC_RELAXED) : 0;
+}
+inline void Publish(Record* r, Slot slot, std::uint64_t value) {
+    if (r)
+        __atomic_store_n(&r->slots[slot], value, __ATOMIC_RELEASE);
+}
+inline std::uint64_t ReadPublished(const Record* r, Slot slot) {
+    return r ? __atomic_load_n(&r->slots[slot], __ATOMIC_ACQUIRE) : 0;
 }
 inline std::uint64_t Frame(std::uint64_t completed, unsigned phase) {
     return (completed << 8) | (phase & 255);

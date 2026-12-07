@@ -116,13 +116,23 @@ bool Scheduler::WaitDispatchedWorkFor(std::chrono::milliseconds timeout) {
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     {
         std::unique_lock lock{queue_mutex};
+        if (std::chrono::steady_clock::now() >= deadline) {
+            AZFlight::Mark(AZFlight::QueueLockLate, CurrentTick());
+        }
         if (!event_cv.wait_until(lock, deadline, [this] { return work_queue.empty(); })) {
+            IOSGPU::Latch(IOSGPU::Failure::WorkerDrain, CurrentTick(),
+                          IOSGPU::DrainPhase::Queue);
             return false;
         }
     }
     flight.Set(6);
     std::unique_lock lock{execution_mutex, std::defer_lock};
-    return lock.try_lock_until(deadline);
+    if (!lock.try_lock_until(deadline)) {
+        IOSGPU::Latch(IOSGPU::Failure::WorkerDrain, CurrentTick(),
+                      IOSGPU::DrainPhase::Execution);
+        return false;
+    }
+    return true;
 }
 #endif
 

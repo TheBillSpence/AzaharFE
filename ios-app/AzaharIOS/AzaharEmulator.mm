@@ -45,7 +45,8 @@ static NSString *AZDescribeFlight(NSURL *url) {
     struct stat info = {};
     if (fstat(fd, &info) != 0 || (info.st_size != static_cast<off_t>(sizeof(AZFlight::Record)) &&
         info.st_size != static_cast<off_t>(AZFlight::LegacyBytes) &&
-        info.st_size != static_cast<off_t>(AZFlight::AllocationBytesV2))) {
+        info.st_size != static_cast<off_t>(AZFlight::AllocationBytesV2) &&
+        info.st_size != static_cast<off_t>(AZFlight::CoreBytesV3))) {
         close(fd);
         return nil;
     }
@@ -58,6 +59,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
     NSString *result = nil;
     const auto version = Get(r, Magic);
     if ((version == Version && bytes == sizeof(Record)) ||
+        (version == CoreVersion && bytes == CoreBytesV3) ||
         (version == AllocationVersion && bytes == AllocationBytesV2) ||
         (version == LegacyVersion && bytes == LegacyBytes)) {
         const auto frame = Get(r, FramePhase);
@@ -76,12 +78,12 @@ static NSString *AZDescribeFlight(NSURL *url) {
             (unsigned long long)(j2 >> 1), (unsigned long long)(j2 & 1),
             (unsigned long long)(j3 >> 1), (unsigned long long)(j3 & 1)];
     }
-    if (result && (version == Version || version == AllocationVersion)) {
+    if (result && (version == Version || version == CoreVersion || version == AllocationVersion)) {
         result = [result stringByAppendingFormat:@"\nFLIGHT27 allocationBytes=%llu allocationStage=%llu allocationRPCs=%llu",
             (unsigned long long)Get(r, AllocationBytes), (unsigned long long)Get(r, AllocationStage),
             (unsigned long long)Get(r, AllocationRPCs)];
     }
-    if (result && version == Version) {
+    if (result && (version == Version || version == CoreVersion)) {
         const auto failure = Get(r, GpuFailure);
         result = [result stringByAppendingFormat:
             @"\nFLIGHT27 v3 corePhase=%llu slices=%llu presentPhase=%llu schedulerProducer=%llu schedulerWorker=%llu driverProducer=%llu driverWorker=%llu gpuFailure=%llu failedTick=%llu videoReturned=%llu uiAck=%llu watchdogPhase=%llu",
@@ -91,6 +93,21 @@ static NSString *AZDescribeFlight(NSURL *url) {
             (unsigned long long)Get(r, DriverWorker), (unsigned long long)(failure & 255),
             (unsigned long long)(failure >> 8), (unsigned long long)Get(r, VideoReturned),
             (unsigned long long)Get(r, UIAcknowledged), (unsigned long long)Get(r, WatchdogPhase)];
+    }
+    if (result && version == Version) {
+        const auto ready = ReadPublished(r, FailureContextReady);
+        const bool valid = ready && ready == Get(r, GpuFailure);
+        result = [result stringByAppendingFormat:
+            @"\nFLIGHT27 v4 failureContext=%d wait=%llu worker=%llu driver=%llu metal=%llu dependencyDeadline=%llu workerDependency=%llu combined=%llu direct=%llu allocationDetail=%llu allocationStartedNs=%llu queueLockLateTick=%llu",
+            (int)valid, (unsigned long long)(valid ? Get(r, FailureWait) : 0),
+            (unsigned long long)(valid ? Get(r, FailureWorker) : 0),
+            (unsigned long long)(valid ? Get(r, FailureDriver) : 0),
+            (unsigned long long)(valid ? Get(r, FailureMetal) : 0),
+            (unsigned long long)(valid ? Get(r, FailureDependencyDeadline) : 0),
+            (unsigned long long)Get(r, WorkerDependencyDeadline),
+            (unsigned long long)Get(r, MetalCombined), (unsigned long long)Get(r, MetalDirect),
+            (unsigned long long)Get(r, AllocationDetail), (unsigned long long)Get(r, AllocationStartedNs),
+            (unsigned long long)Get(r, QueueLockLate)];
     }
     munmap(mapping, bytes);
     return result;
@@ -738,7 +755,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         if (_flightCoreRegister) _flightCoreRegister(_flight.record);
                         if (_flightJitRegister) _flightJitRegister(_flight.record);
                         if (_flightMetalRegister) _flightMetalRegister(_flight.record);
-                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=3", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
+                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=4", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
                         [self runGameAtURL:url];
                     } else if (!_stopping.load()) {
                         NSString *message = loadError.localizedDescription ?: @"Unable to load core.";

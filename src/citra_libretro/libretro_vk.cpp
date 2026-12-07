@@ -1066,6 +1066,7 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
     }
 #ifdef IOS
     flight.Set(5);
+    if (blit) AZFlight::Mark(AZFlight::MetalCombined, 2);
 #endif
     struct QueueLock {
         QueueLock() {
@@ -1081,10 +1082,12 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
     } lock;
 #ifdef IOS
     flight.Set(6);
+    if (blit) AZFlight::Mark(AZFlight::MetalCombined, 3);
     IOSGPU::submit_stage.store(2, std::memory_order_relaxed);
 #endif
     const vk::Result result = vk::Queue{vulkan_intf->queue}.submit(count, submits.data(), fence);
 #ifdef IOS
+    if (blit) AZFlight::Mark(AZFlight::MetalCombined, 4);
     if (result == vk::Result::eSuccess) {
         IOSGPU::submitted_tick.store(tick, std::memory_order_relaxed);
     }
