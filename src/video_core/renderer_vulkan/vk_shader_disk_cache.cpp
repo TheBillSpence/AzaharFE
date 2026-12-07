@@ -147,7 +147,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseProgrammableVer
                 auto spirv = CompileGLSL(shader.program, vk::ShaderStageFlagBits::eVertex);
                 shader.program.clear();
                 shader.module = CompileSPV(spirv, device);
-                shader.MarkDone();
+                shader.MarkDone(static_cast<bool>(shader.module));
                 if (shader.module) {
                     AppendVSSPIRV(vs_cache, spirv, spirv_id);
                 }
@@ -191,7 +191,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
                 spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eFragment);
                 shader.module = CompileSPV(spirv, parent.instance.GetDevice());
             }
-            shader.MarkDone();
+            shader.MarkDone(static_cast<bool>(shader.module));
 
             if (shader.module && user.IsCacheable()) {
                 // Only cache to disk if the user config is cacheable
@@ -242,7 +242,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
                 const auto code = GLSL::GenerateFixedGeometryShader(gs_config, extra);
                 const auto spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eGeometry);
                 shader.module = CompileSPV(spirv, parent.instance.GetDevice());
-                shader.MarkDone();
+                shader.MarkDone(static_cast<bool>(shader.module));
 
                 if (!shader.module) {
                     return;
@@ -323,6 +323,9 @@ void ShaderDiskCache::PrecompileCachedPipelines(
                     std::chrono::steady_clock::now() >= pipeline->BuildDeadline()) {
                     IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
                 }
+                if (done && !pipeline->IsReady()) {
+                    IOSGPU::FailAndPark(IOSGPU::Failure::PipelineCompile);
+                }
                 ready += done ? 1 : 0;
             }
             if (completed + ready != previous && callback) {
@@ -370,6 +373,9 @@ void ShaderDiskCache::WaitLoadCachedPipelines() {
 #ifdef IOS
         if (!pipeline->WaitDoneFor(ShaderSafety::CompileWaitLimit)) {
             IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
+        }
+        if (!pipeline->IsReady()) {
+            IOSGPU::FailAndPark(IOSGPU::Failure::PipelineCompile);
         }
 #else
         pipeline->WaitDone();
@@ -799,7 +805,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                         reinterpret_cast<const u32*>(spirv_data), spirv_size / sizeof(u32));
 
                     iter_prog->second.module = CompileSPV(spirv, parent.instance.GetDevice());
-                    iter_prog->second.MarkDone();
+                    iter_prog->second.MarkDone(static_cast<bool>(iter_prog->second.module));
 
                     if (!iter_prog->second.module) {
                         // Compilation failed for some reason, remove from cache to let it
@@ -956,7 +962,7 @@ bool ShaderDiskCache::InitVSCache(const std::atomic_bool& stop_loading,
                     auto spirv = CompileGLSL(program_glsl, vk::ShaderStageFlagBits::eVertex);
 
                     iter_prog->second.module = CompileSPV(spirv, parent.instance.GetDevice());
-                    iter_prog->second.MarkDone();
+                    iter_prog->second.MarkDone(static_cast<bool>(iter_prog->second.module));
                     if (!iter_prog->second.module) {
                         programmable_vertex_cache.erase(iter_prog);
                         programmable_vertex_map.erase(iter_config);
@@ -1108,7 +1114,7 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
                         reinterpret_cast<const u32*>(spirv_data), spirv_size / sizeof(u32));
 
                     iter_spirv->second.module = CompileSPV(spirv, parent.instance.GetDevice());
-                    iter_spirv->second.MarkDone();
+                    iter_spirv->second.MarkDone(static_cast<bool>(iter_spirv->second.module));
 
                     if (!iter_spirv->second.module) {
                         // Compilation failed for some reason, remove from cache to let it
@@ -1196,7 +1202,7 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
             spirv = CompileGLSL(code_glsl, vk::ShaderStageFlagBits::eFragment);
             shader.module = CompileSPV(spirv, parent.instance.GetDevice());
         }
-        shader.MarkDone();
+        shader.MarkDone(static_cast<bool>(shader.module));
         if (!shader.module) {
             fragment_shaders.erase(it);
             continue;
@@ -1348,7 +1354,7 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
                         reinterpret_cast<const u32*>(spirv_data), spirv_size / sizeof(u32));
 
                     iter_spirv->second.module = CompileSPV(spirv, parent.instance.GetDevice());
-                    iter_spirv->second.MarkDone();
+                    iter_spirv->second.MarkDone(static_cast<bool>(iter_spirv->second.module));
 
                     if (!iter_spirv->second.module) {
                         // Compilation failed for some reason, remove from cache to let it
@@ -1429,7 +1435,7 @@ bool ShaderDiskCache::InitGSCache(const std::atomic_bool& stop_loading,
 
         spirv = CompileGLSL(code_glsl, vk::ShaderStageFlagBits::eGeometry);
         shader.module = CompileSPV(spirv, parent.instance.GetDevice());
-        shader.MarkDone();
+        shader.MarkDone(static_cast<bool>(shader.module));
         if (!shader.module) {
             fixed_geometry_shaders.erase(it);
             continue;

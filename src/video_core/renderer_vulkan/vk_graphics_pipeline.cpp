@@ -68,7 +68,7 @@ Shader::Shader(const Instance& instance) : device{instance.GetDevice()} {}
 Shader::Shader(const Instance& instance, vk::ShaderStageFlagBits stage, std::string code)
     : Shader{instance} {
     module = Compile(code, stage, instance.GetDevice());
-    MarkDone();
+    MarkDone(static_cast<bool>(module));
 }
 
 Shader::~Shader() {
@@ -300,7 +300,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
                 : deadline - std::chrono::steady_clock::now();
             if (!shader->WaitDoneFor(remaining)) {
                 IOSGPU::Latch(IOSGPU::Failure::ShaderWait);
-                MarkDone();
+                MarkDone(false);
                 return false;
             }
 #else
@@ -308,10 +308,10 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
 #endif
         }
 #ifdef IOS
-        if (!shader->Handle()) {
+        if (!shader->IsReady() || !shader->Handle()) {
             LOG_ERROR(Render_Vulkan, "Shader compilation failed; refusing invalid pipeline");
             IOSGPU::Latch(IOSGPU::Failure::ShaderCompile);
-            MarkDone();
+            MarkDone(false);
             return false;
         }
 #endif
@@ -370,7 +370,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
 #ifdef IOS
         LOG_ERROR(Render_Vulkan, "Graphics pipeline creation failed");
         IOSGPU::Latch(IOSGPU::Failure::PipelineCompile);
-        MarkDone();
+        MarkDone(false);
         return false;
 #else
         UNREACHABLE_MSG("Graphics pipeline creation failed!");
@@ -380,7 +380,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
 #ifdef IOS
     if (!pipeline) {
         IOSGPU::Latch(IOSGPU::Failure::PipelineCompile);
-        MarkDone();
+        MarkDone(false);
         return false;
     }
 #endif

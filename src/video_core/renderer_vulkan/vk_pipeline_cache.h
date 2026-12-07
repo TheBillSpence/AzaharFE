@@ -77,7 +77,10 @@ public:
 #endif
 
     /// Binds a pipeline using the provided information
-    bool BindPipeline(PipelineInfo& info, bool wait_built = false);
+    enum class BindResult { Ready, SkipOptional, FailedRequired };
+    // Ready means an ordered bind was recorded; a pending required pipeline
+    // is validated by the worker before the draw can execute.
+    BindResult BindPipeline(PipelineInfo& info, bool wait_built = false);
 
     Pica::Shader::Generator::ExtraVSConfig CalcExtraConfig(
         const Pica::Shader::Generator::PicaVSConfig& config);

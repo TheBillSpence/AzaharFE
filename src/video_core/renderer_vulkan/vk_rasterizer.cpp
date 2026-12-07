@@ -18,6 +18,9 @@
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/texture/texture_decode.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
+#endif
 
 namespace Vulkan {
 
@@ -500,8 +503,16 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
     }
 
     const bool wait_built = !async_shaders || regs.pipeline.num_vertices <= 6;
-    if (!pipeline_cache.BindPipeline(pipeline_info, wait_built)) {
+    const auto bind = pipeline_cache.BindPipeline(pipeline_info, wait_built);
+    if (bind == PipelineCache::BindResult::SkipOptional) {
         return true;
+    }
+    if (bind == PipelineCache::BindResult::FailedRequired) {
+#ifdef IOS
+        IOSGPU::FailAndPark(IOSGPU::Failure::PipelineCompile, scheduler.CurrentTick());
+#else
+        return false;
+#endif
     }
 
     const DrawParams params = {
@@ -643,7 +654,13 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     if (accelerate) {
         succeeded = AccelerateDrawBatchInternal(is_indexed);
     } else {
-        pipeline_cache.BindPipeline(pipeline_info, true);
+        if (pipeline_cache.BindPipeline(pipeline_info, true) != PipelineCache::BindResult::Ready) {
+#ifdef IOS
+            IOSGPU::FailAndPark(IOSGPU::Failure::PipelineCompile, scheduler.CurrentTick());
+#else
+            return false;
+#endif
+        }
 
         const u32 vertex_count = static_cast<u32>(vertex_batch.size());
         const u32 vertex_size = vertex_count * sizeof(HardwareVertex);

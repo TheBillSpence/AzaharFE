@@ -540,7 +540,7 @@ void PipelineCache::SwitchDiskCache(u64 title_id, const std::atomic_bool& stop_l
     }
 }
 
-bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
+PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
     MICROPROFILE_SCOPE(Vulkan_Bind);
 
     for (u32 i = 0; i < MAX_SHADER_STAGES; i++) {
@@ -549,9 +549,12 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
 
     GraphicsPipeline* const pipeline = curr_disk_cache->GetPipeline(info);
     if (!pipeline->IsDone() && !pipeline->TryBuild(wait_built)) {
-        return false;
+        return wait_built ? BindResult::FailedRequired : BindResult::SkipOptional;
     }
 #ifdef IOS
+    if (pipeline->IsDone() && (!pipeline->IsReady() || !pipeline->Handle())) {
+        return BindResult::FailedRequired;
+    }
     IOSGPU::Check();
 #endif
 #if defined(IOS) && !defined(HAVE_LIBRETRO)
@@ -688,7 +691,7 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
             }
 #ifdef IOS
             IOSGPU::Check();
-            if (!pipeline->Handle()) {
+            if (!pipeline->IsReady() || !pipeline->Handle()) {
                 IOSGPU::FailAndPark(IOSGPU::Failure::PipelineCompile);
             }
 #endif
@@ -703,7 +706,7 @@ bool PipelineCache::BindPipeline(PipelineInfo& info, bool wait_built) {
     current_pipeline = pipeline;
     scheduler.MarkStateNonDirty(StateFlags::Pipeline | StateFlags::DescriptorSets);
 
-    return true;
+    return BindResult::Ready;
 }
 
 ExtraVSConfig PipelineCache::CalcExtraConfig(const PicaVSConfig& config) {

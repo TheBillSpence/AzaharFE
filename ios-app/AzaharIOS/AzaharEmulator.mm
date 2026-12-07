@@ -161,6 +161,25 @@ static void *AzaharUniversalJITRegion(void *, size_t) {
 // The frontend owns executable-memory leases for the whole app process.
 static AZJIT::MemoryPool sJITMemoryPool;
 static std::atomic<AZFlight::Record *> sAllocationFlight{nullptr};
+static std::atomic<uint64_t> sAllocationStartedNs{0};
+static std::atomic<unsigned> sAllocationDetail{0};
+static std::atomic<uint64_t> sAllocationReportedNs{0};
+
+static uint64_t AZMonotonicNs() {
+    return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+static void AZAllocationDetail(unsigned detail) {
+    sAllocationDetail.store(detail, std::memory_order_relaxed);
+    AZFlight::Put(sAllocationFlight.load(std::memory_order_relaxed), AZFlight::AllocationDetail, detail);
+}
+// Called under the pool mutex, only after the new mapping's ownership is resolved.
+static void AZAllocationResolved() {
+    if (!sAllocationStartedNs.load(std::memory_order_relaxed)) return;
+    AZAllocationDetail(7);
+    AZFlight::Put(sAllocationFlight.load(std::memory_order_relaxed), AZFlight::AllocationStartedNs, 0);
+    sAllocationStartedNs.store(0, std::memory_order_release);
+}
 
 static void AZAllocationStage(unsigned stage, size_t bytes = 0) {
     auto *record = sAllocationFlight.load(std::memory_order_relaxed);
@@ -180,9 +199,15 @@ static void AzaharDestroyMapping(AZJIT::Mapping mapping) {
 
 static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *)) {
     if (!AzaharDebuggerIsEnabled() || !size || size % 16384) return {};
+    const auto started = AZMonotonicNs();
+    AZAllocationDetail(1);
+    AZFlight::Put(sAllocationFlight.load(std::memory_order_relaxed), AZFlight::AllocationStartedNs, started);
+    sAllocationStartedNs.store(started, std::memory_order_release);
     AZAllocationStage(1, size);
     if (report) report([NSString stringWithFormat:@"JIT27POOL rpc-begin bytes=%zu", size]);
+    AZAllocationDetail(2);
     void *rx = AzaharUniversalJITRegion(nullptr, size);
+    AZAllocationDetail(3);
     AZAllocationStage(2);
     if (report) report([NSString stringWithFormat:@"JIT27POOL rpc-return bytes=%zu", size]);
     const uintptr_t addr = reinterpret_cast<uintptr_t>(rx);
@@ -193,6 +218,7 @@ static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *
     }
     vm_address_t rw = 0;
     vm_prot_t cur = 0, max = 0;
+    AZAllocationDetail(4);
     AZAllocationStage(3);
     if (report) report(@"JIT27POOL alias-begin");
     const kern_return_t result = vm_remap(mach_task_self(), &rw, (vm_size_t)size, 0,
@@ -205,6 +231,7 @@ static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *
         AZAllocationStage(6);
         return {};
     }
+    AZAllocationDetail(5);
     AZAllocationStage(4);
     if (vm_protect(mach_task_self(), rw, (vm_size_t)size, FALSE,
                    VM_PROT_READ | VM_PROT_WRITE) != KERN_SUCCESS) {
@@ -213,6 +240,7 @@ static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *
         AZAllocationStage(6);
         return {};
     }
+    AZAllocationDetail(6);
     AZAllocationStage(5);
     if (report) report(@"JIT27POOL alias-ready");
     return {rx, reinterpret_cast<void*>(rw), size};
@@ -224,7 +252,7 @@ static bool AzaharAcquireMapping(size_t size, AZJIT::Mapping& mapping,
     if (report) report([NSString stringWithFormat:@"JIT27POOL acquire bytes=%zu", size]);
     const bool ok = sJITMemoryPool.Acquire(size, [&](size_t bytes) {
         return AzaharCreateMapping(bytes, report);
-    }, mapping, reused);
+    }, mapping, reused, AZAllocationResolved);
     if (report) report([NSString stringWithFormat:@"JIT27POOL %@ bytes=%zu capacity=%zu",
         ok ? (reused ? @"reuse" : @"new") : @"failed", size, mapping.capacity]);
     return ok;
@@ -248,7 +276,8 @@ static bool AzaharPrewarmJITMappings(NSString *mode, const std::atomic<bool>& st
         while (last < sizes.size() && sizes[last] == sizes[first]) ++last;
         if (report) report([NSString stringWithFormat:@"JIT27POOL prewarm count=%zu each=%zu", last-first, sizes[first]]);
         const auto result = sJITMemoryPool.Reserve(sizes[first], last-first,
-            [&](size_t bytes) { return AzaharCreateMapping(bytes, report); }, AzaharDestroyMapping);
+            [&](size_t bytes) { return AzaharCreateMapping(bytes, report); }, AzaharDestroyMapping,
+            AZAllocationResolved);
         if (result == Result::AllocationFailed) {
             if (report) report(@"JIT27POOL prewarm allocation failed; using interpreter");
             return false;
@@ -424,6 +453,7 @@ static std::atomic<bool> sJITProbeFailed{false};
 - (void)requestJITHalt;
 - (void)scheduleStartupCheck:(NSObject *)session previousPhase:(unsigned)previousPhase;
 - (void)scheduleShutdownCheck:(NSObject *)session elapsed:(unsigned)elapsed;
+- (void)reportDelayedAllocation:(NSObject *)session;
 @end
 
 static bool AzaharCorePoolAcquire(size_t size, void **rx, void **rw) {
@@ -666,7 +696,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 - (BOOL)startGameAtURL:(NSURL *)url options:(NSDictionary<NSString *, NSString *> *)options error:(NSError **)error {
     unsigned long long sessionNumber;
     @synchronized (AzaharEmulator.class) {
-        if (sCurrentEmulator) {
+        if (sCurrentEmulator || sAllocationStartedNs.load(std::memory_order_acquire)) {
             if (error) *error = [NSError errorWithDomain:@"AzaharIOS" code:3
                 userInfo:@{NSLocalizedDescriptionKey: @"The previous game is still running or stopping."}];
             return NO;
@@ -822,6 +852,23 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     return YES;
 }
 
+- (void)reportDelayedAllocation:(NSObject *)session {
+    const auto started = sAllocationStartedNs.load(std::memory_order_acquire);
+    if (!started || AZMonotonicNs() - started < 12'000'000'000ULL ||
+        sAllocationReportedNs.load(std::memory_order_relaxed) == started) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        @synchronized (AzaharEmulator.class) {
+            if (sCurrentEmulator != self || self->_playSession != session ||
+                sAllocationStartedNs.load(std::memory_order_acquire) != started) return;
+            if (sAllocationReportedNs.exchange(started) == started) return;
+        }
+        NSString *message = [NSString stringWithFormat:
+            @"JIT allocation has not resolved (stage %u). If it does not resume, check the debugger and reopen AzaharFE. Do not start another game.",
+            sAllocationDetail.load(std::memory_order_relaxed)];
+        [self.delegate azaharEmulatorDidChangeJITStatus:message];
+    });
+}
+
 - (void)scheduleShutdownCheck:(NSObject *)session elapsed:(unsigned)elapsed {
     __weak AzaharEmulator *weakHost = self;
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 5 * NSEC_PER_SEC),
@@ -831,6 +878,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         @synchronized (AzaharEmulator.class) {
             if (sCurrentEmulator != host || host->_playSession != session) return;
         }
+        [host reportDelayedAllocation:session];
         const unsigned phase = host->_shutdownPhase.load();
         unsigned metalStage = 0;
         {
@@ -869,6 +917,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         @synchronized (AzaharEmulator.class) {
             if (host->_playSession != session) return;
         }
+        [host reportDelayedAllocation:session];
         unsigned phase = host->_startupPhase.load();
         if (phase == previousPhase) {
             [host writeDiagnostic:[NSString stringWithFormat:

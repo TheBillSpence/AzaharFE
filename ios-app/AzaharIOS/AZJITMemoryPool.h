@@ -29,7 +29,8 @@ public:
     // Mach VM permits deallocation of individual page ranges; never destroy
     // the parent range once it has been partitioned. No live leases are moved.
     template <typename Create, typename Destroy>
-    ReserveResult Reserve(std::size_t size, std::size_t count, Create&& create, Destroy&& destroy) {
+    ReserveResult Reserve(std::size_t size, std::size_t count, Create&& create, Destroy&& destroy,
+                          void (*resolved)() = nullptr) {
         if (!size || size % PageSize || size > MaxBatchBytes || count > MaxSlots)
             return ReserveResult::Capacity;
         std::lock_guard<std::mutex> lock(mutex);
@@ -50,12 +51,15 @@ public:
             Mapping arena = create(bytes);
             const auto rx = reinterpret_cast<std::uintptr_t>(arena.rx);
             const auto rw = reinterpret_cast<std::uintptr_t>(arena.rw);
-            if (!rx || !rw || rx == rw || arena.capacity != bytes)
+            if (!rx || !rw || rx == rw || arena.capacity != bytes) {
+                if (resolved) resolved();
                 return ReserveResult::AllocationFailed;
+            }
             const auto limit = std::numeric_limits<std::uintptr_t>::max();
             if (rx % PageSize || rw % PageSize || rx > limit - bytes || rw > limit - bytes ||
                 (rx < rw + bytes && rw < rx + bytes)) {
                 destroy(arena);
+                if (resolved) resolved();
                 return ReserveResult::AllocationFailed;
             }
             std::size_t offset = 0;
@@ -68,6 +72,7 @@ public:
                 idle_bytes += size;
                 if (offset == bytes) break;
             }
+            if (resolved) resolved();
             missing -= batch;
         }
         return ReserveResult::Ready;
@@ -76,7 +81,8 @@ public:
     // Best fit avoids consuming a large code cache for a small request.
     // Creation is serialized so simultaneous leases never alias one mapping.
     template <typename Create>
-    bool Acquire(std::size_t size, Create&& create, Mapping& out, bool& reused) {
+    bool Acquire(std::size_t size, Create&& create, Mapping& out, bool& reused,
+                 void (*resolved)() = nullptr) {
         out = {};
         reused = false;
         if (!size) return false;
@@ -100,11 +106,14 @@ public:
         }
         if (!empty) return false;
         Mapping fresh = create(size);
-        if (!fresh.rx || !fresh.rw || fresh.rx == fresh.rw || fresh.capacity != size)
+        if (!fresh.rx || !fresh.rw || fresh.rx == fresh.rw || fresh.capacity != size) {
+            if (resolved) resolved();
             return false;
+        }
         empty->mapping = fresh;
         empty->leased = size;
         out = fresh;
+        if (resolved) resolved();
         return true;
     }
 
