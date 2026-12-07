@@ -148,7 +148,8 @@ RasterizerSoftware::RasterizerSoftware(Memory::MemorySystem& memory_, Pica::Pica
         LibRetro::DisplayMessage("SUPER27 fragment JIT disabled: shader JIT option off");
     } else {
         fragment_jit = std::make_unique<IOSFragmentJit>();
-        LibRetro::DisplayMessage("SUPER27 fragment JIT: full TEV compiler v2");
+        output_jit = std::make_unique<IOSOutputJit>();
+        LibRetro::DisplayMessage("SUPER27 fragment JIT: TEV/alpha + native color output merger");
     }
 #endif
     if (optimize_rasterization) {
@@ -398,14 +399,24 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         alpha_test.enable ? alpha_test.func.Value() : FramebufferRegs::CompareFunc::Always;
     const auto* native_fragment =
         fragment_jit ? fragment_jit->Get(tev_stages, buffer_masks, alpha_func) : nullptr;
+    const u32 fragment_inputs = native_fragment ? native_fragment->input_mask : 0x7f;
+    const auto* native_output = output_jit ? output_jit->Get(regs.framebuffer) : nullptr;
+    const u32 blend_constant = regs.framebuffer.output_merger.blend_const.raw;
+#else
+    constexpr u32 fragment_inputs = 0x7f;
 #endif
+    const bool needs_primary = (fragment_inputs & 1) != 0;
+    const bool needs_lighting = !regs.lighting.disable && (fragment_inputs & 6) != 0;
+    // Lighting can sample textures for shadow and bump mapping.
+    const u32 sample_mask = needs_lighting ? 15 : (fragment_inputs >> 3) & 15;
     std::array<bool, 3> use_uv{true, true, true};
     if (optimize_rasterization) {
-        use_uv = {textures[0].enabled != 0, textures[1].enabled != 0, false};
-        if (textures[2].enabled) {
+        use_uv = {textures[0].enabled != 0 && (sample_mask & 1) != 0,
+                  textures[1].enabled != 0 && (sample_mask & 2) != 0, false};
+        if (textures[2].enabled && (sample_mask & 4)) {
             use_uv[regs.texturing.main_config.texture2_use_coord1 ? 1 : 2] = true;
         }
-        if (regs.texturing.main_config.texture3_enable) {
+        if (regs.texturing.main_config.texture3_enable && (sample_mask & 8)) {
             const auto coordinate = regs.texturing.main_config.texture3_coordinates.Value();
             if (coordinate < use_uv.size()) {
                 use_uv[coordinate] = true;
@@ -429,7 +440,7 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
     const bool w_buffer =
         regs.rasterizer.depthmap_enable == RasterizerRegs::DepthBuffering::WBuffering;
     const bool needs_tc0_w = !optimize_rasterization ||
-                             (textures[0].enabled && textures[0].config.address != 0 &&
+                             ((sample_mask & 1) && textures[0].enabled && textures[0].config.address != 0 &&
                               textures[0].config.type != TexturingRegs::TextureConfig::Texture2D &&
                               textures[0].config.type != TexturingRegs::TextureConfig::Disabled);
     const auto& output_merger = regs.framebuffer.output_merger;
@@ -504,7 +515,8 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         u16 vector_start = 0;
         bool vector_valid = false;
         const bool vector_candidate =
-            incremental && !early_depth && !exclude_scissor && !w_buffer && optimize_rasterization;
+            needs_primary && incremental && !early_depth && !exclude_scissor && !w_buffer &&
+            optimize_rasterization;
 #endif
         for (u16 x = first_x; x < end_x;
              x += 0x10, ew0 += e0.step, ew1 += e1.step, ew2 += e2.step) {
@@ -627,7 +639,7 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
                               255)),
                 };
             };
-            Common::Vec4<u8> primary_color;
+            Common::Vec4<u8> primary_color{};
 #if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
             if (vector_candidate && ((x - first_x) & 63) == 0) {
                 vector_valid = false;
@@ -689,7 +701,9 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
             } else
 #endif
             {
-                primary_color = scalar_color();
+                if (needs_primary) {
+                    primary_color = scalar_color();
+                }
             }
 
             std::array<Common::Vec2<f24>, 3> uv{};
@@ -709,12 +723,12 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
             // Sample bound texture units.
             const f24 tc0_w = needs_tc0_w ? get_interpolated_attribute(v0.tc0_w, v1.tc0_w, v2.tc0_w)
                                           : f24::Zero();
-            const auto texture_color = TextureColor(uv, textures, tc0_w, prepared_textures);
+            const auto texture_color = TextureColor(uv, textures, tc0_w, prepared_textures, sample_mask);
 
             Common::Vec4<u8> primary_fragment_color = {0, 0, 0, 0};
             Common::Vec4<u8> secondary_fragment_color = {0, 0, 0, 0};
 
-            if (!regs.lighting.disable) {
+            if (needs_lighting) {
                 const auto normquat =
                     Common::Quaternion<f32>{
                         {get_interpolated_attribute(v0.quat.x, v1.quat.x, v2.quat.x).ToFloat32(),
@@ -771,7 +785,14 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
                 continue;
             }
             if (color_write || !optimize_rasterization) {
+#if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
+                const auto result =
+                    native_output ? IOSOutputJit::Run(*native_output, combiner_output,
+                                                     fb.GetPixel(x >> 4, y >> 4), blend_constant)
+                                  : PixelColor(x, y, combiner_output);
+#else
                 const auto result = PixelColor(x, y, combiner_output);
+#endif
                 if (color_write) {
                     fb.DrawPixel(x >> 4, y >> 4, result);
                 }
@@ -858,11 +879,11 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
 std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
     std::span<const Common::Vec2<f24>, 3> uv,
     std::span<const Pica::TexturingRegs::FullTextureConfig, 3> textures, f24 tc0_w,
-    std::span<const PreparedTexture, 3> prepared) const {
+    std::span<const PreparedTexture, 3> prepared, u32 sample_mask) const {
     std::array<Common::Vec4<u8>, 4> texture_color{};
     for (u32 i = 0; i < 3; ++i) {
         const auto& texture = textures[i];
-        if (!texture.enabled) [[unlikely]] {
+        if (!texture.enabled || !(sample_mask & (1U << i))) [[unlikely]] {
             continue;
         }
         if (texture.config.address == 0) [[unlikely]] {
@@ -1008,7 +1029,7 @@ std::array<Common::Vec4<u8>, 4> RasterizerSoftware::TextureColor(
     }
 
     // Sample procedural texture
-    if (regs.texturing.main_config.texture3_enable) {
+    if (regs.texturing.main_config.texture3_enable && (sample_mask & 8)) {
         const auto& proctex_uv = uv[regs.texturing.main_config.texture3_coordinates];
         texture_color[3] = ProcTex(proctex_uv.u().ToFloat32(), proctex_uv.v().ToFloat32(),
                                    regs.texturing, pica.proctex);

@@ -10,6 +10,7 @@
 #include "video_core/pica/regs_texturing.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/renderer_software/ios_fragment_jit.h"
+#include "video_core/renderer_software/ios_output_jit.h"
 #include "video_core/renderer_software/sw_clipper.h"
 #include "video_core/renderer_software/sw_framebuffer.h"
 #include "video_core/renderer_software/sw_raster_work.h"
@@ -55,7 +56,7 @@ private:
     std::array<Common::Vec4<u8>, 4> TextureColor(
         std::span<const Common::Vec2<f24>, 3> uv,
         std::span<const Pica::TexturingRegs::FullTextureConfig, 3> textures, f24 tc0_w,
-        std::span<const PreparedTexture, 3> prepared) const;
+        std::span<const PreparedTexture, 3> prepared, u32 sample_mask) const;
 
     /// Returns the final pixel color with blending or logic ops applied.
     Common::Vec4<u8> PixelColor(u16 x, u16 y, Common::Vec4<u8> combiner_output) const;
@@ -87,6 +88,7 @@ private:
     Framebuffer fb;
 #if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
     std::unique_ptr<IOSFragmentJit> fragment_jit;
+    std::unique_ptr<IOSOutputJit> output_jit;
 #endif
 };
 

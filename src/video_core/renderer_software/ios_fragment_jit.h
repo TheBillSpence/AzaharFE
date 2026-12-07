@@ -39,6 +39,7 @@ public:
     struct Program {
         std::shared_ptr<oaknut::CodeBlock> block;
         Function run = nullptr;
+        u32 input_mask = 0x7f;
     };
 
     const Program* Get(std::span<const Stage, 6> stages, u32 masks, Compare alpha_func) {
@@ -242,6 +243,24 @@ private:
         for (std::size_t i = 0; i < stages.size(); ++i) {
             if (!ValidStage(stages[i], i)) {
                 return {};
+            }
+        }
+        u32 used_inputs = 0;
+        const auto mark = [&](Source source) {
+            const auto input = static_cast<u32>(source);
+            if (input <= 6) {
+                used_inputs |= 1U << input;
+            }
+        };
+        for (std::size_t i = 0; i < stages.size(); ++i) {
+            const auto& s = stages[i];
+            for (unsigned j = 0; j < Arity(s.color_op.Value()); ++j) {
+                mark(ColorSource(s, i, j));
+            }
+            if (s.color_op != Operation::Dot3_RGBA) {
+                for (unsigned j = 0; j < Arity(s.alpha_op.Value()); ++j) {
+                    mark(AlphaSource(s, j));
+                }
             }
         }
         std::vector<u32> code;
@@ -469,7 +488,7 @@ private:
         std::memcpy(rw, code.data(), bytes);
         slice.block->protect();
         slice.block->invalidate(reinterpret_cast<u32*>(rx), bytes);
-        Program result{std::move(slice.block), reinterpret_cast<Function>(rx)};
+        Program result{std::move(slice.block), reinterpret_cast<Function>(rx), used_inputs};
         // Validate every program against the reference before publishing it to
         // raster workers. Vary both inputs and uniform colors independently.
         u32 seed = 0x27c0ffeeU;
