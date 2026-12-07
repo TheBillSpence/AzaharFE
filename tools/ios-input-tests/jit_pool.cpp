@@ -105,6 +105,23 @@ int main() {
     assert(partial.Acquire(128 * MiB, partial_create, a, reused, Resolved) && reused);
     assert(resolutions == 2);
     assert(partial.Release(a.rx, a.rw, 128 * MiB, true, destroy));
+    // Dedicated shader slabs never steal CPU cache leases or create mappings
+    // at gameplay time, even when the reserve is exhausted.
+    AZJIT::MemoryPool dedicated;
+    constexpr auto slab = AZJIT::MemoryPool::ShaderSlab;
+    assert(dedicated.Reserve(large, 1, arena, destroy) == Result::Ready);
+    assert(dedicated.Reserve(slab, 2, arena, destroy, nullptr, true) == Result::Ready);
+    unsigned forbidden = 0;
+    auto no_create = [&](size_t) { ++forbidden; return AZJIT::Mapping{}; };
+    assert(dedicated.Acquire(slab, no_create, a, reused, nullptr, true) && reused);
+    assert(dedicated.Acquire(slab, no_create, b, reused, nullptr, true) && reused);
+    assert(!dedicated.Acquire(slab, no_create, c, reused, nullptr, true));
+    assert(!dedicated.Acquire(slab * 2, no_create, c, reused, nullptr, true));
+    assert(forbidden == 0);
+    assert(dedicated.Acquire(large, no_create, c, reused) && reused);
+    assert(dedicated.Release(a.rx, a.rw, slab, true, destroy));
+    assert(dedicated.Acquire(slab, no_create, d, reused, nullptr, true) && d.rx == a.rx);
+    assert(forbidden == 0);
     // Evicting a split range releases only that range, not its siblings.
     assert(bulk.Acquire(16 * MiB, arena, a, reused) && reused);
     assert(bulk.Acquire(16 * MiB, arena, b, reused) && reused);

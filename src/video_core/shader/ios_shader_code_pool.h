@@ -42,6 +42,7 @@ public:
                           "SUPER27 shader slab requesting %zu KiB (total %zu KiB)", size / 1024,
                           allocated / 1024);
             LibRetro::DisplayMessage(message);
+            oaknut::AzaharShaderLeaseScope reserve_only;
             auto next = std::make_shared<oaknut::CodeBlock>(size);
             LibRetro::DisplayMessage("SUPER27 shader slab allocated");
             current = std::move(next);

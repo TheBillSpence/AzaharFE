@@ -16,6 +16,8 @@ __attribute__((visibility("default"))) const void* azahar_ios_vk_get_interface()
 // The accepted count below advances only after successful queue presentation.
 __attribute__((visibility("default"))) void azahar_ios_vk_set_metal_layer(void* layer);
 __attribute__((visibility("default"))) void azahar_ios_vk_set_async_present(bool enabled);
+// Select separate ordered render/blit submits before device initialization.
+__attribute__((visibility("default"))) void azahar_ios_vk_set_split_present(bool enabled);
 // Lifecycle-only atomic flag; do not acquire new drawables while suspended.
 __attribute__((visibility("default"))) void azahar_ios_vk_set_presentation_suspended(
     bool suspended);

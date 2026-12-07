@@ -147,14 +147,24 @@ source = replace(source, "#include <new>\n", "#include <new>\n#include <cstring>
 source = replace(source, "// x16=1 requests the universal.js executable-memory preparation RPC.",
                  """extern "C" int azahar_ios_jit_pool_acquire(std::size_t, void**, void**);
 extern "C" void azahar_ios_jit_pool_release(void*, void*, std::size_t);
+// Only native shader slab construction uses this thread-local scope. CPU
+// code cache allocations retain their existing policy.
+inline thread_local bool azahar_shader_reserve_only = false;
+struct AzaharShaderLeaseScope {
+    bool previous = azahar_shader_reserve_only;
+    AzaharShaderLeaseScope() { azahar_shader_reserve_only = true; }
+    ~AzaharShaderLeaseScope() { azahar_shader_reserve_only = previous; }
+};
 // x16=1 requests the universal.js executable-memory preparation RPC.""",
                  "pool bridge declarations")
 source = replace(source,
                  "        m_memory = (std::uint32_t*)AzaharRequestUniversalJITRegion(nullptr, size);",
                  """        void* pooled_rx = nullptr;
         void* pooled_rw = nullptr;
-        const int pooled = azahar_ios_jit_pool_acquire(size, &pooled_rx, &pooled_rw);
-        if (pooled < 0)
+        constexpr auto shader_tag = std::size_t{1} << (sizeof(std::size_t) * 8 - 1);
+        const auto request = azahar_shader_reserve_only ? size | shader_tag : size;
+        const int pooled = azahar_ios_jit_pool_acquire(request, &pooled_rx, &pooled_rw);
+        if (pooled < 0 || (azahar_shader_reserve_only && pooled == 0))
             throw std::bad_alloc{};
         if (pooled > 0) {
             m_memory = static_cast<std::uint32_t*>(pooled_rx);

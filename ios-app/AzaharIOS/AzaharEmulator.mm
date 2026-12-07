@@ -247,12 +247,12 @@ static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *
 }
 
 static bool AzaharAcquireMapping(size_t size, AZJIT::Mapping& mapping,
-                                 void (^report)(NSString *)) {
+                                 void (^report)(NSString *), bool shader = false) {
     bool reused = false;
     if (report) report([NSString stringWithFormat:@"JIT27POOL acquire bytes=%zu", size]);
     const bool ok = sJITMemoryPool.Acquire(size, [&](size_t bytes) {
         return AzaharCreateMapping(bytes, report);
-    }, mapping, reused, AZAllocationResolved);
+    }, mapping, reused, AZAllocationResolved, shader);
     if (report) report([NSString stringWithFormat:@"JIT27POOL %@ bytes=%zu capacity=%zu",
         ok ? (reused ? @"reuse" : @"new") : @"failed", size, mapping.capacity]);
     return ok;
@@ -395,6 +395,7 @@ static std::atomic<bool> sJITProbeFailed{false};
     unsigned _readbackPending;
     decltype(&azahar_ios_vk_set_metal_layer) _vkSetMetalLayer;
     decltype(&azahar_ios_vk_set_async_present) _vkSetAsyncPresent;
+    decltype(&azahar_ios_vk_set_split_present) _vkSetSplitPresent;
     decltype(&azahar_ios_vk_separate_present_queue) _vkSeparatePresentQueue;
     decltype(&azahar_ios_vk_present_frame) _vkPresentFrame;
     decltype(&azahar_ios_vk_present_extent) _vkPresentExtent;
@@ -461,9 +462,11 @@ static bool AzaharCorePoolAcquire(size_t size, void **rx, void **rw) {
     *rx = *rw = nullptr;
     AZJIT::Mapping mapping;
     AzaharEmulator *host = sCurrentEmulator;
+    const bool shader = (size & AZJIT::MemoryPool::ShaderRequest) != 0;
+    size &= ~AZJIT::MemoryPool::ShaderRequest;
     if (!host || !AzaharAcquireMapping(size, mapping, ^(NSString *message) {
         [host writeDiagnostic:message];
-    })) return false;
+    }, shader)) return false;
     *rx = mapping.rx;
     *rw = mapping.rw;
     return true;
@@ -1007,6 +1010,18 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     [self reportJITStage:message];
                 });
             }
+            if (_jitEnabled && !_stopping.load() &&
+                [self.launchOptions[@"AzaharShaderJIT"] isEqual:@"on"]) {
+                using Pool = AZJIT::MemoryPool;
+                [self reportJITStage:@"JIT27POOL reserving 32 MiB native shader slabs"];
+                const auto result = sJITMemoryPool.Reserve(Pool::ShaderSlab, Pool::ShaderSlabs,
+                    [&](size_t bytes) { return AzaharCreateMapping(bytes, ^(NSString *message) {
+                        [self reportJITStage:message];
+                    }); }, AzaharDestroyMapping, AZAllocationResolved, true);
+                [self writeDiagnostic:result == Pool::ReserveResult::Ready
+                    ? @"JIT27POOL shader reserve ready; gameplay allocation is reserve-only"
+                    : @"JIT27POOL shader reserve incomplete; use available slabs or shader interpreter"];
+            }
             sJITProbeFailed.store(debugged && !_jitEnabled.load());
             if (_jitEnabled) {
                 [self reportJITStage:@"3/7 JIT mapping prepared; initializing core"];
@@ -1032,6 +1047,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             dlsym(_libraryHandle, "azahar_ios_vk_set_metal_layer"));
         _vkSetAsyncPresent = reinterpret_cast<decltype(_vkSetAsyncPresent)>(
             dlsym(_libraryHandle, "azahar_ios_vk_set_async_present"));
+        _vkSetSplitPresent = reinterpret_cast<decltype(_vkSetSplitPresent)>(
+            dlsym(_libraryHandle, "azahar_ios_vk_set_split_present"));
         _vkSeparatePresentQueue = reinterpret_cast<decltype(_vkSeparatePresentQueue)>(
             dlsym(_libraryHandle, "azahar_ios_vk_separate_present_queue"));
         _vkPresentFrame = reinterpret_cast<decltype(_vkPresentFrame)>(
@@ -1251,12 +1268,14 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         !_vkNegotiation || !_vkRenderCallback.context_reset) return NO;
     try {
         NSString *presentation = self.launchOptions[@"AzaharPresentation"];
-        const bool wantsAsync = [presentation isEqual:@"metal"];
+        const bool split = [presentation isEqual:@"metal_split"];
+        const bool wantsAsync = [presentation isEqual:@"metal"] || (split && _vkSetSplitPresent);
         // Older cores cannot report completed asynchronous presents; retain sync compatibility.
         const bool asynchronous = wantsAsync && _vkPresentedCount && _vkSetAsyncPresent;
         _metalActive = _vkSetMetalLayer && _vkPresentFrame && self.metalLayer &&
-            (wantsAsync || [presentation isEqual:@"metal_sync"]);
+            (wantsAsync || split || [presentation isEqual:@"metal_sync"]);
         if (_vkSetAsyncPresent) _vkSetAsyncPresent(asynchronous);
+        if (_vkSetSplitPresent) _vkSetSplitPresent(asynchronous && split);
         if (_metalActive) _vkSetMetalLayer((__bridge void *)self.metalLayer);
         if (_vkSuspendPresentation) _vkSuspendPresentation(_paused.load());
         if (!_vkStart(_vkNegotiation)) return NO;
@@ -1266,7 +1285,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         if (_metalActive) {
             _sharedMetalQueue = !(_vkSeparatePresentQueue && _vkSeparatePresentQueue());
             [self writeDiagnostic:[NSString stringWithFormat:@"METAL27 mode=%@ queue=%@",
-                asynchronous && _vkSetAsyncPresent ? @"async" : @"sync",
+                asynchronous ? (split ? @"async-split" : @"async-combined") : @"sync",
                 _sharedMetalQueue ? @"shared" : @"separate"]];
         }
         _startupPhase.store(6);

@@ -122,6 +122,7 @@ struct Context {
 #if defined(__APPLE__)
     void* metal_layer = nullptr;
     bool async_present = true;
+    bool split_present = false;
     VkQueue presentation_queue = VK_NULL_HANDLE;
     std::timed_mutex presentation_mutex;
     VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -716,6 +717,15 @@ extern "C" void azahar_ios_vk_set_async_present(bool enabled) {
 #endif
 }
 
+extern "C" void azahar_ios_vk_set_split_present(bool enabled) {
+#if defined(__APPLE__)
+    if (!state.instance)
+        state.split_present = enabled;
+#else
+    (void)enabled;
+#endif
+}
+
 extern "C" void azahar_ios_vk_set_presentation_suspended(bool suspended) {
 #if defined(__APPLE__)
     // Safe even while a driver call is blocked. Do not lock or touch Vulkan here.
@@ -889,7 +899,8 @@ extern "C" void azahar_ios_vk_begin_present(void* opaque_scheduler) {
              LibRetro::DeferReadback(state.presentation_queue == state.queue, state.async_phase));
     }
     present_scheduler = opaque_scheduler;
-    defer_render_flush = defer_present && azahar_ios_vk_can_combine(present_scheduler);
+    defer_render_flush = defer_present && !state.split_present &&
+                         azahar_ios_vk_can_combine(present_scheduler);
     if (!defer_render_flush) {
         azahar_ios_vk_flush_render(present_scheduler);
     }
