@@ -328,6 +328,11 @@ void TextureRuntime::Finish() {
     scheduler.Flush();
 }
 
+void TextureRuntime::WaitForResourceDestruction() {
+    renderpass_cache.EndRendering();
+    scheduler.Finish();
+}
+
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
     const PixelFormat src_format = source.pixel_format;

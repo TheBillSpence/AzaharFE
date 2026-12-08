@@ -140,6 +140,9 @@ void RasterizerCache<T>::SentenceSurface(SurfaceId surface_id) {
 
 template <class T>
 void RasterizerCache<T>::RunGarbageCollector(bool allow_recycling) {
+    if (sentenced.empty()) {
+        return;
+    }
     const u64 resource_free_tick = runtime.GetResourceFreeTick();
     const u64 current_frame = renderer.GetCurrentFrame();
     // RewindBox: bound completed retained surfaces; never evict in-flight images.
@@ -178,10 +181,18 @@ void RasterizerCache<T>::RunGarbageCollector(bool allow_recycling) {
 }
 
 template <class T>
-void RasterizerCache<T>::RemoveFramebuffers(SurfaceId surface_id) {
+void RasterizerCache<T>::RemoveFramebuffers(SurfaceId surface_id, bool immediate_reuse) {
+    [[maybe_unused]] bool drained = false;
     for (auto it = framebuffers.begin(); it != framebuffers.end();) {
         const auto& params = it->first;
         if (params.color_id == surface_id || params.depth_id == surface_id) {
+            // GC already checked completion. Immediate scaling needs a lifetime boundary.
+            if constexpr (requires { runtime.WaitForResourceDestruction(); }) {
+                if (immediate_reuse && !drained) {
+                    runtime.WaitForResourceDestruction();
+                    drained = true;
+                }
+            }
             slot_framebuffers.erase(it->second);
             it = framebuffers.erase(it);
         } else {
@@ -1571,7 +1582,7 @@ SurfaceId RasterizerCache<T>::CreateSurface(const SurfaceParams& params,
     Surface& surface = slot_surfaces[surface_id];
     if ((params.res_scale > surface.res_scale) || (params.sample_count > surface.sample_count)) {
         // Texture is going to be upscaled, remove any previous framebuffer references
-        RemoveFramebuffers(surface_id);
+        RemoveFramebuffers(surface_id, true);
         surface.ScaleUp(params.res_scale, params.sample_count);
     }
     surface.MarkInvalid(surface.GetInterval());

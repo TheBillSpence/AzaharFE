@@ -8,6 +8,9 @@
 #include "common/math_util.h"
 #include "common/microprofile.h"
 #include "common/settings.h"
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/environment.h"
+#endif
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "core/memory.h"
@@ -106,6 +109,12 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
                         TextureBufferSize(instance)},
       async_shaders{Settings::values.async_shader_compilation.GetValue()} {
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Opt in via the existing split presentation setting.
+    async_frame_dispatch = LibRetro::FetchVariable("AzaharPresentation", "metal_sync") ==
+                           "metal_split";
+    LOG_INFO(Render_Vulkan, "Frame-end asynchronous dispatch: {}", async_frame_dispatch);
+#endif
     vertex_buffers.fill(stream_buffer.Handle());
 
     // Query uniform buffer alignment.
@@ -174,9 +183,15 @@ RasterizerVulkan::~RasterizerVulkan() = default;
 
 void RasterizerVulkan::TickFrame() {
     frame_counter++;
-    const u64 wait_start = RewindBoxPerf::NowNs();
-    scheduler.WaitWorker();
-    RewindBoxPerf::counters.worker_ns += RewindBoxPerf::NowNs() - wait_start;
+    if (async_frame_dispatch && !Settings::values.custom_textures.GetValue()) {
+        // Submit in order; completion ticks guard cache retirement, and
+        // queue/submission limits still provide bounded backpressure.
+        scheduler.DispatchWork();
+    } else {
+        const u64 wait_start = RewindBoxPerf::NowNs();
+        scheduler.WaitWorker();
+        RewindBoxPerf::counters.worker_ns += RewindBoxPerf::NowNs() - wait_start;
+    }
     res_cache.TickFrame();
     runtime.CollectRetired();
 }

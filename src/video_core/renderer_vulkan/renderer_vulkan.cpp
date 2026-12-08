@@ -632,6 +632,13 @@ void RendererVulkan::BuildPipelines() {
 void RendererVulkan::ConfigureFramebufferTexture(TextureInfo& texture,
                                                  const Pica::FramebufferConfig& framebuffer) {
     vk::Device device = instance.GetDevice();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Rare resize/format changes must finish previous uses before destruction.
+    if (texture.image || texture.image_view) {
+        renderpass_cache.EndRendering();
+        scheduler.Finish();
+    }
+#endif
     if (texture.image_view) {
         device.destroyImageView(texture.image_view);
     }

@@ -151,6 +151,9 @@ public:
     /// Submits and waits for current GPU work.
     void Finish();
 
+    /// Complete prior GPU uses before immediately destroying framebuffer objects.
+    void WaitForResourceDestruction();
+
     /// Maps an internal staging buffer of the provided size for pixel uploads/downloads
     VideoCore::StagingData FindStaging(u32 size, bool upload);
 

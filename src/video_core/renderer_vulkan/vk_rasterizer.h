@@ -187,6 +187,7 @@ private:
     u64 uniform_last_use_tick = 0;
 #endif
     bool async_shaders{false};
+    bool async_frame_dispatch{false};
     /// RewindBox: coverage of the next accelerated draw (PicaCore), taken by AccelerateDrawBatch.
     DrawCover draw_cover{};
     DrawCover pending_cover{};
