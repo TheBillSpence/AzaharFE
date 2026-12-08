@@ -174,6 +174,13 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     const bool has_timeline = false;
 #endif
 
+    const bool has_dynamic_state = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_dynamic_state3 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+    const bool has_dynamic_vertex = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+
     auto get_features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
         get_instance_proc_addr(instance, "vkGetPhysicalDeviceFeatures2"));
     if (!get_features)
@@ -189,6 +196,22 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         border.pNext = enabled_features.pNext;
         enabled_features.pNext = &border;
     }
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamic_state{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic_state3{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT dynamic_vertex{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    auto chain_optional = [&](auto& feature, bool supported) {
+        if (supported) {
+            feature.pNext = enabled_features.pNext;
+            enabled_features.pNext = &feature;
+        }
+    };
+    void* const base_features = enabled_features.pNext;
+    chain_optional(dynamic_state, has_dynamic_state);
+    chain_optional(dynamic_state3, has_dynamic_state3);
+    chain_optional(dynamic_vertex, has_dynamic_vertex);
     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timeline_features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
     if (has_timeline) {
@@ -196,6 +219,14 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         enabled_features.pNext = &timeline_features;
     }
     get_features(gpu, &enabled_features);
+    const VkPhysicalDeviceExtendedDynamicState3FeaturesEXT requested_dynamic_state3{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+        .pNext = dynamic_state3.pNext,
+        .extendedDynamicState3ColorBlendEquation =
+            dynamic_state3.extendedDynamicState3ColorBlendEquation,
+        .extendedDynamicState3ColorWriteMask = dynamic_state3.extendedDynamicState3ColorWriteMask,
+    };
+    dynamic_state3 = requested_dynamic_state3;
     if (required_features) {
         VkBool32 required[sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32)];
         VkBool32 supported[sizeof(required) / sizeof(VkBool32)];
@@ -281,6 +312,30 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         device = VK_NULL_HANDLE;
         result = vkCreateDevice(gpu, &device_info, nullptr, &device);
     }
+    if (result != VK_SUCCESS &&
+        (has_dynamic_state || has_dynamic_state3 || has_dynamic_vertex)) {
+        enabled_features.pNext = base_features;
+        timeline_features.timelineSemaphore = VK_FALSE;
+        dynamic_state.extendedDynamicState = VK_FALSE;
+        dynamic_state3.extendedDynamicState3ColorBlendEquation = VK_FALSE;
+        dynamic_state3.extendedDynamicState3ColorWriteMask = VK_FALSE;
+        dynamic_vertex.vertexInputDynamicState = VK_FALSE;
+        std::erase_if(enabled_exts, [&](const char* extension) {
+            for (unsigned i = 0; i < num_required_device_extensions; ++i) {
+                if (required_device_extensions[i] &&
+                    !strcmp(extension, required_device_extensions[i]))
+                    return false;
+            }
+            return !strcmp(extension, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+        });
+        device_info.enabledExtensionCount = static_cast<uint32_t>(enabled_exts.size());
+        device_info.ppEnabledExtensionNames = enabled_exts.data();
+        device = VK_NULL_HANDLE;
+        result = vkCreateDevice(gpu, &device_info, nullptr, &device);
+    }
     if (result != VK_SUCCESS) {
         LOG_CRITICAL(Render_Vulkan, "vkCreateDevice failed: {}", static_cast<int>(result));
         return false;
@@ -298,7 +353,14 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
             (!strcmp(name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) &&
              timeline_features.timelineSemaphore) ||
             (!strcmp(name, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) &&
-             border.customBorderColors && border.customBorderColorWithoutFormat)) {
+             border.customBorderColors && border.customBorderColorWithoutFormat) ||
+            (!strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) &&
+             dynamic_state.extendedDynamicState) ||
+            (!strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) &&
+             (dynamic_state3.extendedDynamicState3ColorBlendEquation ||
+              dynamic_state3.extendedDynamicState3ColorWriteMask)) ||
+            (!strcmp(name, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) &&
+             dynamic_vertex.vertexInputDynamicState)) {
             negotiated_extensions.emplace_back(name);
         }
     }
@@ -416,6 +478,12 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
     if (negotiated_device == vulkan_intf->device) {
         // The negotiated Vulkan 1.1 device does not enable shaderOutputLayer.
         layered_rendering_supported = false;
+    } else {
+        // External frontends may not enable every advertised extension.
+        extended_dynamic_state = false;
+        dynamic_blend_equation = false;
+        dynamic_color_write_mask = false;
+        vertex_input_dynamic_state = false;
     }
 
     // LibRetro-specific: Validate function pointers are actually available
@@ -425,12 +493,23 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
         if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetCullModeEXT ||
             !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetDepthTestEnableEXT ||
             !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetDepthWriteEnableEXT ||
-            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetFrontFaceEXT) {
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetFrontFaceEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetDepthCompareOpEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetPrimitiveTopologyEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetStencilTestEnableEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetStencilOpEXT) {
             LOG_WARNING(Render_Vulkan, "Extended dynamic state function pointers not available in "
                                        "LibRetro context, disabling");
             extended_dynamic_state = false;
         }
     }
+
+    dynamic_blend_equation &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorBlendEquationEXT != nullptr;
+    dynamic_color_write_mask &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorWriteMaskEXT != nullptr;
+    vertex_input_dynamic_state &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetVertexInputEXT != nullptr;
+    LOG_INFO(Render_Vulkan, "Negotiated dynamic states: EDS1={} blend={} mask={} vertex={}",
+             extended_dynamic_state, dynamic_blend_equation, dynamic_color_write_mask,
+             vertex_input_dynamic_state);
 
     if (timeline_semaphores) {
         if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkGetSemaphoreCounterValueKHR ||
