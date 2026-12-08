@@ -1253,15 +1253,20 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
         RewindBoxPerf::counters.cpu_ns += cpu_now - rb_perf_last_cpu_ns;
     }
     rb_perf_last_cpu_ns = cpu_now;
-    if (++rb_perf_frames < RewindBoxPerf::kFramesPerLine) {
+    ++rb_perf_frames;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (rb_perf_frames < RewindBoxPerf::kFramesPerLine && now - rb_perf_start_ns < 5'000'000'000ULL) {
+#else
+    if (rb_perf_frames < RewindBoxPerf::kFramesPerLine) {
+#endif
         return;
     }
     const RewindBoxPerf::Counters c = RewindBoxPerf::counters;
     // Vulkan worker thread (command buffers, MoltenVK's Metal encoding at submission) and GPU
     // busy time of the submissions (MasterSemaphoreLibRetro), totals of about this window.
     const u64 worker_cpu = RewindBoxPerf::worker_cpu_ns.exchange(0, std::memory_order_relaxed);
-    // Our iOS timeline path does not yet have GPU timestamp instrumentation.
-    // Do not report an unpopulated GPU-busy counter as zero GPU execution time.
+    // The iOS worker reports completed GPU timestamp spans separately; its
+    // sample window is not necessarily aligned with this CPU/frame window.
     const double frames = static_cast<double>(rb_perf_frames);
     const double seconds = static_cast<double>(now - rb_perf_start_ns) / 1e9;
     const auto per_frame = [frames](u64 value) { return static_cast<double>(value) / frames; };
@@ -1298,7 +1303,11 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              "missed={:.2f} retained={:.2f} created={:.2f} created_mb={:.1f} migrated={:.2f} "
              "fb_copies={:.2f} worker_ms={:.2f} frame_ms_p50={:.2f} p95={:.2f} p99={:.2f} "
              "max={:.2f} rp_blits={:.2f} propagated={:.2f} discarded={:.2f} cpu_ms={:.2f} "
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+             "vk_cpu_ms={:.2f} gpu_ms=separate_timestamp_log rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
+#else
              "vk_cpu_ms={:.2f} gpu_ms=unmeasured rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
+#endif
              "disp_scale={} cs_blits={:.2f} blit_mpx={:.1f} drawn_mpx={:.1f}",
              rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
              Settings::values.resolution_factor.GetValue(), layout.width, layout.height,

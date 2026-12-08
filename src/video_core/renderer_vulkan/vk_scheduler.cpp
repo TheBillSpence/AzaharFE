@@ -2,7 +2,9 @@
 // Licensed under GPLv2 or any later version
 // Refer to the misc/licenses/gplv2.txt file included.
 
+#include <algorithm>
 #include <mutex>
+#include "common/logging/log.h"
 #include <utility>
 #include "common/microprofile.h"
 #include "common/thread.h"
@@ -57,6 +59,9 @@ void Scheduler::CommandChunk::ExecuteAll(vk::CommandBuffer cmdbuf) {
 Scheduler::Scheduler(const Instance& instance)
     : master_semaphore{MakeMasterSemaphore(instance)},
       command_pool{instance, master_semaphore.get()}, use_worker_thread{true} {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    InitializeGpuProfile(instance);
+#endif
     AllocateWorkerCommandBuffers();
     if (use_worker_thread) {
         AcquireNewChunk();
@@ -375,6 +380,129 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
     }
 }
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+void Scheduler::InitializeGpuProfile(const Instance& instance) {
+    if (!RewindBoxPerf::Enabled()) {
+        return;
+    }
+    try {
+        const auto families = instance.GetPhysicalDevice().getQueueFamilyProperties();
+        const auto family = instance.GetGraphicsQueueFamilyIndex();
+        if (family >= families.size() || families[family].timestampValidBits == 0) {
+            LOG_INFO(Render_Vulkan, "[rb-perf] gpu-timestamp unavailable: queue has no timestamps");
+            return;
+        }
+        gpu_profile_bits = families[family].timestampValidBits;
+        gpu_profile_period =
+            instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
+        if (gpu_profile_bits > 64 || !(gpu_profile_period > 0)) {
+            LOG_INFO(Render_Vulkan, "[rb-perf] gpu-timestamp unavailable: invalid timestamp properties");
+            return;
+        }
+        gpu_profile_device = instance.GetDevice();
+        const vk::QueryPoolCreateInfo info = {
+            .queryType = vk::QueryType::eTimestamp,
+            .queryCount = GpuProfileSlots * 2,
+        };
+        gpu_profile_pool = gpu_profile_device.createQueryPoolUnique(info);
+        gpu_profile_window = std::chrono::steady_clock::now();
+        LOG_INFO(Render_Vulkan, "[rb-perf] gpu-timestamp enabled bits={} period_ns={}",
+                 gpu_profile_bits, gpu_profile_period);
+    } catch (...) {
+        LOG_WARNING(Render_Vulkan, "[rb-perf] gpu-timestamp unavailable: query initialization failed");
+    }
+}
+
+void Scheduler::BeginGpuProfile() {
+    gpu_profile_slot = GpuProfileSlots;
+    if (!gpu_profile_pool || gpu_profile_disabled) {
+        return;
+    }
+
+    // Read only queries whose submission already completed. No WAIT_BIT, no
+    // extra semaphore wait, no queue/device idle, and no extra Refresh call.
+    const u64 completed = master_semaphore->KnownGpuTick();
+    for (u32 slot = 0; slot < GpuProfileSlots; ++slot) {
+        if (!gpu_profile_ticks[slot] || gpu_profile_ticks[slot] > completed) {
+            continue;
+        }
+        std::array<u64, 4> values{};
+        const auto result = gpu_profile_device.getQueryPoolResults(
+            *gpu_profile_pool, slot * 2, 2, sizeof(values), values.data(), sizeof(u64) * 2,
+            vk::QueryResultFlagBits::e64 | vk::QueryResultFlagBits::eWithAvailability);
+        gpu_profile_ticks[slot] = 0;
+        if (result == vk::Result::eErrorDeviceLost) {
+            IOSGPU::FailAndPark(IOSGPU::Failure::DriverQuery, completed);
+        }
+        if (result != vk::Result::eSuccess && result != vk::Result::eNotReady) {
+            gpu_profile_disabled = true;
+            LOG_WARNING(Render_Vulkan, "[rb-perf] gpu-timestamp disabled: query read failed");
+            return;
+        }
+        if (result != vk::Result::eSuccess || !values[1] || !values[3]) {
+            ++gpu_profile_missed;
+            continue;
+        }
+        const u64 mask = gpu_profile_bits == 64 ? ~u64{0}
+                                                : (u64{1} << gpu_profile_bits) - 1;
+        const double elapsed = static_cast<double>((values[2] - values[0]) & mask) *
+                               gpu_profile_period;
+        // Discard implausible timestamps, including driver-specific invalid samples.
+        if (!(elapsed >= 0 && elapsed <= 60e9)) {
+            ++gpu_profile_missed;
+            continue;
+        }
+        ++gpu_profile_samples;
+        gpu_profile_span_ns += elapsed;
+        gpu_profile_max_ns = std::max(gpu_profile_max_ns, elapsed);
+    }
+
+    const auto now = std::chrono::steady_clock::now();
+    if (now - gpu_profile_window >= std::chrono::seconds(5)) {
+        const double wall_ms =
+            std::chrono::duration<double, std::milli>(now - gpu_profile_window).count();
+        // Top-to-bottom GPU command-buffer spans can overlap and include
+        // dependencies; they are not a hardware utilization percentage.
+        LOG_INFO(Render_Vulkan,
+                 "[rb-perf] gpu-timestamp wall_ms={:.1f} samples={} missed={} "
+                 "span_sum_ms={:.2f} span_avg_ms={:.3f} span_max_ms={:.3f} completed_tick={}",
+                 wall_ms, gpu_profile_samples, gpu_profile_missed, gpu_profile_span_ns / 1e6,
+                 gpu_profile_samples ? gpu_profile_span_ns / (1e6 * gpu_profile_samples) : 0.0,
+                 gpu_profile_max_ns / 1e6, completed);
+        gpu_profile_window = now;
+        gpu_profile_samples = gpu_profile_missed = 0;
+        gpu_profile_span_ns = gpu_profile_max_ns = 0;
+    }
+
+    if (!RewindBoxPerf::Enabled()) {
+        return;
+    }
+    for (u32 i = 0; i < GpuProfileSlots; ++i) {
+        const u32 slot = (gpu_profile_cursor + i) % GpuProfileSlots;
+        if (gpu_profile_ticks[slot] != 0) {
+            continue;
+        }
+        gpu_profile_slot = slot;
+        gpu_profile_cursor = (slot + 1) % GpuProfileSlots;
+        current_cmdbuf.resetQueryPool(*gpu_profile_pool, slot * 2, 2);
+        current_cmdbuf.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe,
+                                      *gpu_profile_pool, slot * 2);
+        return;
+    }
+    ++gpu_profile_missed; // Ring full: skip instrumentation, not GPU work.
+}
+
+void Scheduler::EndGpuProfile(u64 tick) {
+    if (gpu_profile_slot == GpuProfileSlots) {
+        return;
+    }
+    current_cmdbuf.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe,
+                                  *gpu_profile_pool, gpu_profile_slot * 2 + 1);
+    gpu_profile_ticks[gpu_profile_slot] = tick;
+    gpu_profile_slot = GpuProfileSlots;
+}
+#endif
+
 void Scheduler::AllocateWorkerCommandBuffers() {
     const vk::CommandBufferBeginInfo begin_info = {
         .flags = vk::CommandBufferUsageFlagBits::eOneTimeSubmit,
@@ -382,6 +510,9 @@ void Scheduler::AllocateWorkerCommandBuffers() {
 
     current_cmdbuf = command_pool.Commit();
     current_cmdbuf.begin(begin_info);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    BeginGpuProfile();
+#endif
 }
 
 void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wait_semaphore,
@@ -415,6 +546,7 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
         MICROPROFILE_SCOPE(Vulkan_Submit);
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         AZFlight::Scope flight{AZFlight::SchedulerWorker, 6};
+        EndGpuProfile(signal_value);
 #endif
         std::scoped_lock lock{submit_mutex};
 #if defined(IOS) && defined(HAVE_LIBRETRO)

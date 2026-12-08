@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -266,6 +267,11 @@ private:
     void WorkerThread(std::stop_token stop_token);
 
     void AllocateWorkerCommandBuffers();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    void InitializeGpuProfile(const Instance& instance);
+    void BeginGpuProfile();
+    void EndGpuProfile(u64 tick);
+#endif
 
     void SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wait_semaphore,
                          std::function<void(vk::CommandBuffer, u64)> submit = {});
@@ -322,6 +328,23 @@ private:
     std::mutex reserve_mutex;
     std::mutex queue_mutex;
     std::condition_variable_any event_cv;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Worker-owned after construction. Destroy the worker before the query pool.
+    static constexpr u32 GpuProfileSlots = 16;
+    vk::Device gpu_profile_device;
+    vk::UniqueQueryPool gpu_profile_pool;
+    std::array<u64, GpuProfileSlots> gpu_profile_ticks{};
+    u32 gpu_profile_bits{};
+    double gpu_profile_period{};
+    u32 gpu_profile_slot = GpuProfileSlots;
+    u32 gpu_profile_cursor{};
+    u64 gpu_profile_samples{};
+    u64 gpu_profile_missed{};
+    double gpu_profile_span_ns{};
+    double gpu_profile_max_ns{};
+    bool gpu_profile_disabled{};
+    std::chrono::steady_clock::time_point gpu_profile_window{};
+#endif
     std::jthread worker_thread;
     bool use_worker_thread;
 };
