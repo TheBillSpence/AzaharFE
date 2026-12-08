@@ -998,7 +998,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (debugged) {
                 [self reportJITStage:@"2/7 Debugger found; checking reusable 16 KB JIT memory"];
             } else {
-                [self reportJITStage:@"Debugger NOT found; using interpreter"];
+                [self reportJITStage:@"Debugger NOT found; using interpreter (FastInterp)"];
             }
             // The breakpoint must be handled by universal.js. If it stalls,
             // the last durable log entry will identify this exact operation.
@@ -1026,10 +1026,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (_jitEnabled) {
                 [self reportJITStage:@"3/7 JIT mapping prepared; initializing core"];
             } else if (debugged) {
-                [self reportJITStage:@"Universal JIT memory failed; using interpreter"];
+                [self reportJITStage:@"Universal JIT memory failed; using interpreter (FastInterp)"];
             }
         } else {
-            [self reportJITStage:poolReady ? @"JIT OFF; initializing interpreter" : @"JIT pool unavailable; using interpreter"];
+            [self reportJITStage:!self.experimentalJITEnabled ? @"JIT OFF; initializing FastInterp" : @"JIT pool unavailable; using interpreter (FastInterp)"];
         }
 
         if (_stopping.load()) return;
@@ -1786,6 +1786,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         }
                     } else if ([text hasPrefix:@"SHADER27 "]) {
                         [self reportJITStage:[text substringFromIndex:9]];
+                    } else if ([text hasPrefix:@"CPU27 backend="]) {
+                        [self writeDiagnostic:text];
                     } else if ([text hasPrefix:@"PERF27 "] || [text hasPrefix:@"SUPER27 "] ||
                                [text hasPrefix:@"SW27 "]) {
                         // Persist profiler and experimental renderer diagnostics without

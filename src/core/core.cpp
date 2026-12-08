@@ -14,7 +14,11 @@
 #include "common/settings.h"
 #include "common/tar_file.h"
 #ifdef IOS
+#include "citra_libretro/environment.h"
 #include "citra_libretro/ios_perf_profile.h"
+#ifndef HAVE_FASTINTERP
+#error "AzaharFE iOS requires FastInterp"
+#endif
 #endif
 #include "core/arm/arm_interface.h"
 #include "core/arm/exclusive_monitor.h"
@@ -25,7 +29,9 @@
 #if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #endif
+#ifndef IOS
 #include "core/arm/dyncom/arm_dyncom.h"
+#endif
 #ifdef HAVE_FASTINTERP
 #include "core/arm/fastinterp/fastinterp.h"
 #endif
@@ -637,6 +643,26 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
 
     exclusive_monitor = MakeExclusiveMonitor(*memory, num_cores);
     cpu_cores.reserve(num_cores);
+#ifdef IOS
+    // FastInterp is the only interpreted CPU backend on iOS. Keep the
+    // Dynarmic selection and its existing executable-memory preflight intact.
+#if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
+    if (Settings::values.use_cpu_jit) {
+        for (u32 i = 0; i < num_cores; ++i) {
+            cpu_cores.push_back(std::make_shared<ARM_Dynarmic>(
+                *this, *memory, i, timing->GetTimer(i), *exclusive_monitor));
+        }
+        LibRetro::DisplayMessage("CPU27 backend=dynarmic");
+    } else
+#endif
+    {
+        for (u32 i = 0; i < num_cores; ++i) {
+            cpu_cores.push_back(std::make_shared<FastInterp::ARM_FastInterp>(
+                *this, *memory, i, timing->GetTimer(i)));
+        }
+        LibRetro::DisplayMessage("CPU27 backend=fastinterp");
+    }
+#else
     if (Settings::values.use_cpu_jit) {
 #if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
         for (u32 i = 0; i < num_cores; ++i) {
@@ -663,6 +689,7 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
                 std::make_shared<ARM_DynCom>(*this, *memory, USER32MODE, i, timing->GetTimer(i)));
         }
     }
+#endif // IOS
     running_core = cpu_cores[0].get();
 
     kernel->SetCPUs(cpu_cores);

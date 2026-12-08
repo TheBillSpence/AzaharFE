@@ -52,6 +52,10 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     return @[@"Top", @"Bottom"];
 }
 NSString *AZChoiceTitle(NSString *key, NSString *v) {
+    if ([key isEqual:@"AzaharJITPreset"] && [v isEqual:@"off"])
+        return @"FastInterp (no JIT)";
+    if ([key isEqual:@"AzaharExperimentalJIT"] && [v isEqual:@"off"])
+        return @"Off (FastInterp)";
     if ([key isEqual:@"AzaharSoftwareThreads"] && ![v isEqual:@"auto"])
         return [NSString stringWithFormat:@"%@ threads", v];
     if ([key isEqual:@"AzaharTouchSize"] || [key isEqual:@"AzaharControlOpacity"])
