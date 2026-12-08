@@ -3,6 +3,7 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <limits>
+#include <nihstro/shader_bytecode.h>
 #include <utility>
 #include "common/assert.h"
 #include "common/bit_set.h"
@@ -132,6 +133,28 @@ u64 ShaderSetup::GetSwizzleDataHash() {
     return swizzle_data_hash;
 }
 
+u16 ShaderSetup::MaskBoolUniforms(u16 values) {
+    if (!bool_uniform_mask_valid) {
+        bool_uniform_mask = 0;
+        // Over-approximate reachable tests: every possible bool branch in the
+        // program contributes. This cannot omit a value used by the decompiler.
+        for (const u32 word : GetProgramCode()) {
+            const nihstro::Instruction instr{word};
+            switch (instr.opcode.Value()) {
+            case nihstro::OpCode::Id::JMPU:
+            case nihstro::OpCode::Id::CALLU:
+            case nihstro::OpCode::Id::IFU:
+                bool_uniform_mask |= static_cast<u16>(1u << instr.flow_control.bool_uniform_id);
+                break;
+            default:
+                break;
+            }
+        }
+        bool_uniform_mask_valid = true;
+    }
+    return values & bool_uniform_mask;
+}
+
 // Returns the index of the highest most significant bit set.
 // 0001 -> 0, 0010 -> 1, 1000 -> 3...
 inline u32 HighestSetBitIndex(u32 mask) {
@@ -246,7 +269,7 @@ void ShaderSetup::UpdateProgramCodeRange(size_t offset, const u32* __restrict va
     }
 
     if (any_changed) {
-        if (!program_code_hash_dirty) {
+        if (!program_code_hash_dirty || bool_uniform_mask_valid) {
             MakeProgramCodeDirty();
         }
         if ((last_changed_offset + 1) > biggest_program_size) {

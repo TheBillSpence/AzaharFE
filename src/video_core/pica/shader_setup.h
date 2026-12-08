@@ -54,6 +54,7 @@ struct ShaderSetup {
 private:
     void MakeProgramCodeDirty() {
         program_code_hash_dirty = true;
+        bool_uniform_mask_valid = false;
         // program_code_pending_fixup = true;
         // has_fixup = false;
     }
@@ -83,6 +84,8 @@ public:
 
     u64 GetSwizzleDataHash();
 
+    u16 MaskBoolUniforms(u16 values);
+
     void DoProgramCodeFixup();
 
     inline void UpdateProgramCode(size_t offset, u32 value) {
@@ -93,7 +96,7 @@ public:
             return;
 
         inst = value;
-        if (!program_code_hash_dirty) {
+        if (!program_code_hash_dirty || bool_uniform_mask_valid) {
             MakeProgramCodeDirty();
         }
         if ((offset + 1) > biggest_program_size) {
@@ -173,6 +176,8 @@ private:
     u32 biggest_swizzle_size = 0;
     u64 program_code_hash{0};
     u64 swizzle_data_hash{0};
+    u16 bool_uniform_mask{};
+    bool bool_uniform_mask_valid{};
 
     // ProgramCode program_code_fixup{};
     // bool program_code_pending_fixup{true};
@@ -197,6 +202,7 @@ private:
         // ar & has_fixup;
         if (Archive::is_loading::value) {
             uniforms_dirty = true;
+            bool_uniform_mask_valid = false;
         }
     }
 };
