@@ -1274,6 +1274,13 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         const bool asynchronous = wantsAsync && _vkPresentedCount && _vkSetAsyncPresent;
         _metalActive = _vkSetMetalLayer && _vkPresentFrame && self.metalLayer &&
             (wantsAsync || split || [presentation isEqual:@"metal_sync"]);
+        if (!_metalActive && (wantsAsync || split || [presentation isEqual:@"metal_sync"])) {
+            [self writeDiagnostic:[NSString stringWithFormat:
+                @"METAL27 requested=%@ unavailable; using CPU readback (layer=%d setLayer=%d present=%d)",
+                presentation, self.metalLayer != nil, _vkSetMetalLayer != nullptr, _vkPresentFrame != nullptr]];
+        } else if (_metalActive && split && !asynchronous) {
+            [self writeDiagnostic:@"METAL27 split bridge unavailable; using synchronous Metal"];
+        }
         if (_vkSetAsyncPresent) _vkSetAsyncPresent(asynchronous);
         if (_vkSetSplitPresent) _vkSetSplitPresent(asynchronous && split);
         if (_metalActive) _vkSetMetalLayer((__bridge void *)self.metalLayer);
