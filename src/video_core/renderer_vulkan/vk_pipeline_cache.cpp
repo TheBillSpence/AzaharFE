@@ -724,8 +724,10 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
 #else
                 pipeline->WaitDone();
 #endif
-                RewindBoxPerf::pipeline_wait_ns.fetch_add(RewindBoxPerf::NowNs() - wait_start,
-                                                          std::memory_order_relaxed);
+                if (wait_start != 0) {
+                    RewindBoxPerf::pipeline_wait_ns.fetch_add(RewindBoxPerf::NowNs() - wait_start,
+                                                              std::memory_order_relaxed);
+                }
             }
 #ifdef IOS
             IOSGPU::Check();

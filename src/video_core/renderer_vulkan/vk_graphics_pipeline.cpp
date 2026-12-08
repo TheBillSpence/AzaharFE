@@ -201,7 +201,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
 
     const vk::PipelineMultisampleStateCreateInfo multisampling = {
         .rasterizationSamples = vk::SampleCountFlagBits(info.state.attachments.sample_count),
-        .sampleShadingEnable = true,
+        .sampleShadingEnable = info.state.attachments.sample_count > 1,
         .minSampleShading = 1.0f,
     };
 
@@ -386,9 +386,11 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     }();
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);
-        RewindBoxPerf::pipeline_builds.fetch_add(1, std::memory_order_relaxed);
-        RewindBoxPerf::pipeline_build_ns.fetch_add(RewindBoxPerf::NowNs() - build_start,
-                                                   std::memory_order_relaxed);
+        if (build_start != 0) {
+            RewindBoxPerf::pipeline_builds.fetch_add(1, std::memory_order_relaxed);
+            RewindBoxPerf::pipeline_build_ns.fetch_add(RewindBoxPerf::NowNs() - build_start,
+                                                       std::memory_order_relaxed);
+        }
     } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT &&
                fail_on_compile_required) {
         return false;

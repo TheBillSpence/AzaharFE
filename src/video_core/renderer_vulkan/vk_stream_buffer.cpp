@@ -284,11 +284,20 @@ void StreamBuffer::WaitPendingOperations(u64 requested_upper_bound) {
     if (!invalidation_mark) {
         return;
     }
+    // Every watch is on the same ordered scheduler timeline. Wait once for
+    // the maximum tick covering this allocation instead of waiting for each
+    // intermediate upload. Reused uniform watches need not have monotonic ticks.
+    u64 latest_tick = 0;
+    bool needs_wait = false;
     while (requested_upper_bound > wait_bound && wait_cursor < *invalidation_mark) {
-        auto& watch = previous_watches[wait_cursor];
+        const auto& watch = previous_watches[wait_cursor];
         wait_bound = watch.upper_bound;
-        scheduler.Wait(watch.tick);
+        latest_tick = std::max(latest_tick, watch.tick);
+        needs_wait = true;
         ++wait_cursor;
+    }
+    if (needs_wait) {
+        scheduler.Wait(latest_tick);
     }
 }
 
