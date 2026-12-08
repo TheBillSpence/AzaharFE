@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <ctime>
 
 namespace AzaharProfile {
 enum class Section : std::size_t {
@@ -21,6 +22,10 @@ enum class Section : std::size_t {
     ScreenDecode,
     DSPMix,
     AudioOutput,
+    PicaOuterWall,
+    PicaThreadCPU,
+    PicaSemaphoreWait,
+    PicaWorkerDrain,
     Count,
 };
 constexpr std::size_t SectionCount = static_cast<std::size_t>(Section::Count);
@@ -44,6 +49,21 @@ inline thread_local std::uint64_t sw_triangles = 0;
 inline thread_local std::uint64_t sw_rows = 0;
 inline thread_local std::uint64_t sw_jobs = 0;
 inline thread_local std::uint64_t sw_inline = 0;
+inline thread_local unsigned pica_depth = 0;
+inline thread_local unsigned pica_wait_depth = 0;
+
+inline std::uint64_t ThreadCpuNs() {
+    timespec ts{};
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
+           static_cast<std::uint64_t>(ts.tv_nsec);
+}
+
+inline void AddSample(Section section, std::uint64_t ns) {
+    auto& counter = counters[static_cast<std::size_t>(section)];
+    counter.ns.fetch_add(ns, std::memory_order_relaxed);
+    counter.calls.fetch_add(1, std::memory_order_relaxed);
+}
 
 inline bool Enabled() {
     return profiling_enabled.load(std::memory_order_relaxed);
@@ -67,18 +87,27 @@ inline void Configure(bool enabled) {
 class Scope final {
 public:
     explicit Scope(Section section_) : section(section_), active(Enabled()) {
-        if (active)
-            started = Clock::now();
+        if (!active) return;
+        started = Clock::now();
+        if (section == Section::PicaCommands) {
+            outer_pica = pica_depth++ == 0;
+            if (outer_pica) cpu_started = ThreadCpuNs();
+        }
     }
     ~Scope() {
-        if (!active)
-            return;
-        const auto elapsed =
-            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started);
-        auto& counter = counters[static_cast<std::size_t>(section)];
-        counter.ns.fetch_add(static_cast<std::uint64_t>(elapsed.count()),
-                             std::memory_order_relaxed);
-        counter.calls.fetch_add(1, std::memory_order_relaxed);
+        if (!active) return;
+        const auto elapsed = static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());
+        AddSample(section, elapsed);
+        if (section == Section::PicaCommands) {
+            --pica_depth;
+            if (outer_pica) {
+                AddSample(Section::PicaOuterWall, elapsed);
+                const auto cpu_end = ThreadCpuNs();
+                if (cpu_started && cpu_end >= cpu_started)
+                    AddSample(Section::PicaThreadCPU, cpu_end - cpu_started);
+            }
+        }
     }
     Scope(const Scope&) = delete;
     Scope& operator=(const Scope&) = delete;
@@ -86,6 +115,33 @@ public:
 private:
     Section section;
     bool active;
+    bool outer_pica = false;
+    std::uint64_t cpu_started = 0;
+    Clock::time_point started{};
+};
+
+// Attribute only waits made inside the PICA scope on the same thread. Count
+// the outermost measured wait to avoid double-counting nested renderer calls.
+class PicaWaitScope final {
+public:
+    explicit PicaWaitScope(Section section_) : section(section_) {
+        if (pica_depth == 0) return;
+        active = true;
+        outer = pica_wait_depth++ == 0;
+        if (outer) started = Clock::now();
+    }
+    ~PicaWaitScope() {
+        if (!active) return;
+        --pica_wait_depth;
+        if (outer) AddSample(section, static_cast<std::uint64_t>(
+            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count()));
+    }
+    PicaWaitScope(const PicaWaitScope&) = delete;
+    PicaWaitScope& operator=(const PicaWaitScope&) = delete;
+private:
+    Section section;
+    bool active = false;
+    bool outer = false;
     Clock::time_point started{};
 };
 

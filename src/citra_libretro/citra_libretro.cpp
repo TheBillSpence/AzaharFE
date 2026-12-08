@@ -448,6 +448,15 @@ void retro_run() {
                 stats.Milliseconds(S::SoftwareTriangles), stats.Milliseconds(S::ScreenDecode));
             LibRetro::DisplayMessage(report);
             std::snprintf(report, sizeof(report),
+                          "PERF27 PICA detail wall=%.1fms thread_cpu=%.1fms cpu_samples=%llu "
+                          "semaphore_call=%.1fms worker_drain=%.1fms",
+                          stats.Milliseconds(S::PicaOuterWall),
+                          stats.Milliseconds(S::PicaThreadCPU),
+                          static_cast<unsigned long long>(stats.calls[static_cast<std::size_t>(S::PicaThreadCPU)]),
+                          stats.Milliseconds(S::PicaSemaphoreWait),
+                          stats.Milliseconds(S::PicaWorkerDrain));
+            LibRetro::DisplayMessage(report);
+            std::snprintf(report, sizeof(report),
                           "PERF27 audio DSP %.1fms sink %.1fms; guest RAM callbacks "
                           "read=%llu write=%llu (emulation thread)",
                           stats.Milliseconds(S::DSPMix), stats.Milliseconds(S::AudioOutput),

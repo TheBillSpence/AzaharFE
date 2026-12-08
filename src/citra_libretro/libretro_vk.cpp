@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #ifdef IOS
 #include "citra_libretro/ios_flight_recorder.h"
+#include "citra_libretro/ios_perf_profile.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
@@ -1096,6 +1097,7 @@ void MasterSemaphoreLibRetro::Refresh() {
 
 void MasterSemaphoreLibRetro::Wait(u64 tick) {
 #ifdef IOS
+    AzaharProfile::PicaWaitScope pica_wait{AzaharProfile::Section::PicaSemaphoreWait};
     IOSGPU::Check();
 #endif
     if (timeline) {

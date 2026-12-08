@@ -129,6 +129,7 @@ bool Scheduler::WaitDispatchedWorkFor(std::chrono::milliseconds timeout) {
     if (!use_worker_thread) {
         return true;
     }
+    AzaharProfile::PicaWaitScope pica_wait{AzaharProfile::Section::PicaWorkerDrain};
     using Budget = ShaderSafety::DrainBudget;
     AZFlight::Scope flight{AZFlight::SchedulerProducer, 5};
     Budget budget{Budget::Clock::now(), timeout};
