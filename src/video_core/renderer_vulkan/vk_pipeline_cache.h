@@ -197,6 +197,7 @@ private:
     std::array<u32, NumDynamicOffsets> offsets{};
 
     std::array<u64, MAX_SHADER_STAGES> shader_hashes;
+    u64 vertex_program_id = 0;
     std::array<Shader*, MAX_SHADER_STAGES> current_shaders;
 
     Shader trivial_vertex_shader;
