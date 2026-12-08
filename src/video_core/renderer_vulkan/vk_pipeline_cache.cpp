@@ -135,6 +135,16 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .is_vulkan = true,
     };
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Use the experimental Vulkan optimization setting as opt-in, with
+    // an explicit negotiated float16 feature and profile-keyed cache.
+    profile.vk_fragment_half = instance.IsShaderFloat16Supported() &&
+                               !profile.vk_disable_spirv_optimizer &&
+                               profile.vk_use_spirv_generator;
+    LOG_INFO(Render_Vulkan, "Experimental FP16 TEV RGB arithmetic: {}",
+             static_cast<bool>(profile.vk_fragment_half));
+#endif
+
     const auto& traits = instance.GetAllTraits();
     size_t i = 0;
     for (const auto& it : traits) {

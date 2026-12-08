@@ -137,6 +137,10 @@ public:
     }
 
     /// Returns true when VK_EXT_extended_dynamic_state is supported
+    bool IsShaderFloat16Supported() const {
+        return shader_float16;
+    }
+
     bool IsExtendedDynamicStateSupported() const {
         return extended_dynamic_state;
     }
@@ -357,6 +361,7 @@ protected:
     bool image_view_reinterpretation{true};
     u32 min_vertex_stride_alignment{1};
     bool timeline_semaphores{};
+    bool shader_float16{};
     bool extended_dynamic_state{};
     bool loses_dynamic_state_on_pipeline_change{};
     bool dynamic_blend_equation{};

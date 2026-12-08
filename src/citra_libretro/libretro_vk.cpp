@@ -84,6 +84,7 @@ extern "C" void azahar_ios_vk_schedule_present(void* scheduler,
 static const struct retro_hw_render_interface_vulkan* vulkan_intf;
 static VkDevice negotiated_device = VK_NULL_HANDLE;
 static std::vector<std::string> negotiated_extensions;
+static bool negotiated_float16 = false;
 
 namespace LibRetro {
 
@@ -180,6 +181,12 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         enabled_exts, available_exts, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
     const bool has_dynamic_vertex = AddExtensionIfAvailable(
         enabled_exts, available_exts, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+#if defined(IOS) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    const bool has_float16 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+#else
+    const bool has_float16 = false;
+#endif
 
     auto get_features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
         get_instance_proc_addr(instance, "vkGetPhysicalDeviceFeatures2"));
@@ -202,6 +209,8 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
     VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT dynamic_vertex{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    VkPhysicalDeviceShaderFloat16Int8FeaturesKHR float16_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR};
     auto chain_optional = [&](auto& feature, bool supported) {
         if (supported) {
             feature.pNext = enabled_features.pNext;
@@ -212,6 +221,7 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     chain_optional(dynamic_state, has_dynamic_state);
     chain_optional(dynamic_state3, has_dynamic_state3);
     chain_optional(dynamic_vertex, has_dynamic_vertex);
+    chain_optional(float16_features, has_float16);
     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timeline_features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
     if (has_timeline) {
@@ -227,6 +237,7 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         .extendedDynamicState3ColorWriteMask = dynamic_state3.extendedDynamicState3ColorWriteMask,
     };
     dynamic_state3 = requested_dynamic_state3;
+    float16_features.shaderInt8 = VK_FALSE;
     if (required_features) {
         VkBool32 required[sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32)];
         VkBool32 supported[sizeof(required) / sizeof(VkBool32)];
@@ -313,13 +324,14 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         result = vkCreateDevice(gpu, &device_info, nullptr, &device);
     }
     if (result != VK_SUCCESS &&
-        (has_dynamic_state || has_dynamic_state3 || has_dynamic_vertex)) {
+        (has_dynamic_state || has_dynamic_state3 || has_dynamic_vertex || has_float16)) {
         enabled_features.pNext = base_features;
         timeline_features.timelineSemaphore = VK_FALSE;
         dynamic_state.extendedDynamicState = VK_FALSE;
         dynamic_state3.extendedDynamicState3ColorBlendEquation = VK_FALSE;
         dynamic_state3.extendedDynamicState3ColorWriteMask = VK_FALSE;
         dynamic_vertex.vertexInputDynamicState = VK_FALSE;
+        float16_features.shaderFloat16 = VK_FALSE;
         std::erase_if(enabled_exts, [&](const char* extension) {
             for (unsigned i = 0; i < num_required_device_extensions; ++i) {
                 if (required_device_extensions[i] &&
@@ -329,6 +341,7 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
             return !strcmp(extension, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) ||
                    !strcmp(extension, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) ||
                    !strcmp(extension, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) ||
                    !strcmp(extension, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
         });
         device_info.enabledExtensionCount = static_cast<uint32_t>(enabled_exts.size());
@@ -365,6 +378,7 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         }
     }
     negotiated_device = device;
+    negotiated_float16 = has_float16 && float16_features.shaderFloat16;
 
     // Get the queue
     PFN_vkGetDeviceQueue vkGetDeviceQueue =
@@ -478,6 +492,7 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
     if (negotiated_device == vulkan_intf->device) {
         // The negotiated Vulkan 1.1 device does not enable shaderOutputLayer.
         layered_rendering_supported = false;
+        shader_float16 = negotiated_float16;
     } else {
         // External frontends may not enable every advertised extension.
         extended_dynamic_state = false;

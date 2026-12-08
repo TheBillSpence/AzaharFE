@@ -228,6 +228,7 @@ private:
     Id void_id{};
     Id bool_id{};
     Id f32_id{};
+    Id half_rgb_id{};
     Id i32_id{};
     Id u32_id{};
 

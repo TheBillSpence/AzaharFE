@@ -1431,6 +1431,43 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
     const Id zero_vec{ConstF32(0.f, 0.f, 0.f)};
     Id color{};
 
+    // Restrict native half arithmetic to the bounded RGB combiner.
+    // Keep alpha, DOT3 (which can feed alpha), depth, fog, lighting,
+    // coordinates and the PICA's 8-bit rounding at their original precision.
+    if (profile.vk_fragment_half) {
+        const auto half = [&](Id x) { return OpFConvert(half_rgb_id, x); };
+        const auto full = [&](Id x) {
+            return OpFClamp(vec_ids.Get(3), OpFConvert(vec_ids.Get(3), x), zero_vec, one_vec);
+        };
+        switch (operation) {
+        case Operation::Modulate:
+            return full(OpFMul(half_rgb_id, half(color_results_1), half(color_results_2)));
+        case Operation::Add:
+            return full(OpFAdd(half_rgb_id, half(color_results_1), half(color_results_2)));
+        case Operation::Subtract:
+            return full(OpFSub(half_rgb_id, half(color_results_1), half(color_results_2)));
+        case Operation::AddSigned:
+            return full(OpFSub(half_rgb_id,
+                               OpFAdd(half_rgb_id, half(color_results_1), half(color_results_2)),
+                               half(half_vec)));
+        case Operation::Lerp:
+            return full(OpFMix(half_rgb_id, half(color_results_2), half(color_results_1),
+                               half(color_results_3)));
+        case Operation::MultiplyThenAdd:
+            return full(OpFma(half_rgb_id, half(color_results_1), half(color_results_2),
+                              half(color_results_3)));
+        case Operation::AddThenMultiply:
+            return full(OpFMul(half_rgb_id,
+                               OpFMin(half_rgb_id,
+                                      OpFAdd(half_rgb_id, half(color_results_1),
+                                             half(color_results_2)),
+                                      half(one_vec)),
+                               half(color_results_3)));
+        default:
+            break;
+        }
+    }
+
     switch (operation) {
     case Operation::Replace:
         color = color_results_1;
@@ -1519,6 +1556,9 @@ void FragmentModule::DefineArithmeticTypes() {
     void_id = Name(TypeVoid(), "void_id");
     bool_id = Name(TypeBool(), "bool_id");
     f32_id = Name(TypeFloat(32), "f32_id");
+    if (profile.vk_fragment_half) {
+        half_rgb_id = Name(TypeVector(TypeFloat(16), 3), "half_rgb_id");
+    }
     i32_id = Name(TypeSInt(32), "i32_id");
     u32_id = Name(TypeUInt(32), "u32_id");
 
@@ -1535,6 +1575,9 @@ void FragmentModule::DefineEntryPoint() {
     AddCapability(spv::Capability::Shader);
     AddCapability(spv::Capability::SampledBuffer);
     AddCapability(spv::Capability::ImageQuery);
+    if (profile.vk_fragment_half) {
+        AddCapability(spv::Capability::Float16);
+    }
     if (use_fragment_shader_barycentric) {
         AddCapability(spv::Capability::FragmentBarycentricKHR);
         AddExtension("SPV_KHR_fragment_shader_barycentric");
