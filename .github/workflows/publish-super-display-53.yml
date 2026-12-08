@@ -1,0 +1,104 @@
+name: Publish SUPER DISPLAY Build 53
+
+on:
+  push:
+    branches: [publish-super-display-53]
+    paths: ['.github/workflows/publish-super-display-53.yml']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-super-display-53
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'TheBillSpence/AzaharFE'
+    runs-on: ubuntu-latest
+    timeout-minutes: 125
+    permissions:
+      actions: read
+      contents: write
+      attestations: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: TheBillSpence/AzaharFE
+      RUN_ID: '48105340474'
+      BUILD_SHA: 'd9f87f8c82872f46507ef3fcfb38518e542d6084'
+      TAG: 'v1.2.0-super-display.53'
+    steps:
+      - name: Verify exact build and wait for successful completion
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in $(seq 1 120); do
+            gh api "repos/$GH_REPO/actions/runs/$RUN_ID" > run.json
+            jq -e --arg sha "$BUILD_SHA" --arg repo "$GH_REPO" '
+              .head_sha == $sha and
+              .head_repository.full_name == $repo and
+              .head_branch == "SUPER-EXPERIMENTAL-DISPLAY" and
+              .path == ".github/workflows/super-experimental-display.yml" and
+              .run_number == 53
+            ' run.json >/dev/null
+            if [[ "$(jq -r .status run.json)" == completed ]]; then
+              jq -e '.conclusion == "success"' run.json >/dev/null
+              exit 0
+            fi
+            sleep 60
+          done
+          echo "::error::Build did not complete within the publication window."
+          exit 1
+
+      - name: Check out exact build source and publisher verification key
+        uses: actions/checkout@v4
+        with:
+          ref: 'd9f87f8c82872f46507ef3fcfb38518e542d6084'
+          persist-credentials: false
+
+      - name: Download and verify exact unsigned IPA and checksum
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          gh run download "$RUN_ID" --name azahar-super-experimental-display-unsigned --dir dist
+          gh run download "$RUN_ID" --name azahar-super-experimental-display-checksum --dir dist
+          cd dist
+          sha256sum -c azahar-super-experimental-display-unsigned.ipa.sha256
+          unzip -tq azahar-super-experimental-display-unsigned.ipa
+          gh attestation verify azahar-super-experimental-display-unsigned.ipa \
+            --repo "$GH_REPO" \
+            --signer-workflow "$GH_REPO/.github/workflows/super-experimental-display.yml" \
+            --source-ref refs/heads/SUPER-EXPERIMENTAL-DISPLAY \
+            --source-digest "$BUILD_SHA" --deny-self-hosted-runners
+          mkdir -p publisher-check
+          for item in Info.plist AZBuildIdentity.json AZBuildIdentity.sig; do
+            unzip -p azahar-super-experimental-display-unsigned.ipa "Payload/AzaharIOS.app/$item" > "publisher-check/$item"
+          done
+          python3 ../tools/release-identity.py verify-publisher publisher-check
+          mv azahar-super-experimental-display-unsigned.ipa AzaharFE-SUPER-DISPLAY-53.ipa
+          sha256sum AzaharFE-SUPER-DISPLAY-53.ipa > AzaharFE-SUPER-DISPLAY-53.ipa.sha256
+
+      - name: Publish new prerelease without replacing official releases
+        shell: bash
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" >/dev/null 2>&1 || gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::Release or tag already exists; refusing to overwrite."
+            exit 1
+          fi
+          cat > notes.md <<EOF
+          Experimental SUPER-EXPERIMENTAL-DISPLAY Build #53.
+          
+          - Independent iOS output images and Texel renderer correctness changes.
+          - Unsigned ARM64 IPA; sideload using your chosen signing tool.
+          - Exact source: https://github.com/$GH_REPO/tree/$BUILD_SHA
+          - Build: https://github.com/$GH_REPO/actions/runs/$RUN_ID
+          - SHA-256 checksum attached. Publisher manifest and build provenance verified.
+          - GPL-3.0 license and upstream notices are retained. Corresponding source and pinned submodules are available at the linked revision.
+          - Experimental: device performance and stability are not validated. Back up saves before installing.
+          EOF
+          gh release create "$TAG" dist/AzaharFE-SUPER-DISPLAY-53.ipa dist/AzaharFE-SUPER-DISPLAY-53.ipa.sha256 \
+            --target "$BUILD_SHA" --title "AzaharFE SUPER DISPLAY — Build #53" \
+            --prerelease --latest=false --notes-file notes.md
+          gh release view "$TAG" --json url,assets,isPrerelease
