@@ -1187,8 +1187,9 @@ void RendererVulkan::SwapBuffers() {
         secondary_window->PollEvents();
     }
 #endif
+    // Submit the work of a skipped frame without waiting for the GPU (Azahar #2850).
     if (!screenRendered) {
-        scheduler.Finish();
+        scheduler.Flush();
     }
 
     system.perf_stats->EndSwap();
