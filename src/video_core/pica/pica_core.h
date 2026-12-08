@@ -20,9 +20,7 @@ namespace Memory {
 class MemorySystem;
 }
 
-namespace VideoCore {
-class RasterizerInterface;
-}
+#include "video_core/rasterizer_interface.h"
 
 namespace Pica {
 
@@ -142,6 +140,10 @@ private:
     void DrawArrays(bool is_indexed);
 
     void LoadVertices(bool is_indexed);
+
+    /// RewindBox: runs the vertex shader on the CPU for a draw of two triangles that may write
+    /// a whole target (clear by draw) and tells whether they cover the viewport.
+    VideoCore::RasterizerInterface::DrawCover ComputeDrawCover(bool is_indexed);
 
 public:
     union Regs {
@@ -413,6 +415,9 @@ private:
     PrimitiveAssembler primitive_assembler;
     CommandList cmd_list;
     std::unique_ptr<ShaderEngine> shader_engine;
+    /// RewindBox: interpreter for the few vertices of ComputeDrawCover (no JIT compilation of a
+    /// shader the GPU runs: that took one whole-program compile per shader, a hitch).
+    std::unique_ptr<ShaderEngine> cover_engine;
 };
 
 #define GPU_REG_INDEX(field_name) (offsetof(Pica::PicaCore::Regs, field_name) / sizeof(u32))

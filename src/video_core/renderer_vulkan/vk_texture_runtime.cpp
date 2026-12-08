@@ -4,6 +4,7 @@
 
 #include "video_core/renderer_vulkan/vk_texture_runtime.h"
 
+#include <algorithm>
 #include <limits>
 #include <span>
 #include <string>
@@ -26,6 +27,7 @@
 #include "video_core/renderer_vulkan/pica_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
+#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_texture_runtime.h"
 
@@ -339,6 +341,9 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
     }
 
     if (src_format == PixelFormat::D24S8 && dst_format == PixelFormat::RGBA8) {
+        MaterializeStencil(source);
+        // RewindBox: the conversion writes the destination as a storage image.
+        dest.EnsureShaderStorage();
         return blit_helper.ConvertDS24S8ToRGBA8(source, dest, copy);
     }
 
@@ -349,6 +354,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
+    RewindBoxPerf::counters.split_other += renderpass_cache.IsAnyRendering() ? 1 : 0;
     renderpass_cache.EndRendering();
 
     const RecordParams params = {
@@ -362,7 +368,37 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
     // texture at the same time
 
     if (clear.texture_rect == surface.GetScaledRect() && (surface.GetSampleCount() == 1)) {
-        scheduler.Record([params, clear](vk::CommandBuffer cmdbuf) {
+        // RewindBox (tiled GPUs): a clear of the whole first level of a 2D image waits for the
+        // next command; the render pass that begins next on it takes it as its load operation
+        // (RenderManager::DeferClear). Frame clears (memory fills of the color and depth
+        // buffers) then cost no write of their own and no reload at a high internal resolution.
+        if (clear.texture_level == 0 && clear.texture_layer == 0 &&
+            surface.texture_type != VideoCore::TextureType::CubeMap) {
+            const bool is_color =
+                static_cast<bool>(params.aspect & vk::ImageAspectFlagBits::eColor);
+            vk::ClearValue value{};
+            if (is_color) {
+                value.color = MakeClearColorValue(clear.value.color);
+            } else {
+                value.depthStencil = MakeClearDepthStencilValue(clear.value);
+            }
+            renderpass_cache.DeferClear(DeferredClear{
+                .image = params.src_image,
+                .aspect = params.aspect,
+                .pipeline_flags = params.pipeline_flags,
+                .src_access = params.src_access,
+                .value = value,
+                .width = clear.texture_rect.GetWidth(),
+                .height = clear.texture_rect.GetHeight(),
+            });
+            if (surface.pixel_format == PixelFormat::D24S8) {
+                surface.stencil_virtual = true;
+                surface.stencil_value = clear.value.stencil;
+            }
+            return true;
+        }
+        ResolveClears({&surface});
+        scheduler.RecordIndependent([params, clear](vk::CommandBuffer cmdbuf) {
             const vk::ImageSubresourceRange range = {
                 .aspectMask = params.aspect,
                 .baseMipLevel = clear.texture_level,
@@ -419,6 +455,7 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
 
 void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
                                                 const VideoCore::TextureClear& clear) {
+    RewindBoxPerf::counters.partial++;
     const bool is_color = surface.type != VideoCore::SurfaceType::Depth &&
                           surface.type != VideoCore::SurfaceType::DepthStencil;
 
@@ -438,7 +475,11 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
     const vk::Framebuffer framebuffer =
         surface.Framebuffer((surface.GetSampleCount() > 1) ? Type::MultiSampled : Type::Current);
 
-    scheduler.Record([params, is_color, clear, render_pass, framebuffer](vk::CommandBuffer cmdbuf) {
+    // RewindBox: the render pass begins and ends in this command; held clears of other images
+    // keep waiting.
+    ResolveClears({&surface});
+    scheduler.RecordIndependent([params, is_color, clear, render_pass,
+                                 framebuffer](vk::CommandBuffer cmdbuf) {
         const vk::AccessFlags access_flag =
             is_color ? vk::AccessFlagBits::eColorAttachmentRead |
                            vk::AccessFlagBits::eColorAttachmentWrite
@@ -505,9 +546,34 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
     });
 }
 
+void TextureRuntime::NoteTransferSplit(const Surface& source) {
+    if (!renderpass_cache.IsAnyRendering()) {
+        return;
+    }
+    RewindBoxPerf::counters.split_other++;
+    if (renderpass_cache.RendersInto(source.Image())) {
+        RewindBoxPerf::counters.xfer_drawn++;
+    } else {
+        RewindBoxPerf::counters.xfer_other++;
+    }
+}
+
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
+    // RewindBox: one copy that writes the whole first level of the destination.
+    const bool whole_dest =
+        copies.size() == 1 &&
+        CoversWholeImage(dest, copies[0].dst_level, copies[0].dst_layer, copies[0].dst_offset.x,
+                         copies[0].dst_offset.y, copies[0].extent.width,
+                         copies[0].extent.height);
+    MaterializeStencil(source);
+    MaterializeStencil(dest);
+    if (whole_dest && PropagateClear(source, dest, copies[0].src_level, copies[0].src_layer)) {
+        return true;
+    }
+    NoteTransferSplit(source);
     renderpass_cache.EndRendering();
+    RewindBoxPerf::counters.copies++;
 
     const RecordParams params = {
         .aspect = source.Aspect(),
@@ -542,7 +608,11 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         };
     });
 
-    scheduler.Record([params, copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
+    if (whole_dest) {
+        DiscardOverwrittenClear(source, dest, params.aspect);
+    }
+    ResolveClears({&source, &dest});
+    scheduler.RecordIndependent([params, copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
         const bool self_copy = params.src_image == params.dst_image;
         const vk::ImageLayout new_src_layout =
             self_copy ? vk::ImageLayout::eGeneral : vk::ImageLayout::eTransferSrcOptimal;
@@ -607,14 +677,154 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     return true;
 }
 
+namespace {
+
+/// RewindBox: one log line per distinct shape of blit (path, guest formats, surface sizes and
+/// rectangles in scaled pixels), at most 32 per session, so that a device journal shows which
+/// path the transfers of a game take and why. Emulation thread only.
+void NoteBlitShape(std::string_view path, const Surface& source, const Surface& dest,
+                   const VideoCore::TextureBlit& blit) {
+    struct Shape {
+        std::string_view path;
+        VideoCore::PixelFormat src_format;
+        VideoCore::PixelFormat dst_format;
+        u32 src_width, src_height, dst_width, dst_height;
+        Common::Rectangle<u32> src_rect, dst_rect;
+        u32 src_level, dst_level;
+
+        bool operator==(const Shape&) const = default;
+    };
+    static boost::container::static_vector<Shape, 32> seen;
+    const Shape shape = {
+        .path = path,
+        .src_format = source.pixel_format,
+        .dst_format = dest.pixel_format,
+        .src_width = source.GetScaledWidth(),
+        .src_height = source.GetScaledHeight(),
+        .dst_width = dest.GetScaledWidth(),
+        .dst_height = dest.GetScaledHeight(),
+        .src_rect = blit.src_rect,
+        .dst_rect = blit.dst_rect,
+        .src_level = blit.src_level,
+        .dst_level = blit.dst_level,
+    };
+    if (seen.size() == seen.capacity() || std::find(seen.begin(), seen.end(), shape) != seen.end()) {
+        return;
+    }
+    seen.push_back(shape);
+    LOG_INFO(Render_Vulkan,
+             "[rb-perf] azahar blit path={} src={} {}x{} rect=({},{})-({},{}) level={} dst={} "
+             "{}x{} rect=({},{})-({},{}) level={}",
+             path, VideoCore::PixelFormatAsString(shape.src_format), shape.src_width,
+             shape.src_height, shape.src_rect.left, shape.src_rect.bottom, shape.src_rect.right,
+             shape.src_rect.top, shape.src_level, VideoCore::PixelFormatAsString(shape.dst_format),
+             shape.dst_width, shape.dst_height, shape.dst_rect.left, shape.dst_rect.bottom,
+             shape.dst_rect.right, shape.dst_rect.top, shape.dst_level);
+}
+
+} // Anonymous namespace
+
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    const auto& src = blit.src_rect;
+    const auto& dst = blit.dst_rect;
+    const u32 src_width = src.right > src.left ? src.right - src.left : src.left - src.right;
+    const u32 src_height = src.top > src.bottom ? src.top - src.bottom : src.bottom - src.top;
+    // RewindBox: an unflipped destination rectangle that is the whole first level.
+    const bool whole_dest = dst.right > dst.left && dst.top > dst.bottom &&
+                            CoversWholeImage(dest, blit.dst_level, blit.dst_layer, dst.left,
+                                             dst.bottom, dst.right - dst.left,
+                                             dst.top - dst.bottom);
+    // RewindBox: a source holding nothing but a held whole-image clear (a buffer the game filled
+    // and transfers without drawing into it) gives the destination the same held clear: no read,
+    // no write now, and the destination's render pass may still take it as its load operation.
+    if (whole_dest && PropagateClear(source, dest, blit.src_level, blit.src_layer)) {
+        return true;
+    }
+    // RewindBox: a nearest, unflipped, equal-size color transfer between images of the same
+    // Vulkan format does not need a render-based blit. A native image copy is lossless and avoids
+    // fragment work on Metal. The same storage is copied bit for bit whatever the guest formats
+    // (RGBA8 to the RGBA8-backed RGB8 of a display transfer, as vkCmdBlitImage with NEAREST does).
+    // Keep conversion, custom textures, MSAA, flips, scaling and self-blits on the paths below.
+    if (source.sample_count == 1 && dest.sample_count == 1 && !source.IsCustom() &&
+        !dest.IsCustom() && source.Aspect() == vk::ImageAspectFlagBits::eColor &&
+        dest.Aspect() == vk::ImageAspectFlagBits::eColor &&
+        dest.traits.native == source.traits.native && source.Image() != dest.Image() &&
+        src.right > src.left && src.top > src.bottom &&
+        dst.right > dst.left && dst.top > dst.bottom &&
+        src.right - src.left == dst.right - dst.left &&
+        src.top - src.bottom == dst.top - dst.bottom) {
+        const VideoCore::TextureCopy copy = {
+            .src_level = blit.src_level,
+            .dst_level = blit.dst_level,
+            .src_layer = blit.src_layer,
+            .dst_layer = blit.dst_layer,
+            .src_offset = {src.left, src.bottom},
+            .dst_offset = {dst.left, dst.bottom},
+            .extent = {src.right - src.left, src.top - src.bottom},
+        };
+        NoteBlitShape("copy", source, dest, blit);
+        return CopyTextures(source, dest, std::span<const VideoCore::TextureCopy>{&copy, 1});
+    }
+    // RewindBox (tiled GPUs): an equal-size color copy, flipped (every tiled-to-linear display
+    // transfer) or between guest formats, is drawn without vkCmdBlitImage: MoltenVK draws such a
+    // blit with a render pass that loads and stores the whole destination level around it (38.4 MB
+    // each way for a top screen at 10x, more when the transfer writes part of a larger surface).
+    // Both paths below write the texels vkCmdBlitImage with NEAREST writes, from the same source
+    // texels, through the same conversion to the destination format.
+    const bool exact_color_copy =
+        source.sample_count == 1 && dest.sample_count == 1 && !source.IsCustom() &&
+        !dest.IsCustom() && source.Image() != dest.Image() &&
+        (source.type == VideoCore::SurfaceType::Color ||
+         source.type == VideoCore::SurfaceType::Texture) &&
+        dest.type == VideoCore::SurfaceType::Color && blit.src_level == 0 &&
+        blit.src_layer == 0 && source.texture_type != VideoCore::TextureType::CubeMap &&
+        dst.right > dst.left && dst.top > dst.bottom && src_width == dst.right - dst.left &&
+        src_height == dst.top - dst.bottom &&
+        std::max(src.left, src.right) <= source.GetScaledWidth() &&
+        std::max(src.bottom, src.top) <= source.GetScaledHeight();
+    // The whole first level of the destination: a render pass that clears its attachment on load
+    // instead of loading it, then stores it (any guest color format).
+    if (exact_color_copy && whole_dest) {
+        NoteTransferSplit(source);
+        renderpass_cache.EndRendering();
+        DiscardOverwrittenClear(source, dest, vk::ImageAspectFlagBits::eColor);
+        ResolveClears({&source});
+        RewindBoxPerf::counters.rp_blits++;
+        NoteBlitShape("pass", source, dest, blit);
+        return blit_helper.BlitColor(source, dest, blit);
+    }
+    // A rectangle of a larger RGBA8 destination (a guest framebuffer inside a surface the cache
+    // made for a larger region): a compute dispatch writes the rectangle alone, nothing else of
+    // the destination is read or written. The destination takes the storage usage once
+    // (EnsureShaderStorage); later surfaces of the same region have it from their creation.
+    if (exact_color_copy && dest.traits.native == vk::Format::eR8G8B8A8Unorm &&
+        dest.traits.storage_support && dest.levels == 1 && blit.dst_level == 0 &&
+        blit.dst_layer == 0 && dest.texture_type != VideoCore::TextureType::CubeMap &&
+        dst.right <= dest.GetScaledWidth() && dst.top <= dest.GetScaledHeight()) {
+        NoteTransferSplit(source);
+        renderpass_cache.EndRendering();
+        dest.EnsureShaderStorage();
+        ResolveClears({&source, &dest});
+        RewindBoxPerf::counters.cs_blits++;
+        NoteBlitShape("compute", source, dest, blit);
+        return blit_helper.BlitColorCompute(source, dest, blit);
+    }
+    RewindBoxPerf::counters.blits++;
+    // MoltenVK renders a flipped, scaled or converting blit into the whole destination level.
+    RewindBoxPerf::counters.blit_pixels +=
+        u64{std::max(dest.GetScaledWidth() >> blit.dst_level, 1u)} *
+        std::max(dest.GetScaledHeight() >> blit.dst_level, 1u);
+    NoteBlitShape("blit", source, dest, blit);
     const bool is_depth_stencil = source.type == VideoCore::SurfaceType::DepthStencil;
     const auto& depth_traits = instance.GetTraits(source.pixel_format);
     if (is_depth_stencil && !depth_traits.blit_support) {
+        MaterializeStencil(source);
+        MaterializeStencil(dest);
         return blit_helper.BlitDepthStencil(source, dest, blit);
     }
 
+    NoteTransferSplit(source);
     renderpass_cache.EndRendering();
 
     // Must resolve images first
@@ -636,7 +846,11 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         .dst_image = dest.Image(),
     };
 
-    scheduler.Record([params, blit](vk::CommandBuffer cmdbuf) {
+    if (whole_dest && source.sample_count == 1 && dest.sample_count == 1) {
+        DiscardOverwrittenClear(source, dest, params.aspect);
+    }
+    ResolveClears({&source, &dest});
+    scheduler.RecordIndependent([params, blit](vk::CommandBuffer cmdbuf) {
         const std::array source_offsets = {
             vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                          static_cast<s32>(blit.src_rect.bottom), 0},
@@ -759,6 +973,304 @@ bool TextureRuntime::NeedsConversion(const Surface& surface) const {
            traits.aspect != (vk::ImageAspectFlagBits::eDepth | vk::ImageAspectFlagBits::eStencil);
 }
 
+void TextureRuntime::ResolveClears(std::initializer_list<const Surface*> surfaces) {
+    // RewindBox: a transfer touching a surface also needs its virtual stencil plane in memory.
+    for (const Surface* surface : surfaces) {
+        MaterializeStencil(*surface);
+    }
+    if (!scheduler.IsBeforeRecordPending()) {
+        return; // nothing held back
+    }
+    boost::container::small_vector<vk::Image, 2 * Type::Num> images;
+    for (const Surface* surface : surfaces) {
+        for (const Handle& handle : surface->handles) {
+            if (handle.image) {
+                images.push_back(handle.image);
+            }
+        }
+    }
+    renderpass_cache.FlushDeferredClears(images);
+}
+
+void TextureRuntime::MaterializeStencil(const Surface& surface) {
+    if (!surface.stencil_virtual) {
+        return;
+    }
+    surface.stencil_virtual = false;
+    renderpass_cache.EndRendering();
+    ResolveClears({&surface}); // a clear held back for the image keeps its place
+    RewindBoxPerf::counters.stencil_materialized++;
+    scheduler.RecordIndependent([image = surface.Image(), stages = surface.PipelineStageFlags(),
+                                 access = surface.AccessFlags(),
+                                 value = surface.stencil_value](vk::CommandBuffer cmdbuf) {
+        const vk::ImageSubresourceRange range = {
+            .aspectMask = vk::ImageAspectFlagBits::eStencil,
+            .baseMipLevel = 0,
+            .levelCount = 1,
+            .baseArrayLayer = 0,
+            .layerCount = 1,
+        };
+        const vk::ImageMemoryBarrier pre_barrier = {
+            .srcAccessMask = access,
+            .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .oldLayout = vk::ImageLayout::eGeneral,
+            .newLayout = vk::ImageLayout::eTransferDstOptimal,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresourceRange = range,
+        };
+        const vk::ImageMemoryBarrier post_barrier = {
+            .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+            .dstAccessMask = access,
+            .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+            .newLayout = vk::ImageLayout::eGeneral,
+            .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+            .image = image,
+            .subresourceRange = range,
+        };
+        cmdbuf.pipelineBarrier(stages, vk::PipelineStageFlagBits::eTransfer,
+                               vk::DependencyFlagBits::eByRegion, {}, {}, pre_barrier);
+        cmdbuf.clearDepthStencilImage(image, vk::ImageLayout::eTransferDstOptimal,
+                                      vk::ClearDepthStencilValue{.depth = 0.0f, .stencil = value},
+                                      range);
+        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, stages,
+                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
+    });
+}
+
+bool TextureRuntime::CoversWholeImage(const Surface& surface, u32 level, u32 layer, u32 x, u32 y,
+                                      u32 width, u32 height) noexcept {
+    return level == 0 && layer == 0 && x == 0 && y == 0 && width == surface.GetScaledWidth() &&
+           height == surface.GetScaledHeight() &&
+           surface.texture_type != VideoCore::TextureType::CubeMap;
+}
+
+bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_level,
+                                    u32 src_layer) {
+    if (!scheduler.IsBeforeRecordPending() || src_level != 0 || src_layer != 0 ||
+        source.Image() == dest.Image() || source.sample_count != 1 || dest.sample_count != 1 ||
+        source.IsCustom() || dest.IsCustom() ||
+        source.Aspect() != vk::ImageAspectFlagBits::eColor ||
+        dest.Aspect() != vk::ImageAspectFlagBits::eColor ||
+        source.traits.native != dest.traits.native) {
+        return false;
+    }
+    // Held, hence nothing recorded on the image since the clear was asked: its whole first level
+    // still holds only the clear value. The same Vulkan format encodes that value as the same
+    // bits in the destination, which a copy or a nearest blit of it would write there.
+    const DeferredClear* const held = renderpass_cache.FindDeferredClear(source.Image());
+    if (held == nullptr || held->aspect != vk::ImageAspectFlagBits::eColor ||
+        held->width != source.GetScaledWidth() || held->height != source.GetScaledHeight()) {
+        return false;
+    }
+    const vk::ClearValue value = held->value; // DeferClear may move the held clears
+    renderpass_cache.DeferClear(DeferredClear{
+        .image = dest.Image(),
+        .aspect = dest.Aspect(),
+        .pipeline_flags = dest.PipelineStageFlags(),
+        .src_access = dest.AccessFlags(),
+        .value = value,
+        .width = dest.GetScaledWidth(),
+        .height = dest.GetScaledHeight(),
+    });
+    RewindBoxPerf::counters.propagated++;
+    return true;
+}
+
+void TextureRuntime::DiscardOverwrittenClear(const Surface& source, const Surface& dest,
+                                             vk::ImageAspectFlags aspect) {
+    if (!scheduler.IsBeforeRecordPending() || source.Image() == dest.Image()) {
+        return;
+    }
+    const DeferredClear* const held = renderpass_cache.FindDeferredClear(dest.Image());
+    if (held != nullptr && held->aspect == aspect) {
+        renderpass_cache.DiscardDeferredClear(dest.Image());
+    }
+}
+
+void TextureRuntime::NoteRetainedSurface() noexcept {
+    RewindBoxPerf::counters.retained++;
+}
+
+void TextureRuntime::Retire(Handle&& handle) {
+    // Commands recorded until now may still use the images: the same rule as the rasterizer
+    // cache's garbage collector (RunGarbageCollector).
+    retired.emplace_back(GetResourceTick(), std::move(handle));
+    CollectRetired();
+}
+
+namespace {
+u64 StorageHintKey(PAddr addr, u32 width, u32 height) {
+    return (u64{addr} << 32) ^ (u64{width} << 16) ^ u64{height};
+}
+} // Anonymous namespace
+
+void TextureRuntime::NoteShaderStorage(PAddr addr, u32 width, u32 height) {
+    if (storage_hints.size() < 4096) {
+        storage_hints.insert(StorageHintKey(addr, width, height));
+    }
+}
+
+bool TextureRuntime::WantsShaderStorage(PAddr addr, u32 width, u32 height) const {
+    return !storage_hints.empty() && storage_hints.contains(StorageHintKey(addr, width, height));
+}
+
+void TextureRuntime::CollectRetired() {
+    if (retired.empty()) {
+        return;
+    }
+    const u64 free_tick = GetResourceFreeTick();
+    while (!retired.empty() && free_tick > retired.front().first) {
+        retired.pop_front();
+    }
+}
+
+vk::ImageUsageFlags Surface::ImageUsage(bool with_storage) const noexcept {
+    vk::ImageUsageFlags usage = traits.usage & ~vk::ImageUsageFlagBits::eStorage;
+    // Ensure color formats have the color attachment bit set for framebuffers
+    if (traits.aspect & vk::ImageAspectFlagBits::eColor) {
+        usage |= vk::ImageUsageFlagBits::eColorAttachment;
+    }
+    if (with_storage && traits.native == vk::Format::eR8G8B8A8Unorm && traits.storage_support) {
+        usage |= vk::ImageUsageFlagBits::eStorage;
+    }
+    return usage;
+}
+
+vk::ImageCreateFlags Surface::ImageFlags(bool with_storage) const noexcept {
+    vk::ImageCreateFlags flags{};
+    if (texture_type == VideoCore::TextureType::CubeMap) {
+        flags |= vk::ImageCreateFlagBits::eCubeCompatible;
+    }
+    if (with_storage && traits.native == vk::Format::eR8G8B8A8Unorm) {
+        // R32Uint views (StorageView) for the atomic shadow writes and reads.
+        flags |= vk::ImageCreateFlagBits::eMutableFormat;
+    }
+    return flags;
+}
+
+bool Surface::EnsureShaderStorage() {
+    if (shader_storage || traits.native != vk::Format::eR8G8B8A8Unorm) {
+        return false;
+    }
+    shader_storage = true;
+    runtime.NoteShaderStorage(addr, width, height);
+    if (!handles[Type::Base]) {
+        return false;
+    }
+
+    runtime.renderpass_cache.EndRendering();
+    runtime.ResolveClears({this});
+
+    const vk::ImageCreateFlags flags = ImageFlags(true);
+    const vk::ImageUsageFlags usage = ImageUsage(true);
+    const bool need_format_list = instance.IsImageFormatListSupported();
+    const vk::PipelineStageFlags pipeline_flags = PipelineStageFlags();
+    const vk::AccessFlags access = AccessFlags();
+    const vk::ImageAspectFlags aspect = Aspect();
+
+    for (const Type type : {Type::Base, Type::Scaled}) {
+        if (!handles[type]) {
+            continue;
+        }
+        Handle fresh{instance};
+        fresh.Create(handles[type].width, handles[type].height, handles[type].levels, texture_type,
+                     traits.native, vk::SampleCountFlagBits::e1, usage, flags, aspect,
+                     need_format_list, DebugName(type == Type::Scaled));
+
+        scheduler.RecordIndependent([src_image = handles[type].image, dst_image = fresh.image,
+                                     width = handles[type].width, height = handles[type].height,
+                                     levels = handles[type].levels,
+                                     layers = handles[type].layers, aspect, pipeline_flags,
+                                     access](vk::CommandBuffer cmdbuf) {
+            const vk::ImageSubresourceRange range = {
+                .aspectMask = aspect,
+                .baseMipLevel = 0,
+                .levelCount = levels,
+                .baseArrayLayer = 0,
+                .layerCount = layers,
+            };
+            const std::array pre_barriers = {
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = access,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = src_image,
+                    .subresourceRange = range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eNone,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .oldLayout = vk::ImageLayout::eUndefined,
+                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = dst_image,
+                    .subresourceRange = range,
+                },
+            };
+            const std::array post_barriers = {
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .dstAccessMask = vk::AccessFlagBits::eNone,
+                    .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = src_image,
+                    .subresourceRange = range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask = access,
+                    .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = dst_image,
+                    .subresourceRange = range,
+                },
+            };
+            boost::container::small_vector<vk::ImageCopy, 8> copies;
+            for (u32 level = 0; level < levels; level++) {
+                const vk::ImageSubresourceLayers layer_range = {
+                    .aspectMask = aspect,
+                    .mipLevel = level,
+                    .baseArrayLayer = 0,
+                    .layerCount = layers,
+                };
+                copies.push_back(vk::ImageCopy{
+                    .srcSubresource = layer_range,
+                    .srcOffset = {0, 0, 0},
+                    .dstSubresource = layer_range,
+                    .dstOffset = {0, 0, 0},
+                    .extent = {std::max(width >> level, 1u), std::max(height >> level, 1u), 1},
+                });
+            }
+            cmdbuf.pipelineBarrier(pipeline_flags | vk::PipelineStageFlagBits::eTopOfPipe,
+                                   vk::PipelineStageFlagBits::eTransfer,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
+            cmdbuf.copyImage(src_image, vk::ImageLayout::eTransferSrcOptimal, dst_image,
+                             vk::ImageLayout::eTransferDstOptimal, copies);
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, pipeline_flags,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+        });
+
+        runtime.Retire(std::move(handles[type]));
+        handles[type] = std::move(fresh);
+    }
+
+    // Framebuffers keyed on the old generation are never used again (RasterizerCache).
+    view_generation++;
+    RewindBoxPerf::counters.migrated++;
+    return true;
+}
+
 Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& params,
                  const VideoCore::SurfaceFlagBits& initial_flag_bits)
     : SurfaceBase{params, initial_flag_bits}, runtime{runtime_}, instance{runtime_.GetInstance()},
@@ -769,16 +1281,19 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
         return;
     }
 
-    bool is_mutable = traits.native == vk::Format::eR8G8B8A8Unorm;
-
     if (True(flags & VideoCore::SurfaceFlagBits::ShadowSource) &&
         traits.native != vk::Format::eR8G8B8A8Unorm) {
         // If the surface is a shadow source, it needs conversion
         // to be forced as it always has to be RGBA8
         traits = instance.GetTraits(VideoCore::PixelFormat::RGBA8);
         traits.needs_conversion = true;
-        is_mutable = true;
     }
+
+    // RewindBox (Apple GPUs): only shadow maps get the storage usage and the R32 view format
+    // from the start (EnsureShaderStorage gives them later to a surface that needs them).
+    shader_storage = traits.native == vk::Format::eR8G8B8A8Unorm &&
+                     (True(flags & VideoCore::SurfaceFlagBits::ShadowSource) ||
+                      runtime.WantsShaderStorage(addr, width, height));
 
     const vk::Format format = traits.native;
 
@@ -787,28 +1302,9 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
 
     boost::container::static_vector<vk::Image, 3> raw_images;
 
-    vk::ImageCreateFlags flags{};
-    if (texture_type == VideoCore::TextureType::CubeMap) {
-        flags |= vk::ImageCreateFlagBits::eCubeCompatible;
-    }
-    if (is_mutable) {
-        flags |= vk::ImageCreateFlagBits::eMutableFormat;
-    }
-
-    // Ensure color formats have the color attachment bit set for framebuffers
-    auto usage = traits.usage;
-    const bool is_color =
-        (traits.aspect & vk::ImageAspectFlagBits::eColor) != vk::ImageAspectFlags{};
-    if (is_color) {
-        usage |= vk::ImageUsageFlagBits::eColorAttachment;
-    }
-    if (traits.native == vk::Format::eR8G8B8A8Unorm && traits.storage_support) {
-        // Add Storage-usage support when available in case it is found out later that this is a
-        // shadow-source texture that will get used in the utility descriptor-set
-        usage |= vk::ImageUsageFlagBits::eStorage;
-    }
-
-    const bool need_format_list = is_mutable && instance.IsImageFormatListSupported();
+    const vk::ImageCreateFlags flags = ImageFlags(shader_storage);
+    const vk::ImageUsageFlags usage = ImageUsage(shader_storage);
+    const bool need_format_list = shader_storage && instance.IsImageFormatListSupported();
     handles[Type::Base].Create(width, height, levels, texture_type, format,
                                vk::SampleCountFlagBits::e1, usage, flags, traits.aspect,
                                need_format_list, DebugName(false));
@@ -826,22 +1322,38 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
     if (sample_count > 1) {
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
-            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect,
+            vk::SampleCountFlagBits(sample_count),
+            traits.usage & ~vk::ImageUsageFlagBits::eStorage, flags, traits.aspect,
             need_format_list, DebugName(true, false, sample_count));
         raw_images.emplace_back(handles[Type::MultiSampled].image);
     }
 
     current = res_scale != 1 ? Type::Scaled : Type::Base;
 
-    runtime.renderpass_cache.EndRendering();
-    scheduler.Record([raw_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
+    RewindBoxPerf::counters.created++;
+    RewindBoxPerf::counters.created_bytes +=
+        u64{GetInternalBytesPerPixel()} *
+        (u64{width} * height + (res_scale != 1 ? u64{GetScaledWidth()} * GetScaledHeight() : 0) +
+         (sample_count > 1 ? u64{GetScaledWidth()} * GetScaledHeight() * sample_count : 0));
+
+    // New images: no clear can be held back for them.
+    const auto init = [raw_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
         std::array<vk::ImageMemoryBarrier, 4> barriers;
         MakeInitBarriers(aspect, raw_images, barriers);
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
                                vk::PipelineStageFlagBits::eTopOfPipe,
                                vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr,
                                raw_images.size(), barriers.data());
-    });
+    };
+    // RewindBox: nothing refers to new images yet: during a game render pass, their init
+    // barriers run in its prologue instead of ending it.
+    if (runtime.renderpass_cache.CanHoist(raw_images[0]) && scheduler.AppendToPrologue(init)) {
+        RewindBoxPerf::counters.hoisted_inits++;
+        return;
+    }
+    RewindBoxPerf::counters.split_surface += runtime.renderpass_cache.IsAnyRendering() ? 1 : 0;
+    runtime.renderpass_cache.EndRendering();
+    scheduler.RecordIndependent(init);
 }
 
 Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface,
@@ -892,15 +1404,18 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
     current = res_scale != 1 ? Type::Scaled : Type::Base;
 
-    runtime.renderpass_cache.EndRendering();
-    scheduler.Record([raw_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
+    const auto init = [raw_images, aspect = traits.aspect](vk::CommandBuffer cmdbuf) {
         std::array<vk::ImageMemoryBarrier, 4> barriers;
         MakeInitBarriers(aspect, raw_images, barriers);
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTopOfPipe,
                                vk::PipelineStageFlagBits::eTopOfPipe,
                                vk::DependencyFlagBits::eByRegion, 0, nullptr, 0, nullptr,
                                raw_images.size(), barriers.data());
-    });
+    };
+    // Not hoisted: UploadCustom records its copy right after, relying on the pass being ended.
+    RewindBoxPerf::counters.split_surface += runtime.renderpass_cache.IsAnyRendering() ? 1 : 0;
+    runtime.renderpass_cache.EndRendering();
+    scheduler.RecordIndependent(init);
 
     custom_format = mat->format;
     material = mat;
@@ -908,7 +1423,22 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
-    runtime.renderpass_cache.EndRendering();
+    RewindBoxPerf::counters.uploads++;
+    RewindBoxPerf::counters.upload_bytes += staging.size;
+    // RewindBox: during a game render pass, an upload of a color texture that no draw of the pass
+    // bound and that the pass does not render into runs in the pass's prologue (before it began)
+    // instead of ending it: every draw sees the same texels, and the attachments are not stored
+    // and loaded back. Scaled or multisampled surfaces (a blit or a filter follows, inside a
+    // render pass of its own) and depth-stencil ones (virtual stencil state) end the pass as
+    // before.
+    const bool hoistable = res_scale == 1 && sample_count == 1 &&
+                           (type == SurfaceType::Color || type == SurfaceType::Texture) &&
+                           runtime.renderpass_cache.CanHoist(Image(Type::Base)) &&
+                           !runtime.renderpass_cache.FindDeferredClear(Image(Type::Base));
+    if (!hoistable) {
+        RewindBoxPerf::counters.split_upload += runtime.renderpass_cache.IsAnyRendering() ? 1 : 0;
+        runtime.renderpass_cache.EndRendering();
+    }
 
     const RecordParams params = {
         .aspect = Aspect(),
@@ -917,8 +1447,24 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
         .src_image = Image(Type::Base),
     };
 
-    scheduler.Record([buffer = runtime.upload_buffer.Handle(), format = traits.native, params,
-                      staging, upload](vk::CommandBuffer cmdbuf) {
+    // RewindBox: an upload of the whole first level of a D24S8 surface replaces its stencil
+    // plane (no need to write the virtual value first); one value everywhere keeps it virtual.
+    bool uniform_stencil = false;
+    u8 uploaded_stencil = 0;
+    if (pixel_format == PixelFormat::D24S8 && upload.texture_level == 0 &&
+        upload.texture_rect.left == 0 && upload.texture_rect.bottom == 0 &&
+        upload.texture_rect.GetWidth() == width && upload.texture_rect.GetHeight() == height) {
+        stencil_virtual = false;
+        const u32 pixels = upload.texture_rect.GetWidth() * upload.texture_rect.GetHeight();
+        const u8* data = staging.mapped.data(); // linear d24s8 words, as UnpackDepthStencil reads
+        uniform_stencil = pixels > 0 && staging.mapped.size() >= 4ull * pixels;
+        uploaded_stencil = uniform_stencil ? data[0] : 0; // d24s8 & 0xFF (UnpackDepthStencil)
+        for (u32 i = 1; uniform_stencil && i < pixels; i++) {
+            uniform_stencil = data[4 * i] == uploaded_stencil;
+        }
+    }
+    const auto copy = [buffer = runtime.upload_buffer.Handle(), format = traits.native, params,
+                       staging, upload](vk::CommandBuffer cmdbuf) {
         boost::container::static_vector<vk::BufferImageCopy, 2> buffer_image_copies;
 
         const auto rect = upload.texture_rect;
@@ -975,9 +1521,24 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
                                vk::DependencyFlagBits::eByRegion, {}, {}, write_barrier);
-    });
+    };
+    if (hoistable && scheduler.AppendToPrologue(copy)) {
+        RewindBoxPerf::counters.hoisted_uploads++;
+    } else {
+        if (hoistable) {
+            // The worker may have run the prologue already (explicit dispatch): as before.
+            RewindBoxPerf::counters.split_upload++;
+            runtime.renderpass_cache.EndRendering();
+        }
+        runtime.ResolveClears({this});
+        scheduler.RecordIndependent(copy);
+    }
 
     runtime.upload_buffer.Commit(staging.size);
+    if (uniform_stencil) {
+        stencil_virtual = true;
+        stencil_value = uploaded_stencil;
+    }
 
     if (res_scale != 1) {
         ASSERT_MSG(handles[Type::Scaled], "Scaled allocation missing during upload");
@@ -1070,14 +1631,17 @@ void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
 
 void Surface::Download(const VideoCore::BufferTextureCopy& download,
                        const VideoCore::StagingData& staging) {
+    RewindBoxPerf::counters.downloads++;
     SCOPE_EXIT({
         scheduler.Finish();
         runtime.download_buffer.Commit(staging.size);
     });
 
+    RewindBoxPerf::counters.split_other += runtime.renderpass_cache.IsAnyRendering() ? 1 : 0;
     runtime.renderpass_cache.EndRendering();
 
     if (pixel_format == PixelFormat::D24S8) {
+        runtime.MaterializeStencil(*this);
         runtime.blit_helper.DepthToBuffer(*this, runtime.download_buffer.Handle(), download);
         return;
     }
@@ -1155,26 +1719,27 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 }
 
 void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
-    const bool is_mutable = pixel_format == VideoCore::PixelFormat::RGBA8;
-
-    vk::ImageCreateFlags flags{};
-    if (texture_type == VideoCore::TextureType::CubeMap) {
-        flags |= vk::ImageCreateFlagBits::eCubeCompatible;
-    }
-    if (is_mutable) {
-        flags |= vk::ImageCreateFlagBits::eMutableFormat;
-    }
+    // RewindBox: the same usage as the base image (storage and R32 views for shadow maps only).
+    const vk::ImageCreateFlags flags = ImageFlags(shader_storage);
+    const bool need_format_list = shader_storage && instance.IsImageFormatListSupported();
 
     const bool res_scale_modified = res_scale != new_scale;
     if (res_scale_modified && new_scale > 1) {
         res_scale = new_scale;
 
+        if (handles[Type::Scaled]) {
+            runtime.ResolveClears({this});
+            runtime.Retire(std::move(handles[Type::Scaled]));
+        }
         handles[Type::Scaled].Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type,
-                                     traits.native, vk::SampleCountFlagBits::e1, traits.usage,
-                                     flags, traits.aspect, false, DebugName(true));
+                                     traits.native, vk::SampleCountFlagBits::e1,
+                                     ImageUsage(shader_storage), flags, traits.aspect,
+                                     need_format_list, DebugName(true));
         current = Type::Scaled;
 
-        handles[Type::Copy].Destroy();
+        if (handles[Type::Copy]) {
+            runtime.Retire(std::move(handles[Type::Copy]));
+        }
 
         runtime.renderpass_cache.EndRendering();
         scheduler.Record(
@@ -1199,9 +1764,14 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
 
     if ((res_scale_modified || sample_count != new_sample_count) && new_sample_count > 1) {
         sample_count = new_sample_count;
+        if (handles[Type::MultiSampled]) {
+            runtime.ResolveClears({this});
+            runtime.Retire(std::move(handles[Type::MultiSampled]));
+        }
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
-            vk::SampleCountFlagBits(sample_count), traits.usage, flags, traits.aspect, false,
+            vk::SampleCountFlagBits(sample_count), traits.usage & ~vk::ImageUsageFlagBits::eStorage,
+            flags, traits.aspect, need_format_list,
             DebugName(res_scale != 1, false, sample_count));
 
         // The multi-sampled image is just a transient image that is almost always immediately
@@ -1266,8 +1836,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
         if (texture_type == VideoCore::TextureType::CubeMap) {
             flags |= vk::ImageCreateFlagBits::eCubeCompatible;
         }
+        // RewindBox: sampled only, never written by shaders (compressible on Apple GPUs).
         copy_handle.Create(GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
-                           vk::SampleCountFlagBits::e1, traits.usage, flags, traits.aspect, false);
+                           vk::SampleCountFlagBits::e1,
+                           traits.usage & ~vk::ImageUsageFlagBits::eStorage, flags, traits.aspect,
+                           false);
         copy_layout = vk::ImageLayout::eUndefined;
     }
 
@@ -1281,8 +1854,11 @@ vk::ImageView Surface::CopyImageView() noexcept {
         .dst_image = copy_handle.image,
     };
 
-    scheduler.Record([params, copy_layout, levels = this->levels, width = GetScaledWidth(),
-                      height = GetScaledHeight()](vk::CommandBuffer cmdbuf) {
+    RewindBoxPerf::counters.fb_copies++;
+    runtime.ResolveClears({this});
+    scheduler.RecordIndependent([params, copy_layout, levels = this->levels,
+                                 width = GetScaledWidth(),
+                                 height = GetScaledHeight()](vk::CommandBuffer cmdbuf) {
         std::array pre_barriers = {
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
@@ -1444,8 +2020,10 @@ void Surface::BlitScale(const VideoCore::TextureBlit& blit, bool up_scale) {
     const auto src_type = up_scale ? Type::Base : Type::Scaled;
     const auto dst_type = up_scale ? Type::Scaled : Type::Base;
 
-    scheduler.Record([src_image = Image(src_type), aspect = Aspect(), filter = vk::Filter::eNearest,
-                      dst_image = Image(dst_type), blit](vk::CommandBuffer render_cmdbuf) {
+    runtime.ResolveClears({this});
+    scheduler.RecordIndependent([src_image = Image(src_type), aspect = Aspect(),
+                                 filter = vk::Filter::eNearest, dst_image = Image(dst_type),
+                                 blit](vk::CommandBuffer render_cmdbuf) {
         const std::array source_offsets = {
             vk::Offset3D{static_cast<s32>(blit.src_rect.left),
                          static_cast<s32>(blit.src_rect.bottom), 0},
@@ -1612,9 +2190,39 @@ Framebuffer::Framebuffer(TextureRuntime& runtime, const VideoCore::FramebufferPa
 }
 
 Framebuffer::~Framebuffer() {
+    for (const auto& [key, handle] : trimmed) {
+        instance.GetDevice().destroyFramebuffer(handle);
+    }
     if (framebuffer) {
         instance.GetDevice().destroyFramebuffer(framebuffer);
     }
+}
+
+vk::Framebuffer Framebuffer::Trimmed(u32 w, u32 h) const {
+    const u64 key = (u64{w} << 32) | h;
+    for (const auto& [k, handle] : trimmed) {
+        if (k == key) {
+            return handle;
+        }
+    }
+    std::array<vk::ImageView, 2> attachments{};
+    u32 num_attachments = 0;
+    for (u32 i = 0; i < 2; i++) {
+        if (image_views[i]) {
+            attachments[num_attachments++] = image_views[i];
+        }
+    }
+    const vk::FramebufferCreateInfo framebuffer_info = {
+        .renderPass = render_pass,
+        .attachmentCount = num_attachments,
+        .pAttachments = attachments.data(),
+        .width = w,
+        .height = h,
+        .layers = 1,
+    };
+    const vk::Framebuffer handle = instance.GetDevice().createFramebuffer(framebuffer_info);
+    trimmed.emplace_back(key, handle);
+    return handle;
 }
 
 Sampler::Sampler(TextureRuntime& runtime, const VideoCore::SamplerParams& params) {

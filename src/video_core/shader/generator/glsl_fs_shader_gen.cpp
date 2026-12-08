@@ -184,7 +184,9 @@ vec4 secondary_fragment_color = vec4(0.0);
     if (config.framebuffer.shadow_rendering) {
         WriteShadow();
     } else {
-        out += "gl_FragDepth = depth;\n";
+        if (config.framebuffer.ReplacesDepth(profile.has_minus_one_to_one_range)) {
+            out += "gl_FragDepth = depth;\n";
+        }
         // Round the final fragment color to maintain the PICA's 8 bits of precision
         out += "combiner_output = byteround(combiner_output);\n";
         WriteBlending();
@@ -219,6 +221,10 @@ void FragmentModule::WriteDepth() {
 void FragmentModule::WriteScissor() {
     const auto scissor_mode = config.framebuffer.scissor_test_mode.Value();
     if (scissor_mode == RasterizerRegs::ScissorMode::Disabled) {
+        return;
+    }
+    // RewindBox: with Vulkan, Include (keep the inside of the box) is the dynamic scissor.
+    if (profile.is_vulkan && scissor_mode == RasterizerRegs::ScissorMode::Include) {
         return;
     }
 
@@ -1728,6 +1734,11 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
     case 0:
         switch (config.texture.texture0_type) {
         case TexturingRegs::TextureConfig::Texture2D:
+            if (config.texture.lod_free & 1) {
+                // RewindBox: the sampler allows a single level (TextureConfig::LodFreeUnits).
+                out += "return textureLod(tex0, texcoord0, 0.0);";
+                break;
+            }
             out += "return textureLod(tex0, texcoord0, getLod(texcoord0 * "
                    "vec2(textureSize(tex0, 0))) + tex_lod_bias[0]);";
             break;
@@ -1753,10 +1764,19 @@ void FragmentModule::DefineTexUnitSampler(u32 texture_unit) {
         }
         break;
     case 1:
+        if (config.texture.lod_free & 2) {
+            out += "return textureLod(tex1, texcoord1, 0.0);";
+            break;
+        }
         out += "return textureLod(tex1, texcoord1, getLod(texcoord1 * vec2(textureSize(tex1, "
                "0))) + tex_lod_bias[1]);";
         break;
     case 2:
+        if (config.texture.lod_free & 4) {
+            out += config.texture.texture2_use_coord1 ? "return textureLod(tex2, texcoord1, 0.0);"
+                                                      : "return textureLod(tex2, texcoord2, 0.0);";
+            break;
+        }
         if (config.texture.texture2_use_coord1) {
             out += "return textureLod(tex2, texcoord1, getLod(texcoord1 * "
                    "vec2(textureSize(tex2, 0))) + tex_lod_bias[2]);";

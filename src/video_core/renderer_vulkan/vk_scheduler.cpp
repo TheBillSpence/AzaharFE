@@ -7,6 +7,7 @@
 #include "common/microprofile.h"
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #ifdef HAVE_LIBRETRO
 #include "citra_libretro/libretro_vk.h"
@@ -74,7 +75,10 @@ void Scheduler::Finish(vk::Semaphore signal, vk::Semaphore wait) {
     // When finishing, we need to wait for the submission to have executed on the device.
     const u64 presubmit_tick = CurrentTick();
     SubmitExecution(signal, wait);
+    const u64 wait_start = RewindBoxPerf::NowNs();
     Wait(presubmit_tick);
+    RewindBoxPerf::counters.finishes++;
+    RewindBoxPerf::counters.finish_ns += RewindBoxPerf::NowNs() - wait_start;
 }
 
 void Scheduler::WaitWorker() {
@@ -172,7 +176,11 @@ void Scheduler::DispatchWork() {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     IOSGPU::Check();
 #endif
-    if (!use_worker_thread || chunk->Empty()) {
+    if (!use_worker_thread) {
+        return;
+    }
+    prologue.reset();
+    if (chunk->Empty() && held_chunks.empty()) {
         return;
     }
 
@@ -204,14 +212,86 @@ void Scheduler::DispatchWork() {
             }
         }
 #endif
-        work_queue.push(std::move(chunk));
+        // Preserve submission order and existing iOS queue backpressure for every held chunk.
+        for (auto& held : held_chunks) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            while (!event_cv.wait_until(ql, budget.Next(),
+                                        [this] { return work_queue.size() < max_queued_chunks; })) {
+                const auto dep = Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
+                    std::chrono::nanoseconds(worker_dependency_ns.load(std::memory_order_acquire)))};
+                const auto result = budget.OnTimeout(Budget::Clock::now(), dep);
+                if (IOSGPU::Failed() || result != Budget::Result::Wait) {
+                    ql.unlock();
+                    IOSGPU::FailAndPark(result == Budget::Result::DependencyExpired
+                                            ? IOSGPU::Failure::ShaderWait
+                                            : IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+                }
+            }
+#endif
+            work_queue.push(std::move(held));
+            event_cv.notify_all();
+        }
+        if (!chunk->Empty()) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            while (!event_cv.wait_until(ql, budget.Next(),
+                                        [this] { return work_queue.size() < max_queued_chunks; })) {
+                const auto dep = Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
+                    std::chrono::nanoseconds(worker_dependency_ns.load(std::memory_order_acquire)))};
+                const auto result = budget.OnTimeout(Budget::Clock::now(), dep);
+                if (IOSGPU::Failed() || result != Budget::Result::Wait) {
+                    ql.unlock();
+                    IOSGPU::FailAndPark(result == Budget::Result::DependencyExpired
+                                            ? IOSGPU::Failure::ShaderWait
+                                            : IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+                }
+            }
+#endif
+            work_queue.push(std::move(chunk));
+        }
     }
+    held_chunks.clear();
 
     event_cv.notify_all();
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     flight.Set(4);
 #endif
-    AcquireNewChunk();
+    if (!chunk) AcquireNewChunk();
+}
+
+void Scheduler::DispatchFullChunk() {
+    if (prologue && use_worker_thread && held_chunks.size() < MaxHeldChunks) {
+        held_chunks.push_back(std::move(chunk));
+        AcquireNewChunk();
+        RewindBoxPerf::counters.held_chunks++;
+        return;
+    }
+    DispatchWork();
+}
+
+void Scheduler::ReleaseHeldChunks() {
+    // Use the same bounded dispatch path on iOS; also sends the current partial
+    // chunk in order. The pass prologue is already closed.
+    if (!held_chunks.empty()) DispatchWork();
+}
+
+void Scheduler::RecordPrologue() {
+    ClosePrologue();
+    auto slot = std::make_shared<Prologue>();
+    Record([slot](vk::CommandBuffer cmdbuf) {
+        std::vector<std::function<void(vk::CommandBuffer)>> commands;
+        {
+            std::scoped_lock lock{slot->mutex};
+            slot->executed = true;
+            commands.swap(slot->commands);
+        }
+        for (const auto& command : commands) command(cmdbuf);
+    });
+    prologue = std::move(slot);
+}
+
+void Scheduler::ClosePrologue() {
+    prologue.reset();
+    ReleaseHeldChunks();
 }
 
 void Scheduler::WorkerThread(std::stop_token stop_token) {
@@ -266,6 +346,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
             flight.Set(3);
 #endif
+            const u64 cpu_start = RewindBoxPerf::ThreadCpuNs();
             work->ExecuteAll(current_cmdbuf);
 
             // If the chunk was a submission, reallocate the command buffer.
@@ -274,6 +355,11 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
                 flight.Set(4);
 #endif
                 AllocateWorkerCommandBuffers();
+            }
+            const u64 cpu_end = RewindBoxPerf::ThreadCpuNs();
+            if (cpu_end >= cpu_start) {
+                RewindBoxPerf::worker_cpu_ns.fetch_add(cpu_end - cpu_start,
+                                                       std::memory_order_relaxed);
             }
         }
 
@@ -314,6 +400,7 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
     }
 #endif
     const u64 signal_value = master_semaphore->NextTick();
+    RewindBoxPerf::counters.submits++;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     IOSGPU::queued_tick.store(signal_value, std::memory_order_relaxed);
 #endif

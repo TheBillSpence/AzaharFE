@@ -16,7 +16,9 @@
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
+#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/shader/generator/pica_fs_config.h"
 #include "video_core/texture/texture_decode.h"
 #ifdef IOS
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
@@ -56,6 +58,30 @@ struct DrawParams {
     // which corresponds to eR32G32Sfloat
     const u64 max_size = instance.MaxTexelBufferElements() * 8;
     return std::min(max_size, TEXTURE_BUFFER_SIZE);
+}
+
+/// RewindBox: the fragment colour is the (8-bit rounded) primary colour: the first TEV stage
+/// replaces with it, the others pass the previous result through (FragmentModule::WriteTevStage).
+bool TevReplacesWithPrimary(const Pica::TexturingRegs& texturing) {
+    using Stage = Pica::TexturingRegs::TevStageConfig;
+    const auto stages = texturing.GetTevStages();
+    const auto replaces_with = [](const Stage& stage, Stage::Source source) {
+        return stage.color_op == Stage::Operation::Replace &&
+               stage.alpha_op == Stage::Operation::Replace && stage.color_source1 == source &&
+               stage.alpha_source1 == source &&
+               stage.color_modifier1 == Stage::ColorModifier::SourceColor &&
+               stage.alpha_modifier1 == Stage::AlphaModifier::SourceAlpha &&
+               stage.GetColorMultiplier() == 1 && stage.GetAlphaMultiplier() == 1;
+    };
+    if (!replaces_with(stages[0], Stage::Source::PrimaryColor)) {
+        return false;
+    }
+    for (std::size_t i = 1; i < stages.size(); ++i) {
+        if (!replaces_with(stages[i], Stage::Source::Previous)) {
+            return false;
+        }
+    }
+    return true;
 }
 
 } // Anonymous namespace
@@ -147,8 +173,12 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
 RasterizerVulkan::~RasterizerVulkan() = default;
 
 void RasterizerVulkan::TickFrame() {
+    frame_counter++;
+    const u64 wait_start = RewindBoxPerf::NowNs();
     scheduler.WaitWorker();
+    RewindBoxPerf::counters.worker_ns += RewindBoxPerf::NowNs() - wait_start;
     res_cache.TickFrame();
+    runtime.CollectRetired();
 }
 
 void RasterizerVulkan::LoadDefaultDiskResources(
@@ -461,6 +491,7 @@ bool RasterizerVulkan::SetupGeometryShader() {
 }
 
 bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
+    pending_cover = std::exchange(draw_cover, {});
     if (regs.pipeline.use_gs != Pica::PipelineRegs::UseGS::No) {
         if (regs.pipeline.gs_config.mode != Pica::PipelineRegs::GSMode::Point) {
             return false;
@@ -584,23 +615,56 @@ void RasterizerVulkan::DrawTriangles() {
 bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     MICROPROFILE_SCOPE(Vulkan_Drawing);
     SyncDrawState();
+    const DrawCover cover = accelerate ? std::exchange(pending_cover, {}) : DrawCover{};
 
     const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
     const bool has_stencil = regs.framebuffer.HasStencil();
 
     const bool write_color_fb = shadow_rendering || pipeline_info.GetFinalColorWriteMask(instance);
     const bool write_depth_fb = pipeline_info.IsDepthWriteEnabled();
-    const bool using_color_fb =
+    bool using_color_fb =
         regs.framebuffer.framebuffer.GetColorBufferPhysicalAddress() != 0 && write_color_fb;
-    const bool using_depth_fb =
+    bool using_depth_fb =
         !shadow_rendering && regs.framebuffer.framebuffer.GetDepthBufferPhysicalAddress() != 0 &&
         (write_depth_fb || regs.framebuffer.output_merger.depth_test_enable != 0 ||
          (has_stencil && pipeline_info.state.depth_stencil.stencil_test_enable));
+
+    // RewindBox (tiled GPUs): a draw that leaves one target of the open render pass untouched
+    // keeps it attached. A framebuffer without it would end the pass, storing both attachments,
+    // and load the other one back, at the internal resolution. The draw neither tests nor
+    // writes the kept depth-stencil (depth test and writes off, no stencil test) and writes no
+    // color into the kept color target (blend emulation, which reads it, keeps the old way).
+    bool keeps_target = false;
+    if (!shadow_rendering && using_color_fb != using_depth_fb && KeepsTargets()) {
+        if (using_color_fb) {
+            using_depth_fb = keeps_target = true;
+        } else if (!pipeline_info.state.blending.rgb_blend_emulation &&
+                   !pipeline_info.state.blending.alpha_blend_emulation) {
+            using_color_fb = keeps_target = true;
+        }
+    }
 
     const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
     const Framebuffer* framebuffer = fb_helper.Framebuffer();
     if (!framebuffer->Handle()) {
         return true;
+    }
+    if (keeps_target && framebuffer->Handle() == kept_targets.framebuffer) {
+        RewindBoxPerf::counters.kept++;
+    }
+    if (!shadow_rendering && framebuffer->color_id && framebuffer->depth_id) {
+        const auto& config = regs.framebuffer.framebuffer;
+        kept_targets = KeptTargets{
+            .framebuffer = framebuffer->Handle(),
+            .color_addr = config.GetColorBufferPhysicalAddress(),
+            .depth_addr = config.GetDepthBufferPhysicalAddress(),
+            .color_format = static_cast<u32>(config.color_format.Value()),
+            .depth_format = static_cast<u32>(config.depth_format.Value()),
+            .width = config.GetWidth(),
+            .height = config.GetHeight(),
+        };
+    } else {
+        kept_targets = {};
     }
 
     const auto draw_rect = fb_helper.DrawRect();
@@ -625,19 +689,222 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     }
 
     // Sync and bind the texture surfaces
+    draw_bound.clear();
     SyncTextureUnits(framebuffer);
     SyncUtilityTextures(framebuffer);
 
+    // RewindBox: a binding of this draw that gave one of its own render targets new images
+    // (Surface::EnsureShaderStorage, a target sampled as a shadow map in the same draw) leaves
+    // the framebuffer on the old ones. Not expected from a game; the draw is dropped rather than
+    // written into retired images. The next draw gets a framebuffer on the new images.
+    const auto stale = [&](VideoCore::SurfaceId id, u8 generation) {
+        return id && res_cache.GetSurface(id).view_generation != generation;
+    };
+    if (stale(framebuffer->color_id, framebuffer->color_generation) ||
+        stale(framebuffer->depth_id, framebuffer->depth_generation)) [[unlikely]] {
+        LOG_WARNING(Render_Vulkan, "Draw dropped: its render target changed images");
+        return true;
+    }
+
     // Sync and bind the shader
     pipeline_cache.UseFragmentShader(regs, user_config);
+    {
+        // RewindBox: draw classes of the [rb-perf] line (pica_fs_config.h, ReplacesDepth).
+        auto& c = RewindBoxPerf::counters;
+        const auto& raster = regs.rasterizer;
+        const auto& merger = regs.framebuffer.output_merger;
+        c.draws++;
+        if (!shadow_rendering &&
+            (raster.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::WBuffering ||
+             !Pica::Shader::FramebufferConfig::IsIdentityDepthMap(raster))) {
+            c.fs_depth++;
+        }
+        c.stencil_draws += merger.stencil_test.enable ? 1 : 0;
+        c.alpha_test += merger.alpha_test.enable &&
+                                merger.alpha_test.func != Pica::FramebufferRegs::CompareFunc::Always
+                            ? 1
+                            : 0;
+        c.fs_scissor +=
+            raster.scissor_test.mode != Pica::RasterizerRegs::ScissorMode::Disabled ? 1 : 0;
+        c.scissor_excl +=
+            raster.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Exclude ? 1 : 0;
+        c.lod_free += static_cast<u64>(
+            std::popcount(Pica::Shader::TextureConfig::LodFreeUnits(regs.texturing)));
+    }
 
     // Sync the LUTs within the texture buffer
     SyncAndUploadLUTs();
     SyncAndUploadLUTsLF();
     UploadUniforms(accelerate);
 
-    // Begin rendering
-    renderpass_cache.BeginRendering(framebuffer, draw_rect);
+    // Begin rendering. RewindBox (tiled GPUs): the render area is the rectangle of the targets,
+    // the draw rectangle staying the scissor (RenderManager::BeginRendering).
+    // RewindBox: the stencil plane of a D24S8 target holding one value is cleared on load and
+    // stored only when a draw writes it (Surface::stencil_virtual). A draw that writes it makes the
+    // plane real; once any draw wrote it on this surface, it is stored from the start of every
+    // pass (at most one extra pass per surface, never a spike when a game resumes stencil writes).
+    StencilPlan stencil_plan{};
+    if (framebuffer->depth_id && framebuffer->Samples() == 1) {
+        Surface& depth_surface = res_cache.GetSurface(framebuffer->depth_id);
+        if (depth_surface.pixel_format == VideoCore::PixelFormat::D24S8) {
+            const bool writes = pipeline_info.state.depth_stencil.stencil_test_enable &&
+                                pipeline_info.dynamic_info.stencil_write_mask != 0;
+            if (depth_surface.stencil_virtual) {
+                const bool written_before = depth_surface.stencil_write_frame != 0;
+                stencil_plan = StencilPlan{
+                    .virtual_plane = true,
+                    .store = writes || written_before,
+                    .writes = writes,
+                    .value = depth_surface.stencil_value,
+                };
+                if (writes) {
+                    depth_surface.stencil_virtual = false;
+                }
+            }
+            if (writes) {
+                depth_surface.stencil_write_frame = frame_counter;
+            }
+        }
+    }
+    // RewindBox: the PICA scissor keeping the inside of its box (Include) is applied by the
+    // Vulkan scissor, intersected with the draw rectangle; the fragment shader no longer
+    // discards for it (FragmentModule::WriteScissor). Same pixels, see E03 in the README.
+    Common::Rectangle<u32> scissor = draw_rect;
+    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Include) {
+        const auto clamp_to = [](s32 value, u32 low, u32 high) {
+            return static_cast<u32>(std::clamp<s64>(value, low, high));
+        };
+        scissor.left = clamp_to(scissor_x1, draw_rect.left, draw_rect.right);
+        scissor.right = clamp_to(scissor_x2, scissor.left, draw_rect.right);
+        scissor.bottom = clamp_to(scissor_y1, draw_rect.bottom, draw_rect.top);
+        scissor.top = clamp_to(scissor_y2, scissor.bottom, draw_rect.top);
+    }
+
+    // RewindBox (clear by draw): two triangles that cover the whole viewport (PicaCore, on the
+    // CPU) give every pixel of the scissor a fragment. When nothing can drop one (alpha test,
+    // outside-box scissor, stencil test, shadow, multisampling) and the draw writes depth with
+    // an always-passing test, or every colour channel unblended, a pass it begins needs not
+    // load what it replaces (RenderManager::BeginRendering). With every vertex far from the
+    // depth planes nothing is clipped: DONT_CARE. Otherwise, with one depth for every vertex
+    // and the identity depth map (the rasterised depth, see E01), the depth is cleared to the
+    // value the draw writes: a GPU rounding that clipped part of the draw at a depth plane
+    // leaves the same value there.
+    PassCover pass_cover{};
+    // MoltenVK on another GPU than Apple's (Mac): a Metal load action may reach beyond the render
+    // area, so only attachments the framebuffer covers exactly and untrimmed passes. Native drivers
+    // (the load operation of the render area, Vulkan specification) and Apple's tiled GPUs (tiles
+    // of the render target only) need not.
+    const bool whole_images_only = instance.GetDriverID() == vk::DriverId::eMoltenvk &&
+                                   instance.GetVendorID() != 0x106B;
+    const auto fits_framebuffer = [&](VideoCore::SurfaceId id) {
+        if (!id) {
+            return true;
+        }
+        const Surface& surface = res_cache.GetSurface(id);
+        return surface.GetScaledWidth() == framebuffer->Width() &&
+               surface.GetScaledHeight() == framebuffer->Height();
+    };
+    if (cover.covers && !shadow_rendering && framebuffer->Samples() == 1 &&
+        (!whole_images_only ||
+         (fits_framebuffer(framebuffer->color_id) && fits_framebuffer(framebuffer->depth_id)))) {
+        pass_cover.whole_images_only = whole_images_only;
+        const auto& merger = regs.framebuffer.output_merger;
+        const auto& raster = regs.rasterizer;
+        const auto& ds = pipeline_info.state.depth_stencil;
+        const auto& blending = pipeline_info.state.blending;
+        const bool discards =
+            (merger.alpha_test.enable &&
+             merger.alpha_test.func != Pica::FramebufferRegs::CompareFunc::Always) ||
+            raster.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Exclude;
+        const bool stencil_rejects =
+            ds.stencil_test_enable &&
+            ds.stencil_compare_op != Pica::FramebufferRegs::CompareFunc::Always;
+        if (!discards && !stencil_rejects) {
+            const bool depth_everywhere =
+                framebuffer->depth_id && ds.depth_test_enable && ds.depth_write_enable &&
+                ds.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always;
+            if (depth_everywhere && cover.inside) {
+                pass_cover.depth = true;
+            } else if (depth_everywhere && cover.flat && cover.depth >= 0.0f &&
+                       cover.depth <= 1.0f &&
+                       raster.depthmap_enable !=
+                           Pica::RasterizerRegs::DepthBuffering::WBuffering &&
+                       Pica::Shader::FramebufferConfig::IsIdentityDepthMap(raster)) {
+                pass_cover.depth_clear = true;
+                pass_cover.depth_value = cover.depth;
+            }
+            // RGB without alpha only for an RGB565 stored as such (not an RGBA8 fallback).
+            const u16 mask = pipeline_info.GetFinalColorWriteMask(instance);
+            const bool all_channels =
+                mask == 0xF ||
+                ((mask & 0x7) == 0x7 &&
+                 framebuffer->Format(SurfaceType::Color) == VideoCore::PixelFormat::RGB565 &&
+                 instance.GetTraits(VideoCore::PixelFormat::RGB565).native ==
+                     vk::Format::eR5G6B5UnormPack16);
+            // Blending that keeps the source (ADD, ONE, ZERO) writes it as is: citro3d enables
+            // blending with these factors instead of disabling it.
+            using BlendFactor = Pica::FramebufferRegs::BlendFactor;
+            using BlendEquation = Pica::FramebufferRegs::BlendEquation;
+            const bool keeps_source =
+                blending.color_blend_eq == BlendEquation::Add &&
+                blending.alpha_blend_eq == BlendEquation::Add &&
+                blending.src_color_blend_factor == BlendFactor::One &&
+                blending.src_alpha_blend_factor == BlendFactor::One &&
+                blending.dst_color_blend_factor == BlendFactor::Zero &&
+                blending.dst_alpha_blend_factor == BlendFactor::Zero;
+            const bool unblended =
+                blending.blend_enable
+                    ? keeps_source
+                    : blending.logic_op == Pica::FramebufferRegs::LogicOp::Copy;
+            // Every covered pixel gets the colour only if the depth test cannot fail.
+            const bool depth_passes =
+                !framebuffer->depth_id || !ds.depth_test_enable ||
+                ds.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always;
+            const bool color_everywhere =
+                framebuffer->color_id && depth_passes && all_channels && unblended &&
+                !blending.rgb_blend_emulation && !blending.alpha_blend_emulation &&
+                regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas;
+            pass_cover.color = color_everywhere && cover.inside;
+            // At a depth plane the colour is cleared to the one the draw writes when it is known
+            // exactly: one colour for every vertex, replaced by the first TEV stage and passed
+            // through by the others, no fog. Pixels a GPU rounding clipped at the plane then hold
+            // the draw's own colour instead of stale contents; elsewhere the draw overwrites it.
+            if (color_everywhere && !cover.inside && cover.uniform_color &&
+                regs.texturing.fog_mode == Pica::TexturingRegs::FogMode::None &&
+                TevReplacesWithPrimary(regs.texturing)) {
+                pass_cover.color_clear = true;
+                for (std::size_t i = 0; i < 4; ++i) {
+                    pass_cover.color_value[i] = std::round(cover.color[i] * 255.0f) / 255.0f;
+                }
+            }
+            // The stencil plane: written everywhere with the reference when the test always
+            // passes, every fragment passes the depth test, the pass operation replaces and the
+            // write mask covers all bits.
+            pass_cover.stencil_clear =
+                ds.stencil_test_enable &&
+                ds.stencil_pass_op == Pica::FramebufferRegs::StencilAction::Replace &&
+                (!ds.depth_test_enable ||
+                 ds.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always) &&
+                pipeline_info.dynamic_info.stencil_write_mask == 0xFF;
+            pass_cover.stencil_value = pipeline_info.dynamic_info.stencil_reference;
+            pass_cover.rect = scissor;
+        }
+    }
+    renderpass_cache.BeginRendering(framebuffer, fb_helper.FramebufferRect(), stencil_plan,
+                                    draw_rect, pass_cover);
+    {
+        const auto& config = regs.framebuffer.framebuffer;
+        pass_targets = PassTargets{
+            .color_addr = config.GetColorBufferPhysicalAddress(),
+            .depth_addr = config.GetDepthBufferPhysicalAddress(),
+            .color_format = static_cast<u32>(config.color_format.Value()),
+            .depth_format = static_cast<u32>(config.depth_format.Value()),
+            .width = config.GetWidth(),
+            .height = config.GetHeight(),
+        };
+    }
+    renderpass_cache.NoteDraw(draw_rect);
+    renderpass_cache.NoteBound(draw_bound);
 
     // Configure viewport and scissor
     const auto viewport = fb_helper.Viewport();
@@ -647,7 +914,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         viewport.x + viewport.width,
         viewport.y + viewport.height,
     };
-    pipeline_info.dynamic_info.scissor = draw_rect;
+    pipeline_info.dynamic_info.scissor = scissor;
 
     // Draw the vertex batch
     bool succeeded = true;
@@ -690,14 +957,51 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     return succeeded;
 }
 
+void RasterizerVulkan::NoteBound(const Surface& surface) {
+    // Every image of the surface: an upload writes the base one, draws sample the current one.
+    for (const vk::Image image : {surface.Image(), surface.Image(Type::Base)}) {
+        if (image && std::find(draw_bound.begin(), draw_bound.end(), image) == draw_bound.end() &&
+            draw_bound.size() < draw_bound.capacity()) {
+            draw_bound.push_back(image);
+        }
+    }
+}
+
+bool RasterizerVulkan::WantsDrawCover() const {
+    // A draw may begin a pass when none is open or when it targets other guest buffers than the
+    // last draw (other cases, such as a draw beyond a trimmed extent, are left out).
+    if (!renderpass_cache.PassOpen()) {
+        return true;
+    }
+    const auto& config = regs.framebuffer.framebuffer;
+    const PassTargets targets{
+        .color_addr = config.GetColorBufferPhysicalAddress(),
+        .depth_addr = config.GetDepthBufferPhysicalAddress(),
+        .color_format = static_cast<u32>(config.color_format.Value()),
+        .depth_format = static_cast<u32>(config.depth_format.Value()),
+        .width = config.GetWidth(),
+        .height = config.GetHeight(),
+    };
+    return !(targets == pass_targets);
+}
+
+bool RasterizerVulkan::KeepsTargets() const {
+    const auto& config = regs.framebuffer.framebuffer;
+    return kept_targets.framebuffer && renderpass_cache.IsRendering(kept_targets.framebuffer) &&
+           config.GetColorBufferPhysicalAddress() == kept_targets.color_addr &&
+           config.GetDepthBufferPhysicalAddress() == kept_targets.depth_addr &&
+           static_cast<u32>(config.color_format.Value()) == kept_targets.color_format &&
+           static_cast<u32>(config.depth_format.Value()) == kept_targets.depth_format &&
+           config.GetWidth() == kept_targets.width && config.GetHeight() == kept_targets.height;
+}
+
 void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
     using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
 
     const auto pica_textures = regs.texturing.GetTextures();
-    const bool use_cube_heap =
-        pica_textures[0].enabled && pica_textures[0].config.type == TextureType::ShadowCube;
-    const auto texture_set = pipeline_cache.Acquire(use_cube_heap ? DescriptorHeapType::Texture
-                                                                  : DescriptorHeapType::Texture);
+    // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
+    // when it holds the same descriptors).
+    texture_writes.entries.clear();
 
     for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
         const auto& texture = pica_textures[texture_index];
@@ -709,24 +1013,24 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
             case TextureType::ShadowCube: {
                 const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_CUBE_ID);
                 if (instance.IsNullDescriptorSupported()) {
-                    update_queue.AddImageSampler(texture_set, texture_index, 0, vk::ImageView{},
-                                                 null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0, vk::ImageView{},
+                                       null_sampler.Handle());
                 } else {
                     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
-                    update_queue.AddImageSampler(texture_set, texture_index, 0,
-                                                 null_surface.ImageView(), null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0,
+                                       null_surface.ImageView(), null_sampler.Handle());
                 }
                 break;
             }
             default: {
                 const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_ID);
                 if (instance.IsNullDescriptorSupported()) {
-                    update_queue.AddImageSampler(texture_set, texture_index, 0, vk::ImageView{},
-                                                 null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0, vk::ImageView{},
+                                       null_sampler.Handle());
                 } else {
                     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
-                    update_queue.AddImageSampler(texture_set, texture_index, 0,
-                                                 null_surface.ImageView(), null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0,
+                                       null_surface.ImageView(), null_sampler.Handle());
                 }
                 break;
             }
@@ -741,16 +1045,18 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
                 Surface& surface = res_cache.GetTextureSurface(texture);
                 Sampler& sampler = res_cache.GetSampler(texture.config);
                 surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
-                update_queue.AddImageSampler(texture_set, texture_index, 0, surface.StorageView(),
-                                             sampler.Handle());
+                texture_writes.Add(texture_index, 0, surface.StorageView(),
+                                   sampler.Handle());
+                // After StorageView(): it can give the surface new images (EnsureShaderStorage).
+                NoteBound(surface);
                 continue;
             }
             case TextureType::ShadowCube: {
-                BindShadowCube(texture, texture_set);
+                BindShadowCube(texture);
                 continue;
             }
             case TextureType::TextureCube: {
-                BindTextureCube(texture, texture_set);
+                BindTextureCube(texture);
                 continue;
             }
             default:
@@ -761,11 +1067,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         // Bind the texture provided by the rasterizer cache
         Surface& surface = res_cache.GetTextureSurface(texture);
         Sampler& sampler = res_cache.GetSampler(texture.config);
+        NoteBound(surface);
         const vk::ImageView color_view = framebuffer->ImageView(SurfaceType::Color);
         const bool is_feedback_loop = color_view == surface.FramebufferView();
         const vk::ImageView texture_view =
             is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
-        update_queue.AddImageSampler(texture_set, texture_index, 0, texture_view, sampler.Handle());
+        texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
     }
 
     if ((pipeline_info.state.blending.rgb_blend_emulation ||
@@ -773,9 +1080,11 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         framebuffer->color_id) {
         const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
         Surface& color_surface = res_cache.GetSurface(framebuffer->color_id);
-        update_queue.AddImageSampler(texture_set, 3, 0, color_surface.CopyImageView(),
-                                     null_sampler.Handle());
+        texture_writes.Add(3, 0, color_surface.CopyImageView(),
+                           null_sampler.Handle());
+        NoteBound(color_surface);
     }
+    CommitSet(DescriptorHeapType::Texture, texture_writes, last_texture_set);
 }
 
 void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
@@ -788,30 +1097,53 @@ void RasterizerVulkan::SyncUtilityTextures(const Framebuffer* framebuffer) {
         shadow_reading &= shadow_texture.enabled;
     }
 
-    const auto utility_set = pipeline_cache.Acquire(DescriptorHeapType::Utility);
+    utility_writes.entries.clear();
 
     // Reading and writing are mutually exclusive
     assert(!(shadow_writing && shadow_reading));
 
     if (shadow_writing) {
-        update_queue.AddStorageImage(utility_set, 0, framebuffer->ImageView(SurfaceType::Color));
+        utility_writes.AddStorage(0, framebuffer->ImageView(SurfaceType::Color));
     } else if (shadow_reading) {
         const u32 shadow_texture_unit = regs.lighting.config0.shadow_selector.Value();
         const auto shadow_texture = regs.texturing.GetTextures()[shadow_texture_unit];
         Surface& shadow_surface = res_cache.GetTextureSurface(shadow_texture);
-        update_queue.AddStorageImage(utility_set, 0, shadow_surface.StorageView());
+        utility_writes.AddStorage(0, shadow_surface.StorageView());
+        NoteBound(shadow_surface);
     } else {
         if (instance.IsNullDescriptorSupported()) {
-            update_queue.AddStorageImage(utility_set, 0, vk::ImageView{});
+            utility_writes.AddStorage(0, vk::ImageView{});
         } else {
             Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
-            update_queue.AddStorageImage(utility_set, 0, null_surface.StorageView());
+            utility_writes.AddStorage(0, null_surface.StorageView());
         }
     }
+    CommitSet(DescriptorHeapType::Utility, utility_writes, last_utility_set);
 }
 
-void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture,
-                                      vk::DescriptorSet texture_set) {
+void RasterizerVulkan::CommitSet(DescriptorHeapType type, const SetWrites& writes,
+                                 CachedSet& cached) {
+    const u64 tick = scheduler.CurrentTick();
+    if (cached.set && cached.tick == tick && cached.writes.entries == writes.entries) {
+        pipeline_cache.Rebind(type, cached.set);
+        RewindBoxPerf::counters.desc_reused++;
+        return;
+    }
+    const vk::DescriptorSet set = pipeline_cache.Acquire(type);
+    for (const SetWrites::Entry& entry : writes.entries) {
+        if (entry.storage) {
+            update_queue.AddStorageImage(set, entry.binding, entry.view);
+        } else {
+            update_queue.AddImageSampler(set, entry.binding, entry.array_index, entry.view,
+                                         entry.sampler);
+        }
+    }
+    cached.writes = writes;
+    cached.set = set;
+    cached.tick = tick;
+}
+
+void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture) {
     using CubeFace = Pica::TexturingRegs::CubeFace;
     auto info = Pica::Texture::TextureInfo::FromPicaRegister(texture.config, texture.format);
     constexpr std::array faces = {
@@ -828,13 +1160,13 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
         const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
         Surface& surface = res_cache.GetSurface(surface_id);
         surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
-        update_queue.AddImageSampler(texture_set, 0, binding, surface.StorageView(),
-                                     sampler.Handle());
+        texture_writes.Add(0, binding, surface.StorageView(),
+                           sampler.Handle());
+        NoteBound(surface); // after StorageView(), see SyncTextureUnits
     }
 }
 
-void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture,
-                                       vk::DescriptorSet texture_set) {
+void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture) {
     using CubeFace = Pica::TexturingRegs::CubeFace;
     const VideoCore::TextureCubeConfig config = {
         .px = regs.texturing.GetCubePhysicalAddress(CubeFace::PositiveX),
@@ -850,7 +1182,8 @@ void RasterizerVulkan::BindTextureCube(const Pica::TexturingRegs::FullTextureCon
 
     Surface& surface = res_cache.GetTextureCube(config);
     Sampler& sampler = res_cache.GetSampler(texture.config);
-    update_queue.AddImageSampler(texture_set, 0, 0, surface.ImageView(), sampler.Handle());
+    texture_writes.Add(0, 0, surface.ImageView(), sampler.Handle());
+    NoteBound(surface);
 }
 
 void RasterizerVulkan::FlushAll() {
@@ -875,6 +1208,7 @@ void RasterizerVulkan::ClearAll(bool flush) {
 }
 
 bool RasterizerVulkan::AccelerateDisplayTransfer(const Pica::DisplayTransferConfig& config) {
+    RewindBoxPerf::counters.transfers++;
     return res_cache.AccelerateDisplayTransfer(config);
 }
 
@@ -883,6 +1217,7 @@ bool RasterizerVulkan::AccelerateTextureCopy(const Pica::DisplayTransferConfig& 
 }
 
 bool RasterizerVulkan::AccelerateFill(const Pica::MemoryFillConfig& config) {
+    RewindBoxPerf::counters.fills++;
     return res_cache.AccelerateFill(config);
 }
 
@@ -912,6 +1247,9 @@ bool RasterizerVulkan::AccelerateDisplay(const Pica::FramebufferConfig& config,
     Surface& src_surface = res_cache.GetSurface(src_surface_id);
     const u32 scaled_width = src_surface.GetScaledWidth();
     const u32 scaled_height = src_surface.GetScaledHeight();
+    // RewindBox: the guest pixels each screen really shows (disp, disp_scale of the line): a
+    // framebuffer the game wrote with the CPU is shown at 1x whatever the internal resolution.
+    RewindBoxPerf::NoteDisplay(src_rect.GetWidth(), src_rect.GetHeight(), src_surface.res_scale);
 
     screen_info.texcoords = Common::Rectangle<f32>(
         (float)src_rect.bottom / (float)scaled_height, (float)src_rect.left / (float)scaled_width,

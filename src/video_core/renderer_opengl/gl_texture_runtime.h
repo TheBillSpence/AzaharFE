@@ -63,6 +63,9 @@ public:
     /// Submits and waits for current GPU work.
     void Finish();
 
+    /// RewindBox: counted by the Vulkan runtime only (render target kept across a memory fill).
+    void NoteRetainedSurface() noexcept {}
+
     /// Returns true if the provided pixel format cannot be used natively by the runtime.
     bool NeedsConversion(const Surface& surface) const;
 

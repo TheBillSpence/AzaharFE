@@ -74,6 +74,12 @@ public:
         modification_tick++;
     }
 
+    /// RewindBox: backends whose images do not all take shader writes give them that ability
+    /// here (Vulkan); true when the images changed. Nothing to do by default.
+    bool EnsureShaderStorage() {
+        return false;
+    }
+
     bool IsFullyInvalid() const {
         auto interval = GetInterval();
         return *invalid_regions.equal_range(interval).first == interval;
@@ -90,6 +96,9 @@ public:
     u32 fill_size = 0;
     std::array<u8, 4> fill_data{};
     u64 modification_tick = 1;
+    /// RewindBox: changes when a backend replaces the images of the surface (Vulkan, storage
+    /// usage given after creation); part of the key of the framebuffers that use it.
+    u8 view_generation = 0;
 };
 
 } // namespace VideoCore

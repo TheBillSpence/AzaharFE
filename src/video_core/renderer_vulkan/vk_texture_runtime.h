@@ -4,7 +4,11 @@
 
 #pragma once
 
+#include <deque>
+#include <initializer_list>
 #include <span>
+#include <unordered_set>
+#include <utility>
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
 #include "video_core/rasterizer_cache/surface_base.h"
@@ -173,6 +177,46 @@ public:
     /// Returns true if the provided pixel format needs convertion
     bool NeedsConversion(const Surface& surface) const;
 
+    /// RewindBox: records the clears RenderManager holds back for the images of `surfaces`,
+    /// before a transfer command that touches them (Scheduler::RecordIndependent).
+    void ResolveClears(std::initializer_list<const Surface*> surfaces);
+
+    /// RewindBox: a copy or blit from `source` ends the open render pass (split counters).
+    void NoteTransferSplit(const Surface& source);
+
+    /// RewindBox: writes the value of a virtual stencil plane (Surface::stencil_virtual) into
+    /// the surface's current image; nothing for other surfaces.
+    void MaterializeStencil(const Surface& surface);
+
+    /// RewindBox: a render target stayed registered across a memory fill (RasterizerCache).
+    void NoteRetainedSurface() noexcept;
+
+    /// RewindBox: true when the rectangle (x, y, width, height) of `level` and `layer` is the
+    /// whole first level of the surface's current image.
+    [[nodiscard]] static bool CoversWholeImage(const Surface& surface, u32 level, u32 layer, u32 x,
+                                               u32 y, u32 width, u32 height) noexcept;
+
+    /// RewindBox: a transfer from the first level of `source` into the whole first level of
+    /// `dest`, while `source` still holds only a held whole-image clear, becomes the same held
+    /// clear of `dest` (exact: same Vulkan format). False when it does not apply.
+    bool PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer);
+
+    /// RewindBox: drops the held clear of `dest` that a transfer about to write its whole first
+    /// level would overwrite (`aspect`: the aspects the transfer writes).
+    void DiscardOverwrittenClear(const Surface& source, const Surface& dest,
+                                 vk::ImageAspectFlags aspect);
+
+    /// RewindBox: keeps replaced images alive until the GPU is done with them.
+    void Retire(Handle&& handle);
+
+    /// RewindBox: destroys the retired images the GPU no longer uses.
+    void CollectRetired();
+
+    /// RewindBox: a surface of this address and size needed shader storage once; the next one
+    /// (a surface recreated every frame) gets it at creation instead of a copy.
+    void NoteShaderStorage(PAddr addr, u32 width, u32 height);
+    [[nodiscard]] bool WantsShaderStorage(PAddr addr, u32 width, u32 height) const;
+
 private:
     /// Clears a partial texture rect using a clear rectangle
     void ClearTextureWithRenderpass(Surface& surface, const VideoCore::TextureClear& clear);
@@ -185,6 +229,10 @@ private:
     StreamBuffer upload_buffer;
     StreamBuffer download_buffer;
     u32 num_swapchain_images;
+    /// RewindBox: replaced images with the tick of their last possible use.
+    std::deque<std::pair<u64, Handle>> retired;
+    /// RewindBox: keys (address, width, height) of the surfaces given shader storage.
+    std::unordered_set<u64> storage_hints;
 };
 
 class Surface : public VideoCore::SurfaceBase {
@@ -254,8 +302,23 @@ public:
 
     /// Returns the R32 image view used for atomic load/store.
     vk::ImageView StorageView() noexcept {
+        EnsureShaderStorage();
         is_storage = true;
         return ImageView(ViewType::Storage);
+    }
+
+    /// RewindBox (Apple GPUs): RGBA8 images take the storage usage and an R32 view format only
+    /// when the surface is a shadow map (or the destination of a depth conversion): Metal never
+    /// compresses a texture that can be written by shaders or viewed in another format, and the
+    /// other render targets are most of a frame's memory traffic at a high resolution. A surface
+    /// that turns out to need them gets new images with a copy of its contents; the old ones are
+    /// retired until the GPU is done with them, and view_generation changes so no framebuffer
+    /// keeps their views. True when the images changed.
+    bool EnsureShaderStorage();
+
+    /// RewindBox: true when the images take shader writes and R32 views.
+    [[nodiscard]] bool HasShaderStorage() const noexcept {
+        return shader_storage;
     }
 
     /// Uploads pixel data in staging to a rectangle region of the surface texture
@@ -281,6 +344,10 @@ public:
     vk::PipelineStageFlags PipelineStageFlags() const noexcept;
 
 private:
+    /// RewindBox: usage and create flags of the base and scaled images.
+    [[nodiscard]] vk::ImageUsageFlags ImageUsage(bool with_storage) const noexcept;
+    [[nodiscard]] vk::ImageCreateFlags ImageFlags(bool with_storage) const noexcept;
+
     /// Performs blit between the scaled/unscaled images
     void BlitScale(const VideoCore::TextureBlit& blit, bool up_scale);
 
@@ -300,6 +367,15 @@ public:
     vk::UniqueImageView storage_view;
     bool is_framebuffer{};
     bool is_storage{};
+    bool shader_storage{};
+    /// RewindBox (tiled GPUs): the stencil plane of this D24S8 surface holds stencil_value
+    /// everywhere and need not be in memory: render passes clear it on load and store it only
+    /// when a draw writes it (RasterizerVulkan::Draw, RenderManager::StencilPlan).
+    /// TextureRuntime::MaterializeStencil writes it into the image before anything reads or
+    /// partly writes the image outside a render pass.
+    mutable bool stencil_virtual{};
+    u8 stencil_value{};
+    u64 stencil_write_frame{}; ///< RasterizerVulkan frame of the last draw writing the stencil (0: none)
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {
@@ -313,7 +389,7 @@ public:
 
     Framebuffer(Framebuffer&& other) noexcept
         : VideoCore::FramebufferParams(std::move(other)), instance(other.instance),
-          images(std::exchange(other.images, {})),
+          trimmed(std::exchange(other.trimmed, {})), images(std::exchange(other.images, {})),
           image_views(std::exchange(other.image_views, {})),
           framebuffer(std::exchange(other.framebuffer, VK_NULL_HANDLE)),
           render_pass(std::exchange(other.render_pass, VK_NULL_HANDLE)),
@@ -327,6 +403,7 @@ public:
 
     Framebuffer& operator=(Framebuffer&& other) noexcept {
         VideoCore::FramebufferParams::operator=(std::move(other));
+        trimmed = std::exchange(other.trimmed, {});
         images = std::exchange(other.images, {});
         image_views = std::exchange(other.image_views, {});
         framebuffer = std::exchange(other.framebuffer, VK_NULL_HANDLE);
@@ -375,8 +452,23 @@ public:
         return sample_count;
     }
 
+    /// RewindBox: extent of the framebuffer (the smallest of its attachments).
+    u32 Width() const noexcept {
+        return width;
+    }
+
+    u32 Height() const noexcept {
+        return height;
+    }
+
+    /// RewindBox: a framebuffer on the same attachments covering only (0, 0)-(w, h), created on
+    /// first use and destroyed with this one (RenderManager trims render passes with it).
+    [[nodiscard]] vk::Framebuffer Trimmed(u32 w, u32 h) const;
+
 private:
     const Instance& instance;
+    // RewindBox: framebuffers of Trimmed(), key (w << 32) | h.
+    mutable std::vector<std::pair<u64, vk::Framebuffer>> trimmed;
     // Color, Depth, ColorMSAA, DepthMSAA
     std::array<vk::Image, 4> images{};
     std::array<vk::ImageView, 4> image_views{};

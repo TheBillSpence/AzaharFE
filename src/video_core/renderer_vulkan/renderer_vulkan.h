@@ -4,6 +4,7 @@
 
 #pragma once
 
+#include <vector>
 #include "common/common_types.h"
 #include "common/math_util.h"
 #include "video_core/renderer_base.h"
@@ -119,7 +120,22 @@ private:
                             bool right_eye);
     void FillScreen(Common::Vec3<u8> color, const TextureInfo& texture);
 
+    /// RewindBox: counts a frame and writes the "[rb-perf] azahar" line every
+    /// RewindBoxPerf::kFramesPerLine frames (vk_rewindbox_perf.h).
+    void NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& layout);
+
 private:
+    u64 rb_perf_frames{};
+    u64 rb_perf_start_ns{};
+    u64 rb_perf_last_ns{};
+    /// CPU time of the emulation thread at the previous frame (RewindBoxPerf::ThreadCpuNs).
+    u64 rb_perf_last_cpu_ns{};
+    u32 rb_perf_scale{};
+    u32 rb_perf_width{};
+    u32 rb_perf_height{};
+    /// Wall time between two SwapBuffers, in microseconds, for the percentiles of the line.
+    std::vector<u32> rb_perf_frame_us;
+
     Memory::MemorySystem& memory;
     Pica::PicaCore& pica;
 

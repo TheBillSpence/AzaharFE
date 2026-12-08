@@ -60,6 +60,10 @@ public:
     bool AccelerateDisplay(const Pica::FramebufferConfig& config, PAddr framebuffer_addr,
                            u32 pixel_stride, ScreenInfo& screen_info);
     bool AccelerateDrawBatch(bool is_indexed) override;
+    void SetDrawCover(const DrawCover& cover) override {
+        draw_cover = cover;
+    }
+    bool WantsDrawCover() const override;
 
     /// Switches the disk resources to the specified title
     void SwitchDiskResources(u64 title_id) override;
@@ -81,12 +85,39 @@ private:
     void SyncUtilityTextures(const Framebuffer* framebuffer);
 
     /// Binds the PICA shadow cube required for shadow mapping
-    void BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture,
-                        vk::DescriptorSet texture_set);
+    void BindShadowCube(const Pica::TexturingRegs::FullTextureConfig& texture);
 
     /// Binds a texture cube to texture unit 0
-    void BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture,
-                         vk::DescriptorSet texture_set);
+    void BindTextureCube(const Pica::TexturingRegs::FullTextureConfig& texture);
+
+    /// RewindBox: descriptor writes of the draw being prepared, for one descriptor set.
+    struct SetWrites {
+        struct Entry {
+            vk::ImageView view{};
+            vk::Sampler sampler{};
+            u8 binding{};
+            u8 array_index{};
+            bool storage{};
+            bool operator==(const Entry&) const = default;
+        };
+        boost::container::static_vector<Entry, 16> entries;
+        void Add(u8 binding, u8 array_index, vk::ImageView view, vk::Sampler sampler) {
+            entries.push_back(Entry{view, sampler, binding, array_index, false});
+        }
+        void AddStorage(u8 binding, vk::ImageView view) {
+            entries.push_back(Entry{view, {}, binding, 0, true});
+        }
+    };
+    /// RewindBox: the last set taken from a heap, its writes and the submission it belongs to.
+    struct CachedSet {
+        SetWrites writes;
+        vk::DescriptorSet set{};
+        u64 tick{};
+    };
+
+    /// RewindBox: binds a set holding `writes`: the cached one when it holds the same writes and
+    /// belongs to the current submission, a new one written with them otherwise.
+    void CommitSet(DescriptorHeapType type, const SetWrites& writes, CachedSet& cached);
 
     /// Upload the uniform blocks to the uniform buffer object
     void UploadUniforms(bool accelerate_draw);
@@ -114,6 +145,13 @@ private:
 
     /// Creates the vertex layout struct used for software shader pipelines
     void MakeSoftwareVertexLayout();
+
+    /// RewindBox: true while the render pass of the last draw with both targets is open and
+    /// the registers still name those targets.
+    [[nodiscard]] bool KeepsTargets() const;
+
+    /// RewindBox: the draw being prepared binds `surface` (RenderManager::NoteBound).
+    void NoteBound(const Surface& surface);
 
 private:
     const Instance& instance;
@@ -149,6 +187,44 @@ private:
     u64 uniform_last_use_tick = 0;
 #endif
     bool async_shaders{false};
+    /// RewindBox: coverage of the next accelerated draw (PicaCore), taken by AccelerateDrawBatch.
+    DrawCover draw_cover{};
+    DrawCover pending_cover{};
+
+    /// RewindBox (tiled GPUs): targets of the last draw that had both a color and a
+    /// depth-stencil attachment (see Draw).
+    struct KeptTargets {
+        vk::Framebuffer framebuffer{};
+        PAddr color_addr{};
+        PAddr depth_addr{};
+        u32 color_format{};
+        u32 depth_format{};
+        u32 width{};
+        u32 height{};
+    } kept_targets{};
+
+    /// RewindBox: guest targets of the last draw (WantsDrawCover: same targets continue its pass).
+    struct PassTargets {
+        PAddr color_addr{};
+        PAddr depth_addr{};
+        u32 color_format{};
+        u32 depth_format{};
+        u32 width{};
+        u32 height{};
+        bool operator==(const PassTargets&) const = default;
+    } pass_targets{};
+
+    /// RewindBox: frames since the start (TickFrame), for Surface::stencil_write_frame.
+    u64 frame_counter{1};
+
+    /// RewindBox: descriptor writes of the draw being prepared and the last set of each heap.
+    SetWrites texture_writes;
+    SetWrites utility_writes;
+    CachedSet last_texture_set;
+    CachedSet last_utility_set;
+
+    /// RewindBox: images bound by the draw being prepared (textures, shadow maps).
+    boost::container::static_vector<vk::Image, 32> draw_bound;
 };
 
 } // namespace Vulkan

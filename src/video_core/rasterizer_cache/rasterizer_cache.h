@@ -780,11 +780,18 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
     auto color_vp_interval = color_params.GetSubRectInterval(viewport_clamped);
     auto depth_vp_interval = depth_params.GetSubRectInterval(viewport_clamped);
 
+    // RewindBox: a color buffer created for shadow rendering is a shadow map from the start, so
+    // only those images take shader writes (Vulkan keeps the others compressible).
+    const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
+    const SurfaceFlagBits color_flags =
+        shadow_rendering ? SurfaceFlagBits::ShadowSource : SurfaceFlagBits{};
+
     Common::Rectangle<u32> color_rect{};
     SurfaceId color_id{};
     u32 color_level{};
     if (using_color_fb)
-        std::tie(color_id, color_rect) = GetSurfaceSubRect(color_params, ScaleMatch::Exact, false);
+        std::tie(color_id, color_rect) =
+            GetSurfaceSubRect(color_params, ScaleMatch::Exact, false, color_flags);
 
     Common::Rectangle<u32> depth_rect{};
     SurfaceId depth_id{};
@@ -798,7 +805,7 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
         // Color and Depth surfaces must have the same dimensions and offsets
         if (color_rect.bottom != depth_rect.bottom || color_rect.top != depth_rect.top ||
             color_rect.left != depth_rect.left || color_rect.right != depth_rect.right) {
-            color_id = GetSurface(color_params, ScaleMatch::Exact, false);
+            color_id = GetSurface(color_params, ScaleMatch::Exact, false, color_flags);
             depth_id = GetSurface(depth_params, ScaleMatch::Exact, false);
             fb_rect = slot_surfaces[color_id].GetScaledRect();
         }
@@ -825,12 +832,19 @@ FramebufferHelper<T> RasterizerCache<T>::GetFramebufferSurfaces(bool using_color
                         boost::icl::length(depth_vp_interval));
     }
 
+    if (shadow_rendering && color_id) {
+        // Before the key: the framebuffer writes the color buffer through its storage view.
+        slot_surfaces[color_id].EnsureShaderStorage();
+    }
+
     const FramebufferParams fb_params = {
         .color_id = color_id,
         .depth_id = depth_id,
         .color_level = color_level,
         .depth_level = depth_level,
-        .shadow_rendering = regs.framebuffer.IsShadowRendering(),
+        .shadow_rendering = shadow_rendering,
+        .color_generation = color_id ? slot_surfaces[color_id].view_generation : u8{0},
+        .depth_generation = depth_id ? slot_surfaces[depth_id].view_generation : u8{0},
     };
 
     auto [it, new_framebuffer] = framebuffers.try_emplace(fb_params);
@@ -1480,6 +1494,14 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
         region_owner.MarkValid(invalid_interval);
     }
 
+    // RewindBox: a memory fill that covers a whole render target (the frame clear of its color
+    // or depth buffer) leaves it registered, invalid, so the next draw validates the same images
+    // from the fill (a clear, taken by the render pass as its load operation) instead of
+    // allocating new ones: the old ones stay sentenced until the GPU is done with them, which at
+    // a high internal resolution means new tens of MiB every frame while the GPU runs behind.
+    const bool fill_owner =
+        region_owner_id && slot_surfaces[region_owner_id].type == SurfaceType::Fill;
+
     boost::container::small_vector<SurfaceId, 4> remove_surfaces;
     ForEachSurfaceInRegion(addr, size, [&](SurfaceId surface_id, Surface& surface) {
         if (surface_id == region_owner_id) {
@@ -1495,6 +1517,11 @@ void RasterizerCache<T>::InvalidateRegion(PAddr addr, u32 size, SurfaceId region
         const auto interval = surface.GetInterval() & invalid_interval;
         surface.MarkInvalid(interval);
         if (!surface.IsFullyInvalid()) {
+            return;
+        }
+        if (fill_owner && True(surface.flags & SurfaceFlagBits::RenderTarget) &&
+            surface.type != SurfaceType::Texture) {
+            runtime.NoteRetainedSurface();
             return;
         }
         remove_surfaces.push_back(surface_id);

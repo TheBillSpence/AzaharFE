@@ -27,7 +27,11 @@ struct FramebufferParams {
     u32 color_level;
     u32 depth_level;
     bool shadow_rendering;
-    INSERT_PADDING_BYTES(3);
+    /// RewindBox: SurfaceBase::view_generation of the color and depth surfaces, so a framebuffer
+    /// is never kept on the views of images a backend has replaced.
+    u8 color_generation;
+    u8 depth_generation;
+    INSERT_PADDING_BYTES(1);
 
     bool operator==(const FramebufferParams& params) const noexcept {
         return std::memcmp(this, &params, sizeof(FramebufferParams)) == 0;
@@ -67,7 +71,7 @@ public:
     explicit FramebufferHelper(RasterizerCache<T>* res_cache_, typename T::Framebuffer* fb_,
                                bool flip_rect, const Pica::RasterizerRegs& regs,
                                Common::Rectangle<u32> surfaces_rect)
-        : res_cache{res_cache_}, fb{fb_} {
+        : res_cache{res_cache_}, fb{fb_}, fb_rect{surfaces_rect} {
         const u32 res_scale = fb->Scale();
         const u32 height = surfaces_rect.GetHeight() / res_scale;
 
@@ -139,6 +143,12 @@ public:
         return draw_rect;
     }
 
+    /// RewindBox: the rectangle of the surfaces this framebuffer renders to (every draw rectangle
+    /// of the same targets lies inside it).
+    Common::Rectangle<u32> FramebufferRect() const noexcept {
+        return fb_rect;
+    }
+
     Common::Rectangle<s32> Scissor() const noexcept {
         return scissor_rect;
     }
@@ -150,6 +160,7 @@ public:
 private:
     RasterizerCache<T>* res_cache;
     typename T::Framebuffer* fb;
+    Common::Rectangle<u32> fb_rect;
     Common::Rectangle<s32> scissor_rect;
     Common::Rectangle<u32> draw_rect;
     ViewportInfo viewport;

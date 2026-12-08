@@ -34,6 +34,17 @@ public:
         return num_total_attributes;
     }
 
+    /// RewindBox: every attribute is loaded or default (none would keep its last value, which
+    /// LoadVertex does not emulate).
+    bool LoadsEveryAttribute() const {
+        for (s32 i = 0; i < num_total_attributes; ++i) {
+            if (!vertex_attribute_is_default[i] && vertex_attribute_elements[i] == 0) {
+                return false;
+            }
+        }
+        return true;
+    }
+
 private:
     Memory::MemorySystem& memory;
     std::array<u32, 16> vertex_attribute_sources;

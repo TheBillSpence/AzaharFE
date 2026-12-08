@@ -71,7 +71,8 @@ static_assert(sizeof(CommandHeader) == sizeof(u32), "CommandHeader has incorrect
 PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> debug_context_)
     : memory{memory_}, debug_context{std::move(debug_context_)},
       geometry_pipeline{regs.internal, gs_unit, gs_setup},
-      shader_engine{CreateEngine(Settings::values.use_shader_jit.GetValue())} {
+      shader_engine{CreateEngine(Settings::values.use_shader_jit.GetValue())},
+      cover_engine{CreateEngine(false)} {
     InitializeRegs();
     dirty_regs.SetAllDirty();
 
@@ -1089,8 +1090,13 @@ void PicaCore::DrawArrays(bool is_indexed) {
                                 regs.internal.pipeline.triangle_topology);
 
     // Attempt to use hardware vertex shaders if possible.
-    if (accelerate_draw && rasterizer->AccelerateDrawBatch(is_indexed)) {
-        return;
+    if (accelerate_draw) {
+        rasterizer->SetDrawCover(rasterizer->WantsDrawCover()
+                                     ? ComputeDrawCover(is_indexed)
+                                     : VideoCore::RasterizerInterface::DrawCover{});
+        if (rasterizer->AccelerateDrawBatch(is_indexed)) {
+            return;
+        }
     }
 
     // We cannot accelerate the draw, so load and execute the vertex shader for each vertex.
@@ -1189,6 +1195,243 @@ void PicaCore::LoadVertices(bool is_indexed) {
         // Send to geometry pipeline
         geometry_pipeline.SubmitVertex(vs_output);
     }
+}
+
+VideoCore::RasterizerInterface::DrawCover PicaCore::ComputeDrawCover(bool is_indexed) {
+#ifdef ENABLE_FREECAM
+    // The free camera moves the vertices on the GPU only.
+    return {};
+#else
+    using DrawCover = VideoCore::RasterizerInterface::DrawCover;
+    using CompareFunc = FramebufferRegs::CompareFunc;
+    // Without accurate multiplication the GPU's vertex shader gives NaN for 0 * inf where the
+    // interpreter gives 0 (PICA): the GPU could drop a triangle the CPU sees.
+    if (!Settings::values.shaders_accurate_mul.GetValue()) {
+        return {};
+    }
+    const auto& pipeline = regs.internal.pipeline;
+    const auto& raster = regs.internal.rasterizer;
+    const auto& merger = regs.internal.framebuffer.output_merger;
+    const auto& fb = regs.internal.framebuffer.framebuffer;
+    const auto topology = pipeline.triangle_topology.Value();
+    const u32 count = pipeline.num_vertices;
+    // Without a geometry shader the Shader topology assembles a list (citro3d draws indexed
+    // triangle lists with it).
+    const bool as_list = topology == PipelineRegs::TriangleTopology::List ||
+                         (topology == PipelineRegs::TriangleTopology::Shader &&
+                          pipeline.use_gs != PipelineRegs::UseGS::Yes);
+    const bool two_triangles =
+        (as_list && count == 6) ||
+        ((topology == PipelineRegs::TriangleTopology::Strip ||
+          topology == PipelineRegs::TriangleTopology::Fan) &&
+         count == 4);
+    // Only a draw that may replace a whole target is worth the CPU: one writing depth with any
+    // value (no depth test or an always-passing one) or writing all colour channels unblended.
+    const bool writes_depth =
+        fb.allow_depth_stencil_write != 0 && merger.depth_write_enable &&
+        (!merger.depth_test_enable || merger.depth_test_func == CompareFunc::Always);
+    // Colour reaches every covered pixel only when the depth test cannot fail there.
+    const bool writes_color =
+        fb.allow_color_write != 0 && ((merger.depth_color_mask >> 8) & 0x7) == 0x7 &&
+        (!merger.depth_test_enable || merger.depth_test_func == CompareFunc::Always);
+    if (!two_triangles || raster.clip_enable || (!writes_depth && !writes_color)) {
+        return {};
+    }
+    const f32 half_x = f24::FromRaw(raster.viewport_size_x).ToFloat32();
+    const f32 half_y = f24::FromRaw(raster.viewport_size_y).ToFloat32();
+    if (!(half_x > 0.0f) || !(half_y > 0.0f)) {
+        return {};
+    }
+
+    const PAddr base_address = pipeline.vertex_attributes.GetPhysicalBaseAddress();
+    const auto& index_info = pipeline.index_array;
+    const bool index_u16 = index_info.format != 0;
+    const auto loader = VertexLoader(memory, pipeline);
+    if (!loader.LoadsEveryAttribute()) {
+        return {};
+    }
+    // The GPU path flushes the index and vertex ranges before reading them
+    // (RasterizerAccelerated::AnalyzeVertexArray, RasterizerVulkan::SetupVertexArray): so does
+    // this, so the CPU reads the vertices the GPU draws.
+    std::array<u32, 6> vertices{};
+    if (is_indexed) {
+        const PAddr index_addr = base_address + index_info.offset;
+        rasterizer->FlushRegion(index_addr, count * (index_u16 ? 2 : 1));
+        const u8* index_address_8 = memory.GetPhysicalPointer(index_addr);
+        if (index_address_8 == nullptr) {
+            return {};
+        }
+        for (u32 index = 0; index < count; ++index) {
+            vertices[index] = index_u16 ? reinterpret_cast<const u16*>(index_address_8)[index]
+                                        : index_address_8[index];
+        }
+    } else {
+        for (u32 index = 0; index < count; ++index) {
+            vertices[index] = index + pipeline.vertex_offset;
+        }
+    }
+    const u32 vertex_min = *std::min_element(vertices.begin(), vertices.begin() + count);
+    const u32 vertex_max = *std::max_element(vertices.begin(), vertices.begin() + count);
+    for (const auto& attribute_loader : pipeline.vertex_attributes.attribute_loaders) {
+        if (attribute_loader.component_count == 0) {
+            continue;
+        }
+        const PAddr data_addr = base_address + attribute_loader.data_offset +
+                                vertex_min * static_cast<u32>(attribute_loader.byte_count);
+        const u32 data_size =
+            static_cast<u32>(attribute_loader.byte_count) * (vertex_max - vertex_min + 1);
+        rasterizer->FlushRegion(data_addr, data_size);
+        if (memory.GetPhysicalRef(data_addr).GetSize() < data_size) {
+            return {};
+        }
+    }
+    ShaderUnit shader_unit;
+    AttributeBuffer vs_output;
+    cover_engine->SetupBatch(vs_setup, regs.internal.vs.main_offset);
+
+    std::array<Common::Vec4<f32>, 6> clip{};
+    std::array<std::array<f32, 4>, 6> colors{};
+    for (u32 index = 0; index < count; ++index) {
+        const u32 vertex = vertices[index];
+        AttributeBuffer input;
+        loader.LoadVertex(base_address, index, vertex, input, input_default_attributes);
+        shader_unit.LoadInput(regs.internal.vs, input);
+        cover_engine->Run(vs_setup, shader_unit);
+        shader_unit.WriteOutput(regs.internal.vs, vs_output);
+        const auto out = OutputVertex(raster, vs_output);
+        clip[index] = {out.pos.x.ToFloat32(), out.pos.y.ToFloat32(), out.pos.z.ToFloat32(),
+                       out.pos.w.ToFloat32()};
+        for (u32 c = 0; c < 4; ++c) {
+            colors[index][c] = std::min(std::abs(out.color[c].ToFloat32()), 1.0f);
+        }
+    }
+
+    // Normalised device coordinates. PICA clip volume: -w <= x, y <= w and -w <= z <= 0.
+    std::array<Common::Vec2<f32>, 6> ndc{};
+    DrawCover cover{.flat = true, .inside = true};
+    const f32 first_z = clip[0].z / clip[0].w;
+    for (u32 i = 0; i < count; ++i) {
+        const auto& p = clip[i];
+        if (!std::isfinite(p.x) || !std::isfinite(p.y) || !std::isfinite(p.z) ||
+            !std::isfinite(p.w) || !(p.w > 0.0f) || p.z > 0.0f || p.z < -p.w) {
+            return {};
+        }
+        ndc[i] = {p.x / p.w, p.y / p.w};
+        const f32 z = p.z / p.w;
+        cover.flat = cover.flat && z == first_z;
+        // Far enough from both depth planes for a GPU rounding of z to clip nothing.
+        cover.inside = cover.inside && z < -1e-4f && z > -1.0f + 1e-4f;
+    }
+    // The viewport transform (z * 1 + 0) turns a -0 depth into +0, as here.
+    cover.depth = -first_z + 0.0f;
+    cover.color = colors[0];
+    cover.uniform_color = true;
+    for (u32 i = 1; i < count; ++i) {
+        cover.uniform_color = cover.uniform_color && colors[i] == colors[0];
+    }
+
+    // The two triangles of the topology.
+    std::array<std::array<u32, 3>, 2> tri{};
+    switch (topology) {
+    case PipelineRegs::TriangleTopology::List:
+    case PipelineRegs::TriangleTopology::Shader:
+        tri = {{{0, 1, 2}, {3, 4, 5}}};
+        break;
+    case PipelineRegs::TriangleTopology::Strip:
+        // PrimitiveAssembler: the second triangle of a strip is (v2, v1, v3).
+        tri = {{{0, 1, 2}, {2, 1, 3}}};
+        break;
+    default: // Fan
+        tri = {{{0, 1, 2}, {0, 2, 3}}};
+        break;
+    }
+    // Every triangle drawn: PICA culling (RasterizerSoftware::ProcessTriangle) by the sign of
+    // its area in screen space, which has the sign of its NDC area (positive viewport sizes).
+    const auto cull_mode = raster.cull_mode.Value();
+    for (const auto& t : tri) {
+        const auto& a = ndc[t[0]];
+        const auto& b = ndc[t[1]];
+        const auto& c = ndc[t[2]];
+        const f32 area = (b.x - a.x) * (c.y - a.y) - (b.y - a.y) * (c.x - a.x);
+        if (area == 0.0f || !std::isfinite(area)) {
+            return {};
+        }
+        if ((cull_mode == RasterizerRegs::CullMode::KeepCounterClockWise && !(area > 0.0f)) ||
+            (cull_mode == RasterizerRegs::CullMode::KeepClockWise && !(area < 0.0f))) {
+            return {};
+        }
+    }
+    // Their union is an axis-aligned rectangle: four distinct corners, two x and two y values,
+    // the triangles sharing a diagonal. It covers the viewport when it contains [-1, 1]^2: pixel
+    // centres lie half a scaled pixel inside the viewport's edges, far more than the tolerance
+    // below or than a GPU rounding of a corner.
+    std::array<Common::Vec2<f32>, 4> corners{};
+    u32 num_corners = 0;
+    for (const auto& t : tri) {
+        for (const u32 v : t) {
+            bool known = false;
+            for (u32 k = 0; k < num_corners; ++k) {
+                known = known || (corners[k].x == ndc[v].x && corners[k].y == ndc[v].y);
+            }
+            if (!known) {
+                if (num_corners == corners.size()) {
+                    return {};
+                }
+                corners[num_corners++] = ndc[v];
+            }
+        }
+    }
+    if (num_corners != 4) {
+        return {};
+    }
+    const f32 x0 = std::min({corners[0].x, corners[1].x, corners[2].x, corners[3].x});
+    const f32 x1 = std::max({corners[0].x, corners[1].x, corners[2].x, corners[3].x});
+    const f32 y0 = std::min({corners[0].y, corners[1].y, corners[2].y, corners[3].y});
+    const f32 y1 = std::max({corners[0].y, corners[1].y, corners[2].y, corners[3].y});
+    for (const auto& corner : corners) {
+        if ((corner.x != x0 && corner.x != x1) || (corner.y != y0 && corner.y != y1)) {
+            return {};
+        }
+    }
+    for (u32 i = 0; i < 4; ++i) {
+        for (u32 j = i + 1; j < 4; ++j) {
+            if (corners[i].x == corners[j].x && corners[i].y == corners[j].y) {
+                return {};
+            }
+        }
+    }
+    // The shared edge is a diagonal: its two ends differ in x and in y.
+    u32 shared = 0;
+    Common::Vec2<f32> shared_ends[2]{};
+    for (const u32 v : tri[0]) {
+        for (const u32 w : tri[1]) {
+            if (ndc[v].x == ndc[w].x && ndc[v].y == ndc[w].y) {
+                bool counted = false;
+                for (u32 k = 0; k < shared; ++k) {
+                    counted = counted ||
+                              (shared_ends[k].x == ndc[v].x && shared_ends[k].y == ndc[v].y);
+                }
+                if (!counted) {
+                    if (shared == 2) {
+                        return {};
+                    }
+                    shared_ends[shared++] = ndc[v];
+                }
+            }
+        }
+    }
+    if (shared != 2 || shared_ends[0].x == shared_ends[1].x ||
+        shared_ends[0].y == shared_ends[1].y) {
+        return {};
+    }
+    // 1e-5 of the half viewport: 0.02 scaled pixel of a 4000-pixel wide viewport.
+    constexpr f32 tol = 1e-5f;
+    if (x0 > -1.0f + tol || x1 < 1.0f - tol || y0 > -1.0f + tol || y1 < 1.0f - tol) {
+        return {};
+    }
+    cover.covers = true;
+    return cover;
+#endif
 }
 
 PicaCore::RenderPropertiesGuess PicaCore::GuessCmdRenderProperties(PAddr list, u32 size) {

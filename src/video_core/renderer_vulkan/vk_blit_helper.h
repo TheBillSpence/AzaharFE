@@ -34,6 +34,21 @@ public:
 
     bool BlitDepthStencil(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
 
+    /// RewindBox (tiled GPUs): same-size copy of a color rectangle, flips included, into the
+    /// whole first level of `dest`, drawn by a render pass that clears its attachment on load
+    /// instead of loading it (MoltenVK draws a flipped or converting vkCmdBlitImage with a render
+    /// pass that loads and stores the whole destination). Reads the texels vkCmdBlitImage with
+    /// NEAREST reads. The caller checked the rectangles, formats and samples
+    /// (TextureRuntime::BlitTextures) and resolved the held clears of `source`.
+    bool BlitColor(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
+
+    /// RewindBox (tiled GPUs): the same copy into a rectangle of an RGBA8 image with the storage
+    /// usage (Surface::EnsureShaderStorage), by a compute dispatch that writes only the texels of
+    /// the rectangle: no render pass loads and stores the rest of the destination (a display
+    /// transfer into part of a larger surface). The caller checked rectangles, formats, levels and
+    /// samples (TextureRuntime::BlitTextures) and resolved the held clears of both surfaces.
+    bool BlitColorCompute(Surface& source, Surface& dest, const VideoCore::TextureBlit& blit);
+
     bool ConvertDS24S8ToRGBA8(Surface& source, Surface& dest, const VideoCore::TextureCopy& copy);
 
     bool DepthToBuffer(Surface& source, vk::Buffer buffer,
@@ -88,6 +103,8 @@ private:
     vk::ShaderModule d24s8_to_rgba8_ms_comp;
     vk::ShaderModule depth_to_buffer_comp;
     vk::ShaderModule blit_depth_stencil_frag;
+    vk::ShaderModule blit_color_frag;
+    vk::ShaderModule blit_color_comp;
     vk::ShaderModule bicubic_frag;
     vk::ShaderModule scale_force_frag;
     vk::ShaderModule xbrz_frag;
@@ -98,6 +115,7 @@ private:
     vk::Pipeline d24s8_to_rgba8_ms_pipeline;
     vk::Pipeline depth_to_buffer_pipeline;
     vk::Pipeline depth_blit_pipeline;
+    vk::Pipeline blit_color_pipeline;
     vk::Sampler linear_sampler;
     vk::Sampler nearest_sampler;
 

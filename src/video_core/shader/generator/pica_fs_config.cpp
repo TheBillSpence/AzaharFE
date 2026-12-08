@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include "video_core/pica_types.h"
 #include "video_core/shader/generator/pica_fs_config.h"
 
 namespace Pica::Shader {
@@ -17,6 +18,9 @@ FramebufferConfig::FramebufferConfig(const Pica::RegsInternal& regs) {
 
     alphablend_enable.Assign(output_merger.alphablend_enable);
     requested_logic_op = output_merger.logic_op;
+    custom_depth_map.Assign(
+        regs.rasterizer.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::ZBuffering &&
+        !shadow_rendering && !IsIdentityDepthMap(regs.rasterizer));
 
     logic_op.Assign(Pica::FramebufferRegs::LogicOp::Copy);
 
@@ -29,6 +33,12 @@ FramebufferConfig::FramebufferConfig(const Pica::RegsInternal& regs) {
         requested_alpha_blend.src_factor = output_merger.alpha_blending.factor_source_a;
         requested_alpha_blend.dst_factor = output_merger.alpha_blending.factor_dest_a;
     }
+}
+
+bool FramebufferConfig::IsIdentityDepthMap(const Pica::RasterizerRegs& regs) {
+    // The same conversions as the uniforms (RasterizerAccelerated::SyncDepthScale/Offset).
+    return Pica::f24::FromRaw(regs.viewport_depth_range).ToFloat32() == -1.0f &&
+           Pica::f24::FromRaw(regs.viewport_depth_near_plane).ToFloat32() == 0.0f;
 }
 
 void FramebufferConfig::ApplyProfile(const Profile& profile) {
@@ -56,6 +66,23 @@ void FramebufferConfig::ApplyProfile(const Profile& profile) {
     }
 }
 
+u32 TextureConfig::LodFreeUnits(const Pica::TexturingRegs& regs) {
+    const auto textures = regs.GetTextures();
+    u32 units = 0;
+    for (u32 unit = 0; unit < 3; unit++) {
+        const auto& texture = textures[unit];
+        if (!texture.enabled ||
+            (unit == 0 && regs.texture0.type != Pica::TexturingRegs::TextureConfig::Texture2D)) {
+            continue;
+        }
+        if (texture.config.lod.min_level == texture.config.lod.max_level &&
+            texture.config.min_filter == texture.config.mag_filter) {
+            units |= 1u << unit;
+        }
+    }
+    return units;
+}
+
 TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
     texture0_type.Assign(regs.texture0.type);
     texture2_use_coord1.Assign(regs.main_config.texture2_use_coord1 != 0);
@@ -64,6 +91,7 @@ TextureConfig::TextureConfig(const Pica::TexturingRegs& regs) {
     fog_mode.Assign(regs.fog_mode);
     fog_flip.Assign(regs.fog_flip != 0);
     shadow_texture_orthographic.Assign(regs.shadow.orthographic != 0);
+    lod_free.Assign(LodFreeUnits(regs));
 
     const auto pica_textures = regs.GetTextures();
     for (u32 tex_index = 0; tex_index < 3; tex_index++) {

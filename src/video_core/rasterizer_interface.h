@@ -77,6 +77,30 @@ public:
         return false;
     }
 
+    /// RewindBox: what the CPU computed of the coverage of the next accelerated draw
+    /// (PicaCore::ComputeDrawCover, small draws only). Set right before AccelerateDrawBatch,
+    /// which takes it whatever its result.
+    struct DrawCover {
+        /// Its triangles, every one drawn (culling), cover the whole viewport and every vertex
+        /// has w > 0 and -w <= z <= 0: every pixel of the viewport gets a fragment.
+        bool covers = false;
+        /// Every vertex has the same z/w: the rasterised depth of the identity depth map is
+        /// `depth` everywhere.
+        bool flat = false;
+        /// Every vertex lies inside the depth clip range by a margin: no clipping either way.
+        bool inside = false;
+        /// Every vertex has the same output colour (`color`, as the hardware vertex shader hands
+        /// it to the rasteriser: min(abs(colour), 1)).
+        bool uniform_color = false;
+        float depth = 0.0f;
+        std::array<float, 4> color{};
+    };
+    virtual void SetDrawCover([[maybe_unused]] const DrawCover& cover) {}
+    /// RewindBox: whether the next draw may begin a render pass (the coverage is used only then).
+    virtual bool WantsDrawCover() const {
+        return false;
+    }
+
     virtual void LoadDefaultDiskResources(
         [[maybe_unused]] const std::atomic_bool& stop_loading,
         [[maybe_unused]] const DiskResourceLoadCallback& callback) {}

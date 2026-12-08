@@ -23,6 +23,7 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
+#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
@@ -704,6 +705,7 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
 
         if (pipeline_dirty) {
             if (!pipeline->IsDone()) {
+                const u64 wait_start = RewindBoxPerf::NowNs();
 #ifdef IOS
                 IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineWait};
                 const auto deadline = pipeline->BuildDeadline();
@@ -722,6 +724,8 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
 #else
                 pipeline->WaitDone();
 #endif
+                RewindBoxPerf::pipeline_wait_ns.fetch_add(RewindBoxPerf::NowNs() - wait_start,
+                                                          std::memory_order_relaxed);
             }
 #ifdef IOS
             IOSGPU::Check();

@@ -23,6 +23,7 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
       use_fragment_shader_barycentric{profile.has_fragment_shader_barycentric &&
                                       config.lighting.enable} {
     config.ApplyProfile(profile_);
+    replaces_depth = config.framebuffer.ReplacesDepth(profile.has_minus_one_to_one_range);
     DefineArithmeticTypes();
     DefineUniformStructs();
     DefineInterface();
@@ -122,11 +123,16 @@ void FragmentModule::WriteDepth() {
             OpLoad(f32_id, OpAccessChain(input_pointer_id, gl_frag_coord_id, ConstU32(3u)))};
         depth = OpFDiv(f32_id, depth, gl_frag_coord_w);
     }
-    OpStore(gl_frag_depth_id, depth);
+    // The value stays computed for fog; it replaces the fragment depth only when needed.
+    if (replaces_depth) {
+        OpStore(gl_frag_depth_id, depth);
+    }
 }
 
 void FragmentModule::WriteScissor() {
-    if (config.framebuffer.scissor_test_mode == RasterizerRegs::ScissorMode::Disabled) {
+    // RewindBox: Include (keep the inside of the box) is the Vulkan scissor (RasterizerVulkan).
+    if (config.framebuffer.scissor_test_mode == RasterizerRegs::ScissorMode::Disabled ||
+        config.framebuffer.scissor_test_mode == RasterizerRegs::ScissorMode::Include) {
         return;
     }
 
@@ -993,6 +999,11 @@ void FragmentModule::DefineTexSampler(u32 texture_unit) {
     // (See OpenGL 4.6 spec, 8.14.1 - Scale Factor and Level-of-Detail)
     const auto sample_lod = [&](Id tex_id) {
         const Id sampled_image{OpLoad(TypeSampledImage(image2d_id), tex_id)};
+        if ((config.texture.lod_free >> texture_unit) & 1) {
+            // RewindBox: the sampler allows a single level (TextureConfig::LodFreeUnits).
+            return OpImageSampleExplicitLod(vec_ids.Get(4), sampled_image, texcoord,
+                                            spv::ImageOperandsMask::Lod, ConstF32(0.f));
+        }
         const Id tex_image{OpImage(image2d_id, sampled_image)};
         const Id tex_size{OpImageQuerySizeLod(ivec_ids.Get(2), tex_image, ConstS32(0))};
         const Id coord{OpFMul(vec_ids.Get(2), texcoord, OpConvertSToF(vec_ids.Get(2), tex_size))};
@@ -1535,15 +1546,20 @@ void FragmentModule::DefineEntryPoint() {
 
     boost::container::small_vector<Id, 11> interface_ids{
         primary_color_id, texcoord_id[0], texcoord_id[1], texcoord_id[2],   texcoord0_w_id,
-        normquat_id,      view_id,        color_id,       gl_frag_coord_id, gl_frag_depth_id,
+        normquat_id,      view_id,        color_id,       gl_frag_coord_id,
     };
+    if (replaces_depth) {
+        interface_ids.push_back(gl_frag_depth_id);
+    }
     if (use_fragment_shader_barycentric) {
         interface_ids.push_back(gl_bary_coord_id);
     }
 
     AddEntryPoint(spv::ExecutionModel::Fragment, main_func, "main", interface_ids);
     AddExecutionMode(main_func, spv::ExecutionMode::OriginUpperLeft);
-    AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
+    if (replaces_depth) {
+        AddExecutionMode(main_func, spv::ExecutionMode::DepthReplacing);
+    }
 }
 
 void FragmentModule::DefineUniformStructs() {
@@ -1628,9 +1644,11 @@ void FragmentModule::DefineInterface() {
 
     // Define built-ins
     gl_frag_coord_id = DefineVar(vec_ids.Get(4), spv::StorageClass::Input);
-    gl_frag_depth_id = DefineVar(f32_id, spv::StorageClass::Output);
     Decorate(gl_frag_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragCoord);
-    Decorate(gl_frag_depth_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
+    if (replaces_depth) {
+        gl_frag_depth_id = DefineVar(f32_id, spv::StorageClass::Output);
+        Decorate(gl_frag_depth_id, spv::Decoration::BuiltIn, spv::BuiltIn::FragDepth);
+    }
     if (use_fragment_shader_barycentric) {
         gl_bary_coord_id = DefineVar(vec_ids.Get(3), spv::StorageClass::Input);
         Decorate(gl_bary_coord_id, spv::Decoration::BuiltIn, spv::BuiltIn::BaryCoordKHR);

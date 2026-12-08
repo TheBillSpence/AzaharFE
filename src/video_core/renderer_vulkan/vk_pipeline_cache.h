@@ -57,6 +57,12 @@ public:
         return descriptor_set;
     }
 
+    /// RewindBox: binds again a set of `type` taken earlier for the current submission (its
+    /// descriptors are those the draw needs, RasterizerVulkan::CommitSet).
+    void Rebind(DescriptorHeapType type, vk::DescriptorSet set) {
+        bound_descriptor_sets[static_cast<u32>(type)] = set;
+    }
+
     /// Sets the dynamic offset for the uniform buffer at binding
     void UpdateRange(u8 binding, u32 offset) {
         offsets[binding] = offset;

@@ -252,6 +252,7 @@ private:
 
     Id gl_frag_coord_id{};
     Id gl_frag_depth_id{};
+    bool replaces_depth{}; ///< RewindBox: FramebufferConfig::ReplacesDepth
     Id gl_bary_coord_id{};
     Id depth{};
 

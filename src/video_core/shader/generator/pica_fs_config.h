@@ -73,6 +73,8 @@ struct FramebufferConfig {
         BitField<6, 4, Pica::FramebufferRegs::LogicOp> logic_op;
         BitField<10, 1, u32> shadow_rendering;
         BitField<11, 1, u32> alphablend_enable;
+        // RewindBox: Z-buffering with a depth map other than the identity (ReplacesDepth).
+        BitField<12, 1, u32> custom_depth_map;
     };
     BlendConfig requested_rgb_blend{};
     BlendConfig requested_alpha_blend{};
@@ -81,8 +83,21 @@ struct FramebufferConfig {
 
     void ApplyProfile(const Profile& profile);
 
+    /// RewindBox: the PICA depth map is depth = z/w * scale + offset, divided by w with
+    /// W-buffering. With Z-buffering, scale -1 and offset 0 (the identity map, citro3d's default)
+    /// give exactly the rasterised depth when the depth range is [0, 1]: the shader then does not
+    /// replace the depth, which keeps the early depth test and the hidden-surface removal of
+    /// tile-based GPUs. custom_depth_map is deliberately not in StructHash.
+    [[nodiscard]] static bool IsIdentityDepthMap(const Pica::RasterizerRegs& regs);
+    [[nodiscard]] bool ReplacesDepth(bool minus_one_to_one_range) const {
+        return !shadow_rendering &&
+               (depthmap_enable == Pica::RasterizerRegs::DepthBuffering::WBuffering ||
+                custom_depth_map || minus_one_to_one_range);
+    }
+
+
     static consteval u64 StructHash() {
-        constexpr u64 STRUCT_VERSION = 0;
+        constexpr u64 STRUCT_VERSION = 1;
 
         using T = FramebufferConfig;
         return Common::HashCombine(
@@ -168,6 +183,8 @@ struct TextureConfig {
         BitField<12, 3, Pica::TexturingRegs::FogMode> fog_mode;
         BitField<15, 1, u32> fog_flip;
         BitField<16, 1, u32> shadow_texture_orthographic;
+        // RewindBox: 2D units sampled at a constant LOD (LodFreeUnits). Not in StructHash.
+        BitField<17, 3, u32> lod_free;
     };
     std::array<TextureBorder, 3> texture_border_color{};
     std::array<TevStageConfigRaw, 6> tev_stages{};
@@ -193,8 +210,15 @@ struct TextureConfig {
 
     void ApplyProfile(const Profile& profile);
 
+    /// RewindBox: enabled 2D units (unit 0 only as Texture2D) whose sampler allows one level
+    /// (lod.min_level == lod.max_level) with equal min and mag filters. The sampler clamps any LOD
+    /// to that level and the min/mag choice cannot change the filter, so a constant LOD selects
+    /// the same texels with the same weights as the PICA formula. Bit i: unit i.
+    [[nodiscard]] static u32 LodFreeUnits(const Pica::TexturingRegs& regs);
+
+
     static consteval u64 StructHash() {
-        constexpr u64 STRUCT_VERSION = 0;
+        constexpr u64 STRUCT_VERSION = 1;
 
         using T = TextureConfig;
         return Common::HashCombine(STRUCT_VERSION,

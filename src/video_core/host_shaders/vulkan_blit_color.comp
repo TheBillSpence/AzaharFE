@@ -1,0 +1,31 @@
+// Copyright 2026 RewindBox contributors
+// Licensed under GPLv2 or any later version
+// Refer to the misc/licenses/gplv2.txt file included.
+
+#version 450 core
+#extension GL_EXT_samplerless_texture_functions : require
+
+// RewindBox: same-size copy of a color rectangle, flips included, into a rectangle of an RGBA8
+// image (BlitHelper::BlitColorCompute). Each invocation writes one destination texel with the
+// source texel vkCmdBlitImage with NEAREST would read for it; texels outside the rectangle are
+// neither read nor written, unlike a render pass that loads and stores the whole destination.
+layout(local_size_x = 8, local_size_y = 8, local_size_z = 1) in;
+layout(set = 0, binding = 0) uniform highp texture2D source;
+layout(set = 0, binding = 2, rgba8) uniform highp writeonly image2D dest;
+
+layout(push_constant, std140) uniform ComputeInfo {
+    // Source texel read for the first destination texel.
+    highp ivec2 src_origin;
+    // First destination texel (left, bottom of the destination rectangle).
+    highp ivec2 dst_offset;
+    // Size of the rectangle; a negative component walks the source backwards (flip).
+    highp ivec2 extent;
+};
+
+void main() {
+    const ivec2 pos = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pos, abs(extent)))) {
+        return;
+    }
+    imageStore(dest, dst_offset + pos, texelFetch(source, src_origin + pos * sign(extent), 0));
+}

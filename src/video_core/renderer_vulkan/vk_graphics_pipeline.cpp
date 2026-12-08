@@ -11,6 +11,7 @@
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
+#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
@@ -376,6 +377,7 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     }
 #endif
     const vk::PipelineCache cache = pipeline_cache ? **pipeline_cache : vk::PipelineCache{};
+    const u64 build_start = RewindBoxPerf::NowNs();
     auto result = [&] {
 #ifdef IOS
         IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineDriver};
@@ -384,6 +386,9 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
     }();
     if (result.result == vk::Result::eSuccess) {
         pipeline = std::move(result.value);
+        RewindBoxPerf::pipeline_builds.fetch_add(1, std::memory_order_relaxed);
+        RewindBoxPerf::pipeline_build_ns.fetch_add(RewindBoxPerf::NowNs() - build_start,
+                                                   std::memory_order_relaxed);
     } else if (result.result == vk::Result::eErrorPipelineCompileRequiredEXT &&
                fail_on_compile_required) {
         return false;
