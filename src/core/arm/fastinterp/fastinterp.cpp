@@ -871,6 +871,10 @@ done:
 // ============================================================================
 
 bool ARM_FastInterp::CheckCondition(u8 cond) {
+    bool passed = false;
+    if (state_.lazy_flags.TryTestCondition(cond, passed)) {
+        return passed;
+    }
     state_.lazy_flags.Materialize();
     return CondPassed(cond, state_.lazy_flags.nzcv);
 }

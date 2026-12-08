@@ -3,6 +3,7 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <algorithm>
+#include "common/arm64_arithmetic.h"
 #include "common/assert.h"
 #include "common/common_types.h"
 #include "common/vector_math.h"
@@ -12,6 +13,13 @@
 namespace SwRenderer {
 
 using TevStageConfig = Pica::TexturingRegs::TevStageConfig;
+
+namespace {
+using Common::ArmArithmetic::RGB;
+using Common::ArmArithmetic::Divide255;
+RGB ToRGB(const Common::Vec3<u8>& v) { return {v.r(), v.g(), v.b()}; }
+Common::Vec3<u8> FromRGB(const RGB& rgb) { return {rgb[0], rgb[1], rgb[2]}; }
+} // namespace
 
 int GetWrappedTexCoord(Pica::TexturingRegs::TextureConfig::WrapMode mode, s32 val, u32 size) {
     using TextureConfig = Pica::TexturingRegs::TextureConfig;
@@ -111,7 +119,7 @@ Common::Vec3<u8> ColorCombine(TevStageConfig::Operation op,
     case Operation::Replace:
         return input[0];
     case Operation::Modulate:
-        return ((input[0] * input[1]) / 255).Cast<u8>();
+        return FromRGB(Common::ArmArithmetic::ModulateRGB(ToRGB(input[0]), ToRGB(input[1])));
     case Operation::Add: {
         auto result = input[0] + input[1];
         result.r() = std::min(255, result.r());
@@ -130,10 +138,8 @@ Common::Vec3<u8> ColorCombine(TevStageConfig::Operation op,
         return result.Cast<u8>();
     }
     case Operation::Lerp:
-        return ((input[0] * input[2] +
-                 input[1] * (Common::MakeVec<u8>(255, 255, 255) - input[2]).Cast<u8>()) /
-                255)
-            .Cast<u8>();
+        return FromRGB(Common::ArmArithmetic::LerpRGB(ToRGB(input[0]), ToRGB(input[1]),
+                                                       ToRGB(input[2])));
     case Operation::Subtract: {
         auto result = input[0].Cast<s32>() - input[1].Cast<s32>();
         result.r() = std::max(0, result.r());
@@ -142,7 +148,9 @@ Common::Vec3<u8> ColorCombine(TevStageConfig::Operation op,
         return result.Cast<u8>();
     }
     case Operation::MultiplyThenAdd: {
-        auto result = (input[0] * input[1] + 255 * input[2].Cast<s32>()) / 255;
+        const auto modulated =
+            FromRGB(Common::ArmArithmetic::ModulateRGB(ToRGB(input[0]), ToRGB(input[1])));
+        auto result = modulated + input[2];
         result.r() = std::min(255, result.r());
         result.g() = std::min(255, result.g());
         result.b() = std::min(255, result.b());
@@ -153,8 +161,8 @@ Common::Vec3<u8> ColorCombine(TevStageConfig::Operation op,
         result.r() = std::min(255, result.r());
         result.g() = std::min(255, result.g());
         result.b() = std::min(255, result.b());
-        result = (result * input[2].Cast<s32>()) / 255;
-        return result.Cast<u8>();
+        return FromRGB(Common::ArmArithmetic::ModulateRGB(ToRGB(result.Cast<u8>()),
+                                                           ToRGB(input[2])));
     }
     case Operation::Dot3_RGB:
     case Operation::Dot3_RGBA: {
@@ -181,7 +189,7 @@ u8 AlphaCombine(TevStageConfig::Operation op, const std::array<u8, 3>& input) {
     case Operation::Replace:
         return input[0];
     case Operation::Modulate:
-        return input[0] * input[1] / 255;
+        return Divide255(input[0] * input[1]);
     case Operation::Add:
         return std::min(255, input[0] + input[1]);
     case Operation::AddSigned: {
@@ -190,13 +198,13 @@ u8 AlphaCombine(TevStageConfig::Operation op, const std::array<u8, 3>& input) {
         return static_cast<u8>(std::clamp<s32>(result, 0, 255));
     }
     case Operation::Lerp:
-        return (input[0] * input[2] + input[1] * (255 - input[2])) / 255;
+        return Divide255(input[0] * input[2] + input[1] * (255 - input[2]));
     case Operation::Subtract:
         return std::max(0, static_cast<s32>(input[0]) - static_cast<s32>(input[1]));
     case Operation::MultiplyThenAdd:
-        return std::min(255, (input[0] * input[1] + 255 * input[2]) / 255);
+        return std::min(255u, Divide255(input[0] * input[1]) + input[2]);
     case Operation::AddThenMultiply:
-        return (std::min(255, (input[0] + input[1])) * input[2]) / 255;
+        return Divide255(std::min(255, (input[0] + input[1])) * input[2]);
     default:
         LOG_ERROR(HW_GPU, "Unknown alpha combiner operation {}", (int)op);
         UNIMPLEMENTED();

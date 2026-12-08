@@ -147,6 +147,25 @@ struct LazyFlags {
         op = FlagOp::None;
     }
 
+    // Flag readers that only need N/Z need not force the pending C/V
+    // computation. Preserve the pending operation for later full readers.
+    [[nodiscard]] bool TryTestCondition(u8 cond, bool& passed) const {
+        if (cond >= 0xE) {
+            passed = true;
+            return true;
+        }
+        if (op != FlagOp::None) {
+            switch (cond) {
+            case 0x0: passed = result == 0; return true;
+            case 0x1: passed = result != 0; return true;
+            case 0x4: passed = (result >> 31) != 0; return true;
+            case 0x5: passed = (result >> 31) == 0; return true;
+            default: break;
+            }
+        }
+        return false;
+    }
+
     bool GetC() {
         Materialize();
         return (nzcv >> 29) & 1;

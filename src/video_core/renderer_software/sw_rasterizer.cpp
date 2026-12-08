@@ -13,6 +13,7 @@
 #include "citra_libretro/environment.h"
 #include "citra_libretro/ios_perf_profile.h"
 #endif
+#include "common/arm64_arithmetic.h"
 #include "common/microprofile.h"
 #include "common/quaternion.h"
 #include "common/vector_math.h"
@@ -819,6 +820,13 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         output_merger.fragment_operation_mode == FramebufferRegs::FragmentOperationMode::Default) {
         const std::size_t tile_columns = (columns + 7) / 8;
         const std::size_t tile_rows = (rows + 7) / 8;
+        // Reuse an exact high-product divisor across substantial tile batches.
+        // Avoid the setup division on small batches and preserve size_t fallback.
+        const bool use_reciprocal = tile_columns != 0 &&
+            tile_columns <= UINT32_MAX && tile_rows <= UINT32_MAX / tile_columns &&
+            tile_rows * tile_columns >= 64;
+        const Common::ArmArithmetic::U32Reciprocal tile_divisor{
+            use_reciprocal ? static_cast<u32>(tile_columns) : 1u};
         const auto edge0 =
             TileEdge::Make(vtxpos[1].x, vtxpos[1].y, vtxpos[2].x, vtxpos[2].y, bias0);
         const auto edge1 =
@@ -826,8 +834,10 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         const auto edge2 =
             TileEdge::Make(vtxpos[0].x, vtxpos[0].y, vtxpos[1].x, vtxpos[1].y, bias2);
         auto render_tile = [&](std::size_t index) {
-            const auto tx = index % tile_columns;
-            const auto ty = index / tile_columns;
+            const auto ty = use_reciprocal
+                ? static_cast<std::size_t>(tile_divisor.Divide(static_cast<u32>(index)))
+                : index / tile_columns;
+            const auto tx = index - ty * tile_columns;
             const auto first = tx * 8;
             const auto last = std::min(columns, first + 8);
             const auto first_row = ty * 8;
