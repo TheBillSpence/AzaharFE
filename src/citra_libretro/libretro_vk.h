@@ -145,6 +145,8 @@ private:
 
     /// Creates output texture for LibRetro submission
     void CreateOutputTexture(u32 width, u32 height);
+    void AllocateOutputTexture(u32 width, u32 height, vk::Image& image, vk::ImageView& view,
+                               VmaAllocation& allocation, vk::ImageViewCreateInfo& view_info);
 
     /// Destroys current output texture
     void DestroyOutputTexture();

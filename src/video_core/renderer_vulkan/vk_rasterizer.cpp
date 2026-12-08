@@ -528,12 +528,12 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
     return Draw(true, is_indexed);
 }
 
-bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed) {
+bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed, bool required) {
     if (is_indexed) {
         SetupIndexArray();
     }
 
-    const bool wait_built = !async_shaders || regs.pipeline.num_vertices <= 6;
+    const bool wait_built = required || !async_shaders || regs.pipeline.num_vertices <= 6;
     const auto bind = pipeline_cache.BindPipeline(pipeline_info, wait_built);
     if (bind == PipelineCache::BindResult::SkipOptional) {
         return true;
@@ -644,10 +644,35 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         }
     }
 
-    const auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
+    auto fb_helper = res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb);
     const Framebuffer* framebuffer = fb_helper.Framebuffer();
     if (!framebuffer->Handle()) {
         return true;
+    }
+    // A shadow binding can migrate a target. Rebuild framebuffer and descriptors.
+    const auto stale = [&](VideoCore::SurfaceId id, u8 generation) {
+        return id && res_cache.GetSurface(id).view_generation != generation;
+    };
+    const auto bind_textures = [&] {
+        draw_bound.clear();
+        SyncTextureUnits(framebuffer);
+        SyncUtilityTextures(framebuffer);
+    };
+    bind_textures();
+    if (stale(framebuffer->color_id, framebuffer->color_generation) ||
+        stale(framebuffer->depth_id, framebuffer->depth_generation)) [[unlikely]] {
+        kept_targets = {};
+        fb_helper.ReplaceWith(res_cache.GetFramebufferSurfaces(using_color_fb, using_depth_fb));
+        framebuffer = fb_helper.Framebuffer();
+        if (!framebuffer->Handle()) {
+            return false;
+        }
+        bind_textures();
+        if (stale(framebuffer->color_id, framebuffer->color_generation) ||
+            stale(framebuffer->depth_id, framebuffer->depth_generation)) {
+            LOG_ERROR(Render_Vulkan, "Render target migrated again during draw preparation");
+            return false;
+        }
     }
     if (keeps_target && framebuffer->Handle() == kept_targets.framebuffer) {
         RewindBoxPerf::counters.kept++;
@@ -688,27 +713,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         fs_data_dirty = true;
     }
 
-    // Sync and bind the texture surfaces
-    draw_bound.clear();
-    SyncTextureUnits(framebuffer);
-    SyncUtilityTextures(framebuffer);
-
-    // RewindBox: a binding of this draw that gave one of its own render targets new images
-    // (Surface::EnsureShaderStorage, a target sampled as a shadow map in the same draw) leaves
-    // the framebuffer on the old ones. Not expected from a game; the draw is dropped rather than
-    // written into retired images. The next draw gets a framebuffer on the new images.
-    const auto stale = [&](VideoCore::SurfaceId id, u8 generation) {
-        return id && res_cache.GetSurface(id).view_generation != generation;
-    };
-    if (stale(framebuffer->color_id, framebuffer->color_generation) ||
-        stale(framebuffer->depth_id, framebuffer->depth_generation)) [[unlikely]] {
-        LOG_WARNING(Render_Vulkan, "Draw dropped: its render target changed images");
-        return true;
-    }
-
     // Sync and bind the shader
     pipeline_cache.UseFragmentShader(regs, user_config);
-    {
+    if (RewindBoxPerf::Enabled()) {
         // RewindBox: draw classes of the [rb-perf] line (pica_fs_config.h, ReplacesDepth).
         auto& c = RewindBoxPerf::counters;
         const auto& raster = regs.rasterizer;
@@ -881,7 +888,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             // passes, every fragment passes the depth test, the pass operation replaces and the
             // write mask covers all bits.
             pass_cover.stencil_clear =
-                ds.stencil_test_enable &&
+                cover.inside && ds.stencil_test_enable &&
                 ds.stencil_pass_op == Pica::FramebufferRegs::StencilAction::Replace &&
                 (!ds.depth_test_enable ||
                  ds.depth_compare_op == Pica::FramebufferRegs::CompareFunc::Always) &&
@@ -919,7 +926,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     // Draw the vertex batch
     bool succeeded = true;
     if (accelerate) {
-        succeeded = AccelerateDrawBatchInternal(is_indexed);
+        // The pass may already rely on this draw's attachment writes.
+        succeeded = AccelerateDrawBatchInternal(is_indexed, stencil_plan.writes || pass_cover.Any());
     } else {
         if (pipeline_cache.BindPipeline(pipeline_info, true) != PipelineCache::BindResult::Ready) {
 #ifdef IOS

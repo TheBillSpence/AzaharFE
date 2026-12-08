@@ -292,7 +292,12 @@ private:
         bool executed{};
         std::vector<std::function<void(vk::CommandBuffer)>> commands;
     };
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Bound producer-side hoisting latency on the mobile shared-queue path.
+    static constexpr std::size_t MaxHeldChunks = 8;
+#else
     static constexpr std::size_t MaxHeldChunks = 64;
+#endif
 
 private:
     std::unique_ptr<MasterSemaphore> master_semaphore;

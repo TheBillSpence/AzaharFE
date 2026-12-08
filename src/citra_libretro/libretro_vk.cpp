@@ -533,10 +533,16 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
         return;
     }
 
-    const vk::Device device = instance.GetDevice();
     output_width = width;
     output_height = height;
+    AllocateOutputTexture(width, height, output_image, output_image_view, output_allocation,
+                          output_view_create_info);
+}
 
+void PresentWindow::AllocateOutputTexture(u32 width, u32 height, vk::Image& image,
+                                          vk::ImageView& view, VmaAllocation& allocation,
+                                          vk::ImageViewCreateInfo& view_info) {
+    const vk::Device device = instance.GetDevice();
     // Create output image with LibRetro requirements
     const vk::ImageCreateInfo image_info = {
         .imageType = vk::ImageType::e2D,
@@ -562,18 +568,18 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
     VkImage vk_image;
     const VkResult result = vmaCreateImage(instance.GetAllocator(),
                                            reinterpret_cast<const VkImageCreateInfo*>(&image_info),
-                                           &alloc_info, &vk_image, &output_allocation, nullptr);
+                                           &alloc_info, &vk_image, &allocation, nullptr);
 
     if (result != VK_SUCCESS) {
         LOG_CRITICAL(Render_Vulkan, "Failed to create output image: {}", static_cast<int>(result));
         throw std::runtime_error("Failed to create LibRetro output texture");
     }
 
-    output_image = vk::Image{vk_image};
+    image = vk::Image{vk_image};
 
     // Create image view
-    output_view_create_info = {
-        .image = output_image,
+    view_info = {
+        .image = image,
         .viewType = vk::ImageViewType::e2D,
         .format = output_format,
         .components =
@@ -592,7 +598,14 @@ void PresentWindow::CreateOutputTexture(u32 width, u32 height) {
                 .layerCount = 1,
             },
     };
-    output_image_view = device.createImageView(output_view_create_info);
+    try {
+        view = device.createImageView(view_info);
+    } catch (...) {
+        vmaDestroyImage(instance.GetAllocator(), static_cast<VkImage>(image), allocation);
+        image = nullptr;
+        allocation = {};
+        throw;
+    }
 
     LOG_DEBUG(Render_Vulkan, "Created LibRetro output texture: {}x{}", width, height);
 }
@@ -687,9 +700,17 @@ void PresentWindow::CreateFrameResources() {
         Frame& frame = frame_pool[i];
         frame.width = output_width;
         frame.height = output_height;
-        frame.image = output_image; // All frames use the same output texture
+        frame.image = output_image;
         frame.image_view = output_image_view;
-        frame.allocation = {}; // VMA allocation handled separately
+        frame.allocation = {}; // Slot zero is owned by the shared output fields.
+#if defined(IOS) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+        // The owned bridge rotates two slots with independent render targets.
+        if (i != 0) {
+            vk::ImageViewCreateInfo view_info{};
+            AllocateOutputTexture(output_width, output_height, frame.image, frame.image_view,
+                                  frame.allocation, view_info);
+        }
+#endif
         frame.cmdbuf = command_buffers[i];
         frame.render_ready = device.createSemaphore({});
         frame.present_done = device.createFence({.flags = vk::FenceCreateFlagBits::eSignaled});
@@ -698,7 +719,7 @@ void PresentWindow::CreateFrameResources() {
         const vk::FramebufferCreateInfo fb_info = {
             .renderPass = present_renderpass,
             .attachmentCount = 1,
-            .pAttachments = &output_image_view,
+            .pAttachments = &frame.image_view,
             .width = output_width,
             .height = output_height,
             .layers = 1,
@@ -728,6 +749,11 @@ void PresentWindow::DestroyFrameResources() {
         }
         if (frame.present_done) {
             device.destroyFence(frame.present_done);
+        }
+        if (frame.allocation) {
+            device.destroyImageView(frame.image_view);
+            vmaDestroyImage(instance.GetAllocator(), static_cast<VkImage>(frame.image),
+                            frame.allocation);
         }
     }
 
@@ -848,6 +874,7 @@ void PresentWindow::Present(Frame* frame) {
     persistent_libretro_image.image_layout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
     persistent_libretro_image.create_info =
         static_cast<VkImageViewCreateInfo>(output_view_create_info);
+    persistent_libretro_image.create_info.image = static_cast<VkImage>(frame->image);
 
 #ifdef IOS
     flight.Set(2);

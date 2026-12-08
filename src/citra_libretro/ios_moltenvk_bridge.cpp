@@ -169,6 +169,9 @@ bool HasInstanceExtension(const char* name) {
     });
 }
 
+// Only the emulation owner thread selects and publishes source slots.
+std::uint32_t source_sync_index = 0;
+
 void SetImage(void*, const retro_vulkan_image* image, unsigned num_semaphores, const VkSemaphore*,
               std::uint32_t) {
     // The current Azahar presenter passes no external semaphores. Reject
@@ -180,6 +183,9 @@ void SetImage(void*, const retro_vulkan_image* image, unsigned num_semaphores, c
     state.image = image->create_info.image;
     state.image_layout = image->image_layout;
     state.image_format = image->create_info.format;
+#if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    source_sync_index ^= 1u;
+#endif
 }
 
 void LockQueue(void*) {
@@ -191,11 +197,15 @@ void UnlockQueue(void*) {
 }
 
 std::uint32_t GetSyncIndex(void*) {
-    return 0;
+    return source_sync_index;
 }
 
 std::uint32_t GetSyncMask(void*) {
+#if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    return 3;
+#else
     return 1;
+#endif
 }
 
 void WaitSyncIndex(void*) {
@@ -1473,6 +1483,7 @@ extern "C" void azahar_ios_vk_shutdown() {
     state.gpu = VK_NULL_HANDLE;
     state.queue = VK_NULL_HANDLE;
     state.image = VK_NULL_HANDLE;
+    source_sync_index = 0;
     state.image_layout = VK_IMAGE_LAYOUT_UNDEFINED;
     state.image_format = VK_FORMAT_UNDEFINED;
     state.pixels.clear();

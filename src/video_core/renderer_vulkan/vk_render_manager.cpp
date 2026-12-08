@@ -115,15 +115,17 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
             const u32 width = std::min(std::max({entry->width, draw_right, left + 1}), right);
             const u32 height = std::min(std::max({entry->height, draw_top, bottom + 1}), top);
             if (width < right || height < top) {
-                trim_width = width;
-                trim_height = height;
-                begin_fb = framebuffer->Trimmed(width, height);
-                begin_area.extent.width = width - left;
-                begin_area.extent.height = height - bottom;
-                RewindBoxPerf::counters.trimmed++;
-                RewindBoxPerf::counters.trim_pixels +=
-                    u64{render_area.extent.width} * render_area.extent.height -
-                    u64{begin_area.extent.width} * begin_area.extent.height;
+                if (const auto trimmed_fb = framebuffer->Trimmed(width, height)) {
+                    trim_width = width;
+                    trim_height = height;
+                    begin_fb = trimmed_fb;
+                    begin_area.extent.width = width - left;
+                    begin_area.extent.height = height - bottom;
+                    RewindBoxPerf::counters.trimmed++;
+                    RewindBoxPerf::counters.trim_pixels +=
+                        u64{render_area.extent.width} * render_area.extent.height -
+                        u64{begin_area.extent.width} * begin_area.extent.height;
+                }
             }
         }
     }

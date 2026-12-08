@@ -357,7 +357,7 @@ void Scheduler::WorkerThread(std::stop_token stop_token) {
                 AllocateWorkerCommandBuffers();
             }
             const u64 cpu_end = RewindBoxPerf::ThreadCpuNs();
-            if (cpu_end >= cpu_start) {
+            if (cpu_start != 0 && cpu_end >= cpu_start) {
                 RewindBoxPerf::worker_cpu_ns.fetch_add(cpu_end - cpu_start,
                                                        std::memory_order_relaxed);
             }

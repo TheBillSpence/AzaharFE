@@ -8,7 +8,11 @@
 #include <atomic>
 #include <chrono>
 #include <ctime>
+#include <cstdlib>
 #include "common/common_types.h"
+#ifdef IOS
+#include "citra_libretro/ios_perf_profile.h"
+#endif
 
 namespace Vulkan::RewindBoxPerf {
 
@@ -108,7 +112,19 @@ inline std::atomic<u64> pipeline_wait_ns{0};
 
 inline constexpr u64 kFramesPerLine = 600;
 
+[[nodiscard]] inline bool Enabled() {
+#ifdef IOS
+    return AzaharProfile::Enabled();
+#else
+    static const bool enabled = std::getenv("TEXEL_3DS_PERF") != nullptr;
+    return enabled;
+#endif
+}
+
 [[nodiscard]] inline u64 NowNs() {
+    if (!Enabled()) {
+        return 0;
+    }
     return static_cast<u64>(std::chrono::duration_cast<std::chrono::nanoseconds>(
                                 std::chrono::steady_clock::now().time_since_epoch())
                                 .count());
@@ -116,6 +132,9 @@ inline constexpr u64 kFramesPerLine = 600;
 
 /// CPU time consumed by the calling thread, in nanoseconds (0 when unavailable).
 [[nodiscard]] inline u64 ThreadCpuNs() {
+    if (!Enabled()) {
+        return 0;
+    }
 #ifdef _WIN32
     return 0; // Thread CPU clock not portable to MSVC.
 #else

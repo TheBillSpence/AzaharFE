@@ -119,6 +119,9 @@ public:
     }
 
     ~FramebufferHelper() {
+        if (!fb) {
+            return;
+        }
         const Common::Rectangle draw_rect_unscaled{draw_rect / fb->Scale()};
         const auto invalidate = [&](SurfaceId surface_id, u32 level) {
             const auto& surface = res_cache->GetSurface(surface_id);
@@ -133,6 +136,17 @@ public:
         if (fb->depth_id) {
             invalidate(fb->depth_id, fb->depth_level);
         }
+    }
+
+    // The old draw was not recorded; transfer invalidation ownership.
+    void ReplaceWith(FramebufferHelper&& replacement) noexcept {
+        res_cache = replacement.res_cache;
+        fb = replacement.fb;
+        fb_rect = replacement.fb_rect;
+        scissor_rect = replacement.scissor_rect;
+        draw_rect = replacement.draw_rect;
+        viewport = replacement.viewport;
+        replacement.fb = nullptr;
     }
 
     typename T::Framebuffer* Framebuffer() const noexcept {

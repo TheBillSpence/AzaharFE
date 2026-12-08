@@ -1010,6 +1010,10 @@ void TextureRuntime::MaterializeStencil(const Surface& surface) {
             .baseArrayLayer = 0,
             .layerCount = 1,
         };
+        // Transition both aspects on devices without separateDepthStencilLayouts.
+        // The clear still writes only stencil, preserving depth.
+        auto barrier_range = range;
+        barrier_range.aspectMask |= vk::ImageAspectFlagBits::eDepth;
         const vk::ImageMemoryBarrier pre_barrier = {
             .srcAccessMask = access,
             .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
@@ -1018,7 +1022,7 @@ void TextureRuntime::MaterializeStencil(const Surface& surface) {
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = image,
-            .subresourceRange = range,
+            .subresourceRange = barrier_range,
         };
         const vk::ImageMemoryBarrier post_barrier = {
             .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
@@ -1028,7 +1032,7 @@ void TextureRuntime::MaterializeStencil(const Surface& surface) {
             .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
             .image = image,
-            .subresourceRange = range,
+            .subresourceRange = barrier_range,
         };
         cmdbuf.pipelineBarrier(stages, vk::PipelineStageFlagBits::eTransfer,
                                vk::DependencyFlagBits::eByRegion, {}, {}, pre_barrier);
@@ -2204,6 +2208,10 @@ vk::Framebuffer Framebuffer::Trimmed(u32 w, u32 h) const {
         if (k == key) {
             return handle;
         }
+    }
+    // Never evict a framebuffer while queued GPU work may reference it.
+    if (trimmed.size() >= 16) {
+        return {};
     }
     std::array<vk::ImageView, 2> attachments{};
     u32 num_attachments = 0;

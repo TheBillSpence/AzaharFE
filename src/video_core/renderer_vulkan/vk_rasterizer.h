@@ -126,7 +126,7 @@ private:
     bool Draw(bool accelerate, bool is_indexed);
 
     /// Internal implementation for AccelerateDrawBatch
-    bool AccelerateDrawBatchInternal(bool is_indexed);
+    bool AccelerateDrawBatchInternal(bool is_indexed, bool required);
 
     /// Setup index array for AccelerateDrawBatch
     void SetupIndexArray();
