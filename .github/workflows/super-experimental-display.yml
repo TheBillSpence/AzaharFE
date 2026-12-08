@@ -68,6 +68,8 @@ jobs:
           "$RUNNER_TEMP/flight-test"
           xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/arm64_arithmetic.cpp -o "$RUNNER_TEMP/arm64-arithmetic-test"
           "$RUNNER_TEMP/arm64-arithmetic-test"
+          # Compile the actual NEON path against the device SDK even on an Intel runner.
+          xcrun --sdk iphoneos clang++ -target arm64-apple-ios14.0 -isysroot "$(xcrun --sdk iphoneos --show-sdk-path)" -std=c++20 -O2 -Isrc -c tools/ios-input-tests/arm64_arithmetic.cpp -o "$RUNNER_TEMP/arm64-arithmetic-device.o"
           xcrun clang++ -std=c++20 -O2 -pthread -DIOS=1 -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
           "$RUNNER_TEMP/gpu-health"
 
@@ -219,6 +221,14 @@ jobs:
       - name: Configure libretro software core for iOS ARM64
         run: |
           set -euo pipefail
+          tune=""
+          if xcrun --sdk iphoneos clang -target arm64-apple-ios14.0 -mtune=apple-a13 -Werror -x c -c /dev/null -o "$RUNNER_TEMP/a13-probe-c.o" &&
+             xcrun --sdk iphoneos clang++ -target arm64-apple-ios14.0 -mtune=apple-a13 -Werror -x c++ -c /dev/null -o "$RUNNER_TEMP/a13-probe-cxx.o"; then
+            tune="-mtune=apple-a13 -DAZAHAR_A13_TUNED=1"
+            echo "ARITH27 apple-a13 tuning enabled (baseline arm64 ISA unchanged)"
+          else
+            echo "ARITH27 compiler lacks A13 tuning; retain baseline arm64"
+          fi
           cmake -S . -B build-ios-libretro \
             -G Ninja \
             -DCMAKE_BUILD_TYPE=Release \
@@ -232,8 +242,8 @@ jobs:
             -DHAVE_REALLOCARRAY=OFF \
             -DHAVE_TIMINGSAFE_MEMCMP=OFF \
             -DCMAKE_POSITION_INDEPENDENT_CODE=ON \
-            -DCMAKE_C_FLAGS=-DIOS \
-            '-DCMAKE_CXX_FLAGS=-DIOS -DAZAHAR_SUPER_EXPERIMENTAL=1' \
+            "-DCMAKE_C_FLAGS=-DIOS $tune" \
+            "-DCMAKE_CXX_FLAGS=-DIOS -DAZAHAR_SUPER_EXPERIMENTAL=1 $tune" \
             -DIOS=ON \
             -DENABLE_LIBRETRO=ON \
             -DENABLE_QT=OFF \

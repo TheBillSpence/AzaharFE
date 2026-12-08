@@ -802,6 +802,11 @@ static thread_local bool sFlightNativeWorker = false;
                     if ([self loadLibrary:&loadError]) {
                         _startupPhase.store(2);
                         [self writeDiagnostic:@"LIFECYCLE core library opened"];
+                        auto arithmeticStatus = reinterpret_cast<const char* (*)()>(dlsym(_libraryHandle, "azahar_ios_arithmetic_status"));
+                        if (arithmeticStatus) {
+                            const char* status = arithmeticStatus();
+                            if (status) [self writeDiagnostic:[NSString stringWithFormat:@"ARITH27 compiled capabilities: %s", status]];
+                        }
                         _flightCoreRegister = reinterpret_cast<decltype(_flightCoreRegister)>(dlsym(_libraryHandle, "azahar_ios_core_set_flight"));
                         _flightJitRegister = reinterpret_cast<decltype(_flightJitRegister)>(dlsym(_libraryHandle, "azahar_ios_jit_set_flight"));
                         _flightMetalRegister = reinterpret_cast<decltype(_flightMetalRegister)>(dlsym(_libraryHandle, "azahar_ios_vk_set_flight"));

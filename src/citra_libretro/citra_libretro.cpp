@@ -72,6 +72,24 @@ extern "C" __attribute__((visibility("default"))) void azahar_ios_core_set_fligh
     AZFlight::Record* record) {
     AZFlight::RegisterCore(record);
 }
+
+extern "C" __attribute__((visibility("default"))) const char* azahar_ios_arithmetic_status() {
+#if defined(AZAHAR_A13_TUNED)
+    constexpr const char* tuning = "apple-a13";
+#else
+    constexpr const char* tuning = "baseline";
+#endif
+    // These are compiled capabilities, not a claim that a specific frame used them.
+#if defined(__aarch64__) && defined(__ARM_NEON)
+    return tuning[0] == 'a'
+        ? "tune=apple-a13 neonRGB=1 exactDiv=1 selectiveFlags=1"
+        : "tune=baseline neonRGB=1 exactDiv=1 selectiveFlags=1";
+#else
+    return tuning[0] == 'a'
+        ? "tune=apple-a13 neonRGB=0 exactDiv=1 selectiveFlags=1"
+        : "tune=baseline neonRGB=0 exactDiv=1 selectiveFlags=1";
+#endif
+}
 namespace Core {
 void AzaharRequestRunningJITToHalt();
 }
