@@ -46,12 +46,25 @@ enum Slot : unsigned {
     AllocationDetail,
     AllocationStartedNs,
     QueueLockLate,
+    FrontendStage,
+    WorkerLogStage,
+    StopRequestedNs,
+    ShutdownStage,
+    StopWatchdog,
+    PauseState,
     Count
 };
 constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
 constexpr std::uint64_t AllocationVersion = 0x415a464c00000002ULL;
 constexpr std::uint64_t CoreVersion = 0x415a464c00000003ULL;
-constexpr std::uint64_t Version = 0x415a464c00000004ULL;
+constexpr std::uint64_t DetailedVersion = 0x415a464c00000004ULL;
+constexpr std::uint64_t Version = 0x415a464c00000005ULL;
+constexpr std::size_t DetailedBytesV4 = FrontendStage * sizeof(std::uint64_t);
+// Frontend-only slots; one native worker writes FrontendStage and WorkerLogStage.
+enum Frontend : unsigned { Idle, LoopTop, AudioEpoch, PauseWait, RunningCore, PoolDrain,
+                           AfterCore, PresentCount, Performance, FPSCallback, FramePace,
+                           LoopExit, NativeExit };
+enum LogStage : unsigned { LogIdle, LogNSLog, LogLock, LogWrite, LogFlush };
 constexpr std::size_t CoreBytesV3 = FailureContextReady * sizeof(std::uint64_t);
 constexpr std::size_t AllocationBytesV2 = CorePhase * sizeof(std::uint64_t);
 constexpr std::size_t LegacyBytes = AllocationBytes * sizeof(std::uint64_t);

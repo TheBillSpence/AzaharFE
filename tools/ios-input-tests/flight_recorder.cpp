@@ -10,7 +10,8 @@ int main() {
     static_assert(LegacyBytes == 112);
     static_assert(AllocationBytesV2 == 136);
     static_assert(CoreBytesV3 == 224);
-    static_assert(sizeof(Record) == 320);
+    static_assert(DetailedBytesV4 == 320);
+    static_assert(sizeof(Record) == 368);
     Record local{};
     RegisterCore(&local);
     {
@@ -55,6 +56,11 @@ int main() {
         Scope present{PresentPhase, 5};
         Scope scheduler{SchedulerProducer, 8};
         Mark(VideoReturned, 1235);
+        Mark(FrontendStage, FramePace);
+        Mark(WorkerLogStage, LogFlush);
+        Publish(r, StopRequestedNs, 123456);
+        Mark(ShutdownStage, 2);
+        Mark(StopWatchdog, 5);
         Mark(FailureWait, 2);
         Publish(r, FailureContextReady, 5);
         _exit(0);
@@ -69,6 +75,9 @@ int main() {
     assert(Get(r, CorePhase) == 5 && Get(r, PresentPhase) == 5);
     assert(Get(r, SchedulerProducer) == 8 && Get(r, VideoReturned) == 1235);
     assert(ReadPublished(r, FailureContextReady) == 5 && Get(r, FailureWait) == 2);
+    assert(Get(r, FrontendStage) == FramePace && Get(r, WorkerLogStage) == LogFlush);
+    assert(ReadPublished(r, StopRequestedNs) == 123456);
+    assert(Get(r, ShutdownStage) == 2 && Get(r, StopWatchdog) == 5);
     Put(nullptr, Clean, 1);
     assert(Get(nullptr, Clean) == 0);
     munmap(r, sizeof(Record));

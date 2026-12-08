@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT]
+    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT, SUPER-EXPERIMENTAL-DISPLAY-ARITH]
 
 # Avoid spending scarce macOS runners compiling superseded iPhone builds.
 # Preserve the already queued #8 stability baseline once, then coalesce later builds.

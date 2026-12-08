@@ -46,7 +46,8 @@ static NSString *AZDescribeFlight(NSURL *url) {
     if (fstat(fd, &info) != 0 || (info.st_size != static_cast<off_t>(sizeof(AZFlight::Record)) &&
         info.st_size != static_cast<off_t>(AZFlight::LegacyBytes) &&
         info.st_size != static_cast<off_t>(AZFlight::AllocationBytesV2) &&
-        info.st_size != static_cast<off_t>(AZFlight::CoreBytesV3))) {
+        info.st_size != static_cast<off_t>(AZFlight::CoreBytesV3) &&
+        info.st_size != static_cast<off_t>(AZFlight::DetailedBytesV4))) {
         close(fd);
         return nil;
     }
@@ -59,6 +60,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
     NSString *result = nil;
     const auto version = Get(r, Magic);
     if ((version == Version && bytes == sizeof(Record)) ||
+        (version == DetailedVersion && bytes == DetailedBytesV4) ||
         (version == CoreVersion && bytes == CoreBytesV3) ||
         (version == AllocationVersion && bytes == AllocationBytesV2) ||
         (version == LegacyVersion && bytes == LegacyBytes)) {
@@ -78,12 +80,12 @@ static NSString *AZDescribeFlight(NSURL *url) {
             (unsigned long long)(j2 >> 1), (unsigned long long)(j2 & 1),
             (unsigned long long)(j3 >> 1), (unsigned long long)(j3 & 1)];
     }
-    if (result && (version == Version || version == CoreVersion || version == AllocationVersion)) {
+    if (result && (version == Version || version == DetailedVersion || version == CoreVersion || version == AllocationVersion)) {
         result = [result stringByAppendingFormat:@"\nFLIGHT27 allocationBytes=%llu allocationStage=%llu allocationRPCs=%llu",
             (unsigned long long)Get(r, AllocationBytes), (unsigned long long)Get(r, AllocationStage),
             (unsigned long long)Get(r, AllocationRPCs)];
     }
-    if (result && (version == Version || version == CoreVersion)) {
+    if (result && (version == Version || version == DetailedVersion || version == CoreVersion)) {
         const auto failure = Get(r, GpuFailure);
         result = [result stringByAppendingFormat:
             @"\nFLIGHT27 v3 corePhase=%llu slices=%llu presentPhase=%llu schedulerProducer=%llu schedulerWorker=%llu driverProducer=%llu driverWorker=%llu gpuFailure=%llu failedTick=%llu videoReturned=%llu uiAck=%llu watchdogPhase=%llu",
@@ -94,7 +96,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
             (unsigned long long)(failure >> 8), (unsigned long long)Get(r, VideoReturned),
             (unsigned long long)Get(r, UIAcknowledged), (unsigned long long)Get(r, WatchdogPhase)];
     }
-    if (result && version == Version) {
+    if (result && (version == Version || version == DetailedVersion)) {
         const auto ready = ReadPublished(r, FailureContextReady);
         const bool valid = ready && ready == Get(r, GpuFailure);
         result = [result stringByAppendingFormat:
@@ -108,6 +110,16 @@ static NSString *AZDescribeFlight(NSURL *url) {
             (unsigned long long)Get(r, MetalCombined), (unsigned long long)Get(r, MetalDirect),
             (unsigned long long)Get(r, AllocationDetail), (unsigned long long)Get(r, AllocationStartedNs),
             (unsigned long long)Get(r, QueueLockLate)];
+    }
+    if (result && version == Version) {
+        result = [result stringByAppendingFormat:
+            @"\nFLIGHT27 v5 frontend=%llu workerLog=%llu stopRequestedNs=%llu shutdown=%llu stopWatchdog=%llu paused=%llu",
+            (unsigned long long)Get(r, FrontendStage),
+            (unsigned long long)Get(r, WorkerLogStage),
+            (unsigned long long)Get(r, StopRequestedNs),
+            (unsigned long long)Get(r, ShutdownStage),
+            (unsigned long long)Get(r, StopWatchdog),
+            (unsigned long long)Get(r, PauseState)];
     }
     munmap(mapping, bytes);
     return result;
@@ -559,15 +571,23 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 // Persist each stage before risky JIT debugger operations, because a stalled
 // breakpoint may stop every process thread before a UI message can repaint.
+static thread_local bool sFlightNativeWorker = false;
+
 - (void)writeDiagnostic:(NSString *)message {
+    auto* flight = sFlightNativeWorker ? _flight.record : nullptr;
+    AZFlight::Put(flight, AZFlight::WorkerLogStage, AZFlight::LogNSLog);
     NSLog(@"Azahar JIT27: %@", message);
+    AZFlight::Put(flight, AZFlight::WorkerLogStage, AZFlight::LogLock);
     @synchronized (self) {
+        AZFlight::Put(flight, AZFlight::WorkerLogStage, AZFlight::LogWrite);
         if (_diagnosticsFile) {
             fprintf(_diagnosticsFile, "%.3f %s\n", NSDate.date.timeIntervalSince1970,
                     message.UTF8String);
+            AZFlight::Put(flight, AZFlight::WorkerLogStage, AZFlight::LogFlush);
             fflush(_diagnosticsFile);
         }
     }
+    AZFlight::Put(flight, AZFlight::WorkerLogStage, AZFlight::LogIdle);
 }
 
 - (void)recordFrontendEvent:(NSString *)event {
@@ -772,6 +792,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         std::thread worker;
         try {
             worker = std::thread([self, url, sessionNumber] {
+                sFlightNativeWorker = true;
                 @autoreleasepool {
                     [self writeDiagnostic:[NSString stringWithFormat:
                         @"LIFECYCLE session %llu launch options=%@", sessionNumber, self.launchOptions]];
@@ -788,7 +809,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         if (_flightCoreRegister) _flightCoreRegister(_flight.record);
                         if (_flightJitRegister) _flightJitRegister(_flight.record);
                         if (_flightMetalRegister) _flightMetalRegister(_flight.record);
-                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=4", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
+                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=5", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
                         [self runGameAtURL:url];
                     } else if (!_stopping.load()) {
                         NSString *message = loadError.localizedDescription ?: @"Unable to load core.";
@@ -797,6 +818,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         });
                     }
                     _startupMonitoring.store(false);
+                    AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::NativeExit);
                     [self writeDiagnostic:@"LIFECYCLE native worker exiting"];
                 }
             });
@@ -815,9 +837,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         if (_flightMetalRegister) _flightMetalRegister(nullptr);
         _flightCoreRegister = _flightJitRegister = _flightMetalRegister = nullptr;
         _shutdownPhase.store(6);
+        AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 6);
         [self writeDiagnostic:@"LIFECYCLE native worker joined; releasing audio and core library"];
         dispatch_sync(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
         _shutdownPhase.store(7);
+        AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 7);
         {
             // No stop callback may outlive the dynamic library containing it.
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
@@ -836,6 +860,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             }
         }
         _shutdownPhase.store(8);
+        AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 8);
         AZFlight::Put(_flight.record, AZFlight::Clean, 1);
         [self writeDiagnostic:@"LIFECYCLE session teardown finished; library launch may resume"];
         @synchronized (self) {
@@ -881,6 +906,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         @synchronized (AzaharEmulator.class) {
             if (sCurrentEmulator != host || host->_playSession != session) return;
         }
+        AZFlight::Put(host->_flight.record, AZFlight::StopWatchdog, elapsed);
         [host reportDelayedAllocation:session];
         const unsigned phase = host->_shutdownPhase.load();
         unsigned metalStage = 0;
@@ -894,8 +920,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             @"closing core library"];
         NSString *stage = phases[MIN(phase, 7u)];
         [host writeDiagnostic:[NSString stringWithFormat:
-            @"STOP27 elapsed=%u phase=%u (%@) metalStage=%u startupPhase=%u gameplayPhase=%u",
-            elapsed, phase, stage, metalStage, host->_startupPhase.load(), host->_gameplayPhase.load()]];
+            @"STOP27 elapsed=%u phase=%u (%@) metalStage=%u startupPhase=%u gameplayPhase=%u frontend=%llu workerLog=%llu",
+            elapsed, phase, stage, metalStage, host->_startupPhase.load(), host->_gameplayPhase.load(),
+            (unsigned long long)AZFlight::Get(host->_flight.record, AZFlight::FrontendStage),
+            (unsigned long long)AZFlight::Get(host->_flight.record, AZFlight::WorkerLogStage)]];
         [host recordGPUStatus];
         [host recordShaderStatus];
         [host recordJITStatus];
@@ -1110,10 +1138,12 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self reportJITStage:@"6/7 Game loaded; starting first frame"];
                 [self runLoadedGame];
                 _shutdownPhase.store(1);
+                AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 1);
                 if (_vkSuspendPresentation) _vkSuspendPresentation(true);
                 [self writeDiagnostic:@"LIFECYCLE stopping audio"];
                 dispatch_sync(_audioControlQueue, ^{ [self replaceAudioWithSampleRate:0]; });
                 _shutdownPhase.store(2);
+                AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 2);
                 if (_vkRequested && _vkDrainReadback && !_vkDrainReadback()) {
                     [self reportJITStage:@"Vulkan worker or GPU copy is still pending. Restart is blocked until safe teardown; if it remains stuck, export diagnostics and reopen the app."];
                     // Never unload the core or free a source image while the
@@ -1132,6 +1162,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     [self writeDiagnostic:@"LIFECYCLE pending Vulkan copy drained"];
                 }
                 _shutdownPhase.store(3);
+                AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 3);
                 [self writeDiagnostic:@"LIFECYCLE unloading game"];
                 _unloadGame();
                 [self writeDiagnostic:@"LIFECYCLE game unloaded"];
@@ -1144,9 +1175,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 if (!failure) failure = @"Azahar couldn't load this game. Check the ROM format and whether it is decrypted.";
             }
             _shutdownPhase.store(4);
+            AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 4);
             [self writeDiagnostic:@"LIFECYCLE deinitializing core"];
             _deinitCore();
             _shutdownPhase.store(5);
+            AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 5);
             [self writeDiagnostic:@"LIFECYCLE shutting down Vulkan bridge"];
             if (_vkShutdown) _vkShutdown();
             [self writeDiagnostic:@"LIFECYCLE core and graphics teardown complete"];
@@ -1172,6 +1205,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 _uiProbeAge.store(0);
             }
             _shutdownPhase.store(0);
+            AZFlight::Put(_flight.record, AZFlight::ShutdownStage, 0);
             _startupPhase.store(4);
             _startupMonitoring.store(true);
             [self scheduleStartupCheck:_playSession previousPhase:0];
@@ -1194,6 +1228,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 - (void)setPaused:(BOOL)paused {
     if (_stopping.load()) return;
     if (_paused.exchange(paused != NO) != (paused != NO)) {
+        AZFlight::Put(_flight.record, AZFlight::PauseState, paused != NO);
         {
             // Do not block UIKit on an in-flight JIT halt or core unload.
             std::unique_lock<std::mutex> lock(_jitBridgeMutex, std::try_to_lock);
@@ -1526,6 +1561,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         [self scheduleFirstFrameCheckForSession:_playSession started:nextFrame previousSlices:0 initial:YES];
     }
     while (!_stopping.load()) {
+        AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::LoopTop);
         const auto thermalNow = std::chrono::steady_clock::now();
         if (thermalNow - lastThermalSample >= std::chrono::seconds(5)) {
             const auto state = NSProcessInfo.processInfo.thermalState;
@@ -1535,6 +1571,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
         const auto epoch = _audioEpoch.load();
         if (audioEpoch != epoch) {
+            AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::AudioEpoch);
             audioEpoch = epoch;
             // Worker-side catch-up if the main-thread lifecycle call could not
             // acquire the dylib lifetime mutex. Only this worker unloads it.
@@ -1555,6 +1592,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             previousImages = _deliveredImages.load();
         }
         if (_paused.load()) {
+            AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::PauseWait);
             _metalBusySince = {};
             if (!_pauseAcknowledged.exchange(true))
                 [self writeDiagnostic:@"LIFECYCLE pause acknowledged by emulation worker"];
@@ -1564,12 +1602,15 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         if (_pauseAcknowledged.exchange(false))
             [self writeDiagnostic:@"LIFECYCLE resumed emulation worker"];
         const auto runStarted = std::chrono::steady_clock::now();
+        AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::RunningCore);
         [self setGameplayPhase:1];
         @autoreleasepool {
             _runFrame();
+            AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::PoolDrain);
             [self setGameplayPhase:5]; // Core returned; autorelease pool still draining.
         }
         _returnedFrames.fetch_add(1, std::memory_order_relaxed);
+        AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::AfterCore);
         [self setGameplayPhase:0];
         if (_coreEnded) {
             NSString *error = _coreError;
@@ -1590,6 +1631,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             }
             break;
         }
+        AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::PresentCount);
         // A worker can accept a drawable after the last video callback.
         if (_metalActive && _vkPresentedCount)
             [self acceptMetalPresentations:_vkPresentedCount()];
@@ -1612,6 +1654,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             previousFrameEnd = now;
             const double seconds = std::chrono::duration<double>(now - performanceWindow).count();
             if (seconds >= 5.0) {
+                AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::Performance);
                 const auto images = _deliveredImages.load(std::memory_order_relaxed);
                 // Nearest-rank p95 of emulated frame intervals, including frame pacing.
                 auto p95 = frameIntervals.end() - 1 - frameIntervals.size() / 20;
@@ -1658,6 +1701,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
         double elapsed = std::chrono::duration<double>(now - fpsWindow).count();
         if (elapsed >= 1.0) {
+            AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::FPSCallback);
             if (_receivedFirstVideo) {
                 double fps = frameCount / elapsed;
                 BOOL executedJIT = _guestRan.load();
@@ -1671,8 +1715,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
         nextFrame += framePeriod;
         if (nextFrame < now) nextFrame = now;
+        AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::FramePace);
         std::this_thread::sleep_until(nextFrame);
     }
+    AZFlight::Put(_flight.record, AZFlight::FrontendStage, AZFlight::LoopExit);
     [self recordThermalState:@"game-end"];
     _audioSessionRunning.store(false);
     _audioEpoch.fetch_add(1);
@@ -2071,6 +2117,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 - (void)stop {
     if (_stopping.exchange(true)) return;
+    AZFlight::Publish(_flight.record, AZFlight::StopRequestedNs, AZMonotonicNs());
     _input.Enable(false);
     _audioSessionRunning.store(false);
     _audioEpoch.fetch_add(1);
