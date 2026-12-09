@@ -565,9 +565,9 @@ if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
     target_link_libraries(citra_core PRIVATE dynarmic)
 endif()
 
-# FastInterp's dispatch loop requires GCC/Clang computed goto; MSVC builds
-# fall back to DynCom when the JIT is off.
-if (NOT MSVC)
+# NULL diagnostic branch: never compile FastInterp into the iOS IPA.
+# Preserve non-iOS builds for host tools and comparisons.
+if (NOT MSVC AND NOT IOS)
     target_compile_definitions(citra_core PUBLIC HAVE_FASTINTERP)
     target_sources(citra_core PRIVATE
         arm/fastinterp/fastinterp.cpp

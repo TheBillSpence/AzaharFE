@@ -1,4 +1,4 @@
-name: SUPER-EXPERIMENTAL DISPLAY IPA
+name: NULL JIT-ONLY IPA
 
 on:
   workflow_dispatch:
@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT]
+    branches: ['null']
 
 # Avoid spending scarce macOS runners compiling superseded iPhone builds.
 # Preserve the already queued #8 stability baseline once, then coalesce later builds.
@@ -265,8 +265,20 @@ jobs:
           test -n "$dylib"
           exports="$RUNNER_TEMP/core-exports.txt"
           xcrun nm -gUj "$dylib" > "$exports"
+          # Check the actual target's complete compile graph, not just a UI flag.
+          ninja -C build-ios-libretro -t commands citra_libretro > "$RUNNER_TEMP/null-commands.txt"
+          if grep -Eiq '[/]fastinterp[/]' "$RUNNER_TEMP/null-commands.txt"; then
+            echo "::error::FastInterp is present in the NULL core build graph"
+            exit 1
+          fi
+          xcrun nm "$dylib" > "$RUNNER_TEMP/null-all-symbols.txt"
+          if grep -Eiq 'FastInterp|fastinterp' "$RUNNER_TEMP/null-all-symbols.txt"; then
+            echo "::error::FastInterp symbol present in NULL dylib"
+            exit 1
+          fi
+          echo "NULL core verified: no FastInterp compile commands or symbols"
           required=(
-            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
+            azahar_ios_null_jit_only azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
             azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
             azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback
             azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer
@@ -306,7 +318,7 @@ jobs:
           cp "$dylib" "$app/Frameworks/azahar_libretro.dylib"
           lipo "$app/AzaharIOS" -verify_arch arm64
           plutil -lint "$app/Info.plist"
-          test "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist" )" = 'AzaharFE SUPER'
+          test "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist" )" = 'AzaharFE NULL'
           test -f "$app/Assets.car"
 
           # A public build key identifies this exact manifest, not an activation secret.
@@ -355,7 +367,7 @@ jobs:
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: azahar-super-experimental-display-unsigned
+          name: azahar-null-jit-only-unsigned
           path: release/azahar-super-experimental-display-unsigned.ipa
           if-no-files-found: error
           retention-days: 14
@@ -363,7 +375,7 @@ jobs:
       - name: Upload IPA checksum
         uses: actions/upload-artifact@v4
         with:
-          name: azahar-super-experimental-display-checksum
+          name: azahar-null-jit-only-checksum
           path: release/azahar-super-experimental-display-unsigned.ipa.sha256
           if-no-files-found: error
           retention-days: 14

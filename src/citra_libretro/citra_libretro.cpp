@@ -68,6 +68,12 @@
 
 // Experimental AzaharFE safe-exit bridge, independently implemented.
 #ifdef IOS
+#ifdef HAVE_FASTINTERP
+#error "NULL IPA must not link FastInterp"
+#endif
+extern "C" __attribute__((visibility("default"))) int azahar_ios_null_jit_only() {
+    return 1;
+}
 extern "C" __attribute__((visibility("default"))) void azahar_ios_core_set_flight(
     AZFlight::Record* record) {
     AZFlight::RegisterCore(record);
@@ -550,6 +556,10 @@ static void setup_memory_maps() {
 
 static bool do_load_game() {
 #ifdef IOS
+    if (!LibRetro::CanUseJIT() || !Settings::values.use_cpu_jit) {
+        LibRetro::DisplayMessage("NULL27 BLOCKED: guest CPU JIT unavailable; no interpreter");
+        return false;
+    }
     LibRetro::ResetSubmittedSoftwareFrame();
     AzaharProfile::Configure(LibRetro::FetchVariable("AzaharDeepProfile", "off") == "on");
     gAzaharProfileWindow = AzaharProfile::Clock::now();
@@ -731,6 +741,12 @@ bool retro_load_game(const struct retro_game_info* info) {
 #endif
 
     UpdateSettings();
+#ifdef IOS
+    if (!LibRetro::CanUseJIT() || !Settings::values.use_cpu_jit) {
+        LibRetro::DisplayMessage("NULL27 BLOCKED: guest CPU JIT unavailable; no interpreter");
+        return false;
+    }
+#endif
 
     // If using HW rendering, don't actually load the game here. azahar wants
     // the graphics context ready and available before calling System::Load.

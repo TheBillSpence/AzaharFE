@@ -280,7 +280,7 @@ static bool AzaharPrewarmJITMappings(NSString *mode, const std::atomic<bool>& st
             [&](size_t bytes) { return AzaharCreateMapping(bytes, report); }, AzaharDestroyMapping,
             AZAllocationResolved);
         if (result == Result::AllocationFailed) {
-            if (report) report(@"JIT27POOL prewarm allocation failed; using interpreter");
+            if (report) report(@"JIT27POOL prewarm allocation failed; NULL launch blocked");
             return false;
         }
         if (result == Result::Capacity && report)
@@ -608,7 +608,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         [message hasSuffix:@"returned"]) {
         changed = !_guestRan.exchange(true);
         _jitPending.store(false);
-    } else if ([message containsString:@"using interpreter"]) {
+    } else if ([message containsString:@"NULL27 BLOCKED"]) {
         changed = _jitPending.exchange(false);
     }
     if (changed) dispatch_async(dispatch_get_main_queue(), ^{
@@ -1008,6 +1008,18 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 - (void)runGameAtURL:(NSURL *)url {
     @autoreleasepool {
+        // Check the actual bundled dylib, not merely the frontend's name.
+        const auto nullOnly = reinterpret_cast<int (*)()>(
+            dlsym(_libraryHandle, "azahar_ios_null_jit_only"));
+        if (!nullOnly || nullOnly() != 1) {
+            NSString *message = @"NULL27 BLOCKED: wrong core library; JIT-only marker missing";
+            [self reportJITStage:message];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!self->_stopping.load()) [self.delegate azaharEmulatorDidFail:message];
+            });
+            return;
+        }
+        [self writeDiagnostic:@"NULL27 bundled_core=jit_only fastinterp=absent"];
         using SetPool = bool (*)(bool (*)(size_t, void**, void**), void (*)(void*, void*, size_t));
         const auto setPool = reinterpret_cast<SetPool>(dlsym(_libraryHandle, "azahar_ios_jit_set_pool"));
         const bool poolReady = setPool && setPool(AzaharCorePoolAcquire, AzaharCorePoolRelease);
@@ -1027,7 +1039,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (debugged) {
                 [self reportJITStage:@"2/7 Debugger found; checking reusable 16 KB JIT memory"];
             } else {
-                [self reportJITStage:@"Debugger NOT found; using interpreter (FastInterp)"];
+                [self reportJITStage:@"Debugger NOT found; NULL requires CPU JIT"];
             }
             // The breakpoint must be handled by universal.js. If it stalls,
             // the last durable log entry will identify this exact operation.
@@ -1055,13 +1067,22 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (_jitEnabled) {
                 [self reportJITStage:@"3/7 JIT mapping prepared; initializing core"];
             } else if (debugged) {
-                [self reportJITStage:@"Universal JIT memory failed; using interpreter (FastInterp)"];
+                [self reportJITStage:@"Universal JIT memory failed; NULL requires CPU JIT"];
             }
         } else {
-            [self reportJITStage:!self.experimentalJITEnabled ? @"JIT OFF; initializing FastInterp" : @"JIT pool unavailable; using interpreter (FastInterp)"];
+            [self reportJITStage:!self.experimentalJITEnabled ? @"JIT OFF; NULL requires CPU JIT" : @"JIT pool unavailable; NULL requires CPU JIT"];
         }
 
         if (_stopping.load()) return;
+        if (!_jitEnabled.load()) {
+            NSString *message = @"NULL27 BLOCKED: CPU JIT preflight failed or disabled. Enable JIT with StikDebug and try again. No interpreter is included.";
+            [self reportJITStage:message];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (!self->_stopping.load()) [self.delegate azaharEmulatorDidFail:message];
+            });
+            return;
+        }
+        [self writeDiagnostic:@"NULL27 preflight=passed; awaiting actual guest execution"];
         _startupPhase.store(3);
         _setEnvironment(AzaharEnvironment);
         _vkStart = reinterpret_cast<decltype(_vkStart)>(

@@ -16,8 +16,11 @@
 #ifdef IOS
 #include "citra_libretro/environment.h"
 #include "citra_libretro/ios_perf_profile.h"
-#ifndef HAVE_FASTINTERP
-#error "AzaharFE iOS requires FastInterp"
+#ifdef HAVE_FASTINTERP
+#error "NULL iOS build must not include FastInterp"
+#endif
+#if !CITRA_ARCH(arm64) && !CITRA_ARCH(x86_64)
+#error "NULL iOS build requires Dynarmic"
 #endif
 #endif
 #include "core/arm/arm_interface.h"
@@ -620,6 +623,12 @@ void System::LoadAMTitles() {
 System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
                                   Frontend::EmuWindow* secondary_window,
                                   Kernel::MemoryMode memory_mode, u32 num_cores) {
+#ifdef IOS
+    if (!Settings::values.use_cpu_jit || !LibRetro::CanUseJIT()) {
+        LibRetro::DisplayMessage("NULL27 BLOCKED: guest CPU JIT unavailable; no interpreter");
+        return ResultStatus::ErrorNotInitialized;
+    }
+#endif
     // Notification for system initialization (either boot or savestate).
     if (on_init_callback) {
         on_init_callback(true);
@@ -644,24 +653,12 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
     exclusive_monitor = MakeExclusiveMonitor(*memory, num_cores);
     cpu_cores.reserve(num_cores);
 #ifdef IOS
-    // FastInterp is the only interpreted CPU backend on iOS. Keep the
-    // Dynarmic selection and its existing executable-memory preflight intact.
-#if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
-    if (Settings::values.use_cpu_jit) {
-        for (u32 i = 0; i < num_cores; ++i) {
-            cpu_cores.push_back(std::make_shared<ARM_Dynarmic>(
-                *this, *memory, i, timing->GetTimer(i), *exclusive_monitor));
-        }
-        LibRetro::DisplayMessage("CPU27 backend=dynarmic");
-    } else
-#endif
-    {
-        for (u32 i = 0; i < num_cores; ++i) {
-            cpu_cores.push_back(std::make_shared<FastInterp::ARM_FastInterp>(
-                *this, *memory, i, timing->GetTimer(i)));
-        }
-        LibRetro::DisplayMessage("CPU27 backend=fastinterp");
+    // NULL: only Dynarmic can construct a guest CPU. No interpreted fallback.
+    for (u32 i = 0; i < num_cores; ++i) {
+        cpu_cores.push_back(std::make_shared<ARM_Dynarmic>(
+            *this, *memory, i, timing->GetTimer(i), *exclusive_monitor));
     }
+    LibRetro::DisplayMessage("CPU27 backend=dynarmic NULL27 fastinterp=absent fallback=none");
 #else
     if (Settings::values.use_cpu_jit) {
 #if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)

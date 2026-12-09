@@ -857,8 +857,8 @@ static void ParseCpuOptions(void) {
 #endif
 
 #ifdef IOS
-    // Ignore any stale legacy-interpreter setting on iOS.
-    Settings::values.use_fastinterp = true;
+    // NULL IPA has no FastInterp backend.
+    Settings::values.use_fastinterp = false;
 #else
     Settings::values.use_fastinterp =
         LibRetro::FetchVariable(config::cpu::use_fastinterp, config::enabled) == config::enabled;

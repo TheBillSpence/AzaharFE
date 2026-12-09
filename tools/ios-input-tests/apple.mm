@@ -38,8 +38,8 @@ int main() {
         AZSetValue(@"AzaharJITPreset", nil, game);
         assert([AZLaunchOptions(game)[@"AzaharExperimentalJIT"] isEqual:@"off"]);
         assert([AZLaunchOptions(game)[@"AzaharShaderJIT"] isEqual:@"off"]);
-        assert([AZChoiceTitle(@"AzaharJITPreset", @"off") isEqual:@"FastInterp (no JIT)"]);
-        assert([AZChoiceTitle(@"AzaharExperimentalJIT", @"off") isEqual:@"Off (FastInterp)"]);
+        assert([AZChoiceTitle(@"AzaharJITPreset", @"off") isEqual:@"Off (NULL launch blocked)"]);
+        assert([AZChoiceTitle(@"AzaharExperimentalJIT", @"off") isEqual:@"Off (NULL launch blocked)"]);
         AZSetValue(@"AzaharJITPreset", @"combined", game);
         assert([AZLaunchOptions(game)[@"AzaharExperimentalJIT"] isEqual:@"on"]);
         assert([AZLaunchOptions(nil)[@"AzaharExperimentalJIT"] isEqual:@"off"]);
