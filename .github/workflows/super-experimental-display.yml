@@ -338,6 +338,20 @@ jobs:
           test -s release/azahar-super-experimental-display-unsigned.ipa
           (cd release && shasum -a 256 azahar-super-experimental-display-unsigned.ipa > azahar-super-experimental-display-unsigned.ipa.sha256)
 
+      - name: Publish public build fingerprint on GitHub
+        run: |
+          set -euo pipefail
+          app="ios-app/.derived/Build/Products/Release-iphoneos/AzaharIOS.app"
+          fingerprint="$(python3 tools/release-identity.py verify "$app")"
+          {
+            printf '## AzaharFE build authenticity\n\n'
+            printf 'Public manifest fingerprint (not a private signing key):\n\n'
+            printf '    %s\n\n' "$fingerprint"
+            printf 'Unsigned IPA SHA-256 checksum:\n\n'
+            sed 's/^/    /' release/azahar-super-experimental-display-unsigned.ipa.sha256
+            printf '\nCheck provenance and publisher signature separately. This summary alone is not proof of an official release.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
       - name: Upload unsigned IPA
         uses: actions/upload-artifact@v4
         with:
