@@ -272,11 +272,15 @@ jobs:
             exit 1
           fi
           xcrun nm "$dylib" > "$RUNNER_TEMP/null-all-symbols.txt"
-          if grep -Eiq 'FastInterp|fastinterp' "$RUNNER_TEMP/null-all-symbols.txt"; then
-            echo "::error::FastInterp symbol present in NULL dylib"
+          # Settings::values.use_fastinterp and its configuration key can remain
+          # in the binary without the backend. Show all mentions, but reject
+          # actual C++ FastInterp namespace/class symbols (Itanium mangling).
+          grep -Ei 'FastInterp|fastinterp' "$RUNNER_TEMP/null-all-symbols.txt" || true
+          if grep -E '4Core10FastInterp|14ARM_FastInterp|Core::FastInterp::|ARM_FastInterp::' "$RUNNER_TEMP/null-all-symbols.txt"; then
+            echo "::error::FastInterp backend symbol present in NULL dylib"
             exit 1
           fi
-          echo "NULL core verified: no FastInterp compile commands or symbols"
+          echo "NULL core verified: no FastInterp compile commands or backend symbols"
           required=(
             azahar_ios_null_jit_only azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
             azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
