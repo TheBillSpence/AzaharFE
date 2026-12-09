@@ -1331,9 +1331,9 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              per_frame(c.blit_pixels) / 1e6, per_frame(c.drawn_pixels) / 1e6);
     LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar feedback frames={} copies={:.2f} blend_requests={:.2f} "
-             "partial={:.2f} copied_mpx={:.2f} full_mpx={:.2f} saved_mpx={:.2f}",
+             "blend_elided={:.2f} partial={:.2f} copied_mpx={:.2f} full_mpx={:.2f} saved_mpx={:.2f}",
              rb_perf_frames, per_frame(c.fb_copies), per_frame(c.fb_blend_requests),
-             per_frame(c.fb_partial_copies), per_frame(c.fb_copy_pixels) / 1e6,
+             per_frame(c.fb_blend_elided), per_frame(c.fb_partial_copies), per_frame(c.fb_copy_pixels) / 1e6,
              per_frame(c.fb_full_pixels) / 1e6,
              per_frame(c.fb_full_pixels - c.fb_copy_pixels) / 1e6);
     LOG_INFO(Render_Vulkan,

@@ -457,6 +457,9 @@ void retro_run() {
                           stats.Milliseconds(S::PicaWorkerDrain),
                           stats.Milliseconds(S::PicaSubmissionWait));
             LibRetro::DisplayMessage(report);
+            std::snprintf(report, sizeof(report), "PERF27 PICA ordinary_register_noops=%llu",
+                          static_cast<unsigned long long>(stats.register_noops));
+            LibRetro::DisplayMessage(report);
             std::snprintf(report, sizeof(report),
                           "PERF27 audio DSP %.1fms sink %.1fms; guest RAM callbacks "
                           "read=%llu write=%llu (emulation thread)",

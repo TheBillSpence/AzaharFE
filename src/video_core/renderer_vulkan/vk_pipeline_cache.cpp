@@ -870,11 +870,15 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
 }
 
 void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
-                                        bool& alpha_emulation) const {
+                                        bool& alpha_emulation, bool& destination_required) const {
     Pica::Shader::FramebufferConfig framebuffer_config{regs};
     framebuffer_config.ApplyProfile(profile);
     rgb_emulation = framebuffer_config.requested_rgb_blend.RequiresMinMaxEmulation();
     alpha_emulation = framebuffer_config.requested_alpha_blend.RequiresMinMaxEmulation();
+    destination_required = (rgb_emulation || alpha_emulation) &&
+        (profile.vk_disable_spirv_optimizer ||
+         framebuffer_config.requested_rgb_blend.NeedsDestinationColor() ||
+         framebuffer_config.requested_alpha_blend.NeedsDestinationColor());
 }
 
 bool PipelineCache::IsCacheValid(std::span<const u8> data) const {

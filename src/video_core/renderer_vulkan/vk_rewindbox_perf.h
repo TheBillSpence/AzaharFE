@@ -49,6 +49,7 @@ struct Counters {
     u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
     u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
     u64 fb_blend_requests{}; ///< requested destination-color snapshots for min/max blending
+    u64 fb_blend_elided{}; ///< min/max draws with no destination dependency
     u64 fb_partial_copies{}; ///< actual snapshots using less than a full target
     u64 fb_copy_pixels{}; ///< copied texels (all levels)
     u64 fb_full_pixels{}; ///< equivalent full-copy texels for comparison

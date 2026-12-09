@@ -168,6 +168,7 @@ private:
     std::array<vk::Buffer, 16> vertex_buffers;
     VertexArrayInfo vertex_info;
     PipelineInfo pipeline_info{};
+    bool blend_destination_required = false;
 
     StreamBuffer stream_buffer;     ///< Vertex+Index buffer
     StreamBuffer uniform_buffer;    ///< Uniform buffer

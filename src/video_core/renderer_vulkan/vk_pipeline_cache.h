@@ -109,7 +109,7 @@ public:
 
     /// Queries which channels need min/max blend emulation in the fragment shader
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
-                             bool& alpha_emulation) const;
+                             bool& alpha_emulation, bool& destination_required) const;
 
     /// Gets the current program ID
     u64 GetProgramID() const {

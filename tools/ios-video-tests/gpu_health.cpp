@@ -9,6 +9,8 @@
 #include "video_core/shader/generator/tev_operand_count.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_safety.h"
+#include "video_core/pica/ordinary_register_write.h"
+#include "video_core/shader/generator/blend_dependency.h"
 
 enum class Result {
     Success,
@@ -25,7 +27,28 @@ enum class TevOp {
     MultiplyThenAdd, AddThenMultiply, Unknown
 };
 
+enum class Factor {
+    Zero, One, SourceColor, OneMinusSourceColor, DestColor, OneMinusDestColor,
+    SourceAlpha, OneMinusSourceAlpha, DestAlpha, OneMinusDestAlpha,
+    ConstantColor, OneMinusConstantColor, ConstantAlpha, OneMinusConstantAlpha, Unknown
+};
+
 int main() {
+    std::uint32_t reg = 0x11223344;
+    assert(!Pica::UpdateOrdinaryRegister(reg, 0xFFFFFFFF, 0));
+    assert(!Pica::UpdateOrdinaryRegister(reg, 0x11223344, 0xFFFFFFFF));
+    assert(!Pica::UpdateOrdinaryRegister(reg, 0xAB22CD44, 0x00FF00FF));
+    assert(Pica::UpdateOrdinaryRegister(reg, 0xAB99CD88, 0x00FF00FF));
+    assert(reg == 0x11993388);
+    assert(Pica::UpdateOrdinaryRegister(reg, 0, 0xFFFFFFFF) && reg == 0);
+    using Pica::Shader::IsSourceOnlyMinMax;
+    static_assert(IsSourceOnlyMinMax(Factor::One, Factor::Zero));
+    static_assert(IsSourceOnlyMinMax(Factor::SourceAlpha, Factor::Zero));
+    static_assert(IsSourceOnlyMinMax(Factor::ConstantColor, Factor::Zero));
+    static_assert(!IsSourceOnlyMinMax(Factor::DestAlpha, Factor::Zero));
+    static_assert(!IsSourceOnlyMinMax(Factor::OneMinusDestColor, Factor::Zero));
+    static_assert(!IsSourceOnlyMinMax(Factor::One, Factor::One));
+    static_assert(!IsSourceOnlyMinMax(Factor::Unknown, Factor::Zero));
     Common::AsyncHandle pending;
     assert(!pending.IsDone() && !pending.IsReady());
     std::thread complete([&] { pending.MarkDone(false); });

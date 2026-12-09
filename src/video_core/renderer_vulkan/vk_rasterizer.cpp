@@ -276,7 +276,8 @@ void RasterizerVulkan::SyncDrawState() {
 
     bool rgb_blend_emulation = false;
     bool alpha_blend_emulation = false;
-    pipeline_cache.QueryBlendEmulation(regs, rgb_blend_emulation, alpha_blend_emulation);
+    pipeline_cache.QueryBlendEmulation(regs, rgb_blend_emulation, alpha_blend_emulation,
+                                       blend_destination_required);
     pipeline_info.state.blending.rgb_blend_emulation.Assign(rgb_blend_emulation);
     pipeline_info.state.blending.alpha_blend_emulation.Assign(alpha_blend_emulation);
 
@@ -1108,9 +1109,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
     }
 
-    if ((pipeline_info.state.blending.rgb_blend_emulation ||
-         pipeline_info.state.blending.alpha_blend_emulation) &&
-        framebuffer->color_id) {
+    if (!blend_destination_required &&
+        (pipeline_info.state.blending.rgb_blend_emulation ||
+         pipeline_info.state.blending.alpha_blend_emulation)) {
+        RewindBoxPerf::counters.fb_blend_elided++;
+    }
+    if (blend_destination_required && framebuffer->color_id) {
         const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
         Surface& color_surface = res_cache.GetSurface(framebuffer->color_id);
         // The min/max emulation shader uses texelFetch(tex_color,

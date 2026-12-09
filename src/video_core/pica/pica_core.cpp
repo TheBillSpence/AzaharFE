@@ -12,6 +12,10 @@
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/ios_perf_profile.h"
+#include "video_core/pica/ordinary_register_write.h"
+#endif
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/rasterizer_interface.h"
 #include "video_core/shader/shader.h"
@@ -314,6 +318,13 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                     for (u32 i = 0; i < run; ++i) {
                         const u32 id = ids[i];
                         const u32 write_mask = ExpandBitsToBytes[masks[i]];
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+                        if (UpdateOrdinaryRegister(regs.internal.reg_array[id], values[i], write_mask)) {
+                            dirty_regs.Set(id);
+                        } else {
+                            AzaharProfile::NotePicaRegisterNoop();
+                        }
+#else
                         // Full-mask writes do not require reading the old register.
                         if (masks[i] == 15) {
                             regs.internal.reg_array[id] = values[i];
@@ -322,6 +333,7 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                                 (regs.internal.reg_array[id] & ~write_mask) | (values[i] & write_mask);
                         }
                         dirty_regs.Set(id);
+#endif
                     }
                     cmd_list.current_index = index;
 
@@ -872,6 +884,16 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
 
     delay_generator.AddCommands(count);
     const u32 write_mask = ExpandBitsToBytes[mask];
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (!reg_impl_flags_lut[id].NeedsSpecialHandling() &&
+        !reg_impl_flags_lut[id].SupportsBatch()) {
+        if (UpdateOrdinaryRegister(regs.internal.reg_array[id], values[count - 1], write_mask))
+            dirty_regs.Set(id);
+        else
+            AzaharProfile::NotePicaRegisterNoop();
+        return;
+    }
+#endif
     // Only write the last value to the register array.
     // Batch handlers should take this in mind.
     regs.internal.reg_array[id] =
@@ -928,6 +950,14 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values, 
             // Verified in MSVC that vectorization is happening.
             u32* __restrict batch_dst = dst + offset;
             const u32* __restrict batch_src = values + offset;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            for (u32 i = 0; i < batch_count; ++i) {
+                if (UpdateOrdinaryRegister(batch_dst[i], batch_src[i], write_mask))
+                    dirty_regs.Set(reg + i);
+                else
+                    AzaharProfile::NotePicaRegisterNoop();
+            }
+#else
             if (mask == 15) {
                 std::copy_n(batch_src, batch_count, batch_dst);
             } else if (mask != 0) {
@@ -937,6 +967,7 @@ void PicaCore::WriteInternalRegSequential(u32 id, const u32* __restrict values, 
             }
 
             dirty_regs.SetRange(reg, batch_count);
+#endif
             offset += batch_count;
         }
         // Whatever register stopped the batch (if we didn't reach the end)
@@ -964,6 +995,15 @@ void PicaCore::WriteInternalReg(u32 id, u32 value, u32 mask, bool& stop_requeste
     // TODO: Figure out how register masking acts on e.g. vs.uniform_setup.set_value
     const u32 old_value = regs.internal.reg_array[id];
     const u32 write_mask = ExpandBitsToBytes[mask];
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (!debug_context && !reg_impl_flags_lut[id].NeedsSpecialHandling()) {
+        if (UpdateOrdinaryRegister(regs.internal.reg_array[id], value, write_mask))
+            dirty_regs.Set(id);
+        else
+            AzaharProfile::NotePicaRegisterNoop();
+        return;
+    }
+#endif
     regs.internal.reg_array[id] = (old_value & ~write_mask) | (value & write_mask);
 
     if (debug_context) [[unlikely]] {

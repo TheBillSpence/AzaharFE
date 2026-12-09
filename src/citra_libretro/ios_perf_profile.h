@@ -50,6 +50,7 @@ inline thread_local std::uint64_t sw_triangles = 0;
 inline thread_local std::uint64_t sw_rows = 0;
 inline thread_local std::uint64_t sw_jobs = 0;
 inline thread_local std::uint64_t sw_inline = 0;
+inline thread_local std::uint64_t pica_register_noops = 0;
 inline thread_local unsigned pica_depth = 0;
 inline thread_local unsigned pica_wait_depth = 0;
 
@@ -70,6 +71,10 @@ inline bool Enabled() {
     return profiling_enabled.load(std::memory_order_relaxed);
 }
 
+inline void NotePicaRegisterNoop() {
+    if (Enabled()) ++pica_register_noops;
+}
+
 inline void Configure(bool enabled) {
     profiling_enabled.store(false, std::memory_order_relaxed);
     for (auto& counter : counters) {
@@ -82,6 +87,7 @@ inline void Configure(bool enabled) {
     tick_queries = 0;
     tick_commits = 0;
     sw_triangles = sw_rows = sw_jobs = sw_inline = 0;
+    pica_register_noops = 0;
     profiling_enabled.store(enabled, std::memory_order_relaxed);
 }
 
@@ -158,6 +164,7 @@ struct Snapshot {
     std::uint64_t rows = 0;
     std::uint64_t jobs = 0;
     std::uint64_t inline_triangles = 0;
+    std::uint64_t register_noops = 0;
 
     double Milliseconds(Section section) const {
         return static_cast<double>(ns[static_cast<std::size_t>(section)]) / 1'000'000.0;
@@ -179,6 +186,8 @@ inline Snapshot TakeSnapshot() {
     result.rows = sw_rows;
     result.jobs = sw_jobs;
     result.inline_triangles = sw_inline;
+    result.register_noops = pica_register_noops;
+    pica_register_noops = 0;
     guest_reads = 0;
     guest_writes = 0;
     guest_code_fetches = 0;
