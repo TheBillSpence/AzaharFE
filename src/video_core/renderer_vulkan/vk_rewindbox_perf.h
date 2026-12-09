@@ -47,7 +47,11 @@ struct Counters {
     u64 created_bytes{}; ///< estimated bytes of those images (all handles)
     u64 retained{};     ///< render targets kept registered across a memory fill of all of them
     u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
-    u64 fb_copies{};    ///< copies of a whole render target for a feedback loop or blending
+    u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
+    u64 fb_blend_requests{}; ///< requested destination-color snapshots for min/max blending
+    u64 fb_partial_copies{}; ///< actual snapshots using less than a full target
+    u64 fb_copy_pixels{}; ///< copied texels (all levels)
+    u64 fb_full_pixels{}; ///< equivalent full-copy texels for comparison
     u64 worker_ns{};    ///< time the emulation thread waited for the Vulkan worker (TickFrame)
     // Fifth series (29 November 2026).
     u64 rp_blits{};   ///< same-size color blits of a whole image drawn without loading it
