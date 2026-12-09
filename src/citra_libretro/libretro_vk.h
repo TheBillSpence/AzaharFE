@@ -14,6 +14,9 @@
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_master_semaphore.h"
 #include "video_core/renderer_vulkan/vk_platform.h"
+#ifdef IOS
+#include "video_core/renderer_vulkan/ios_shader_safety.h"
+#endif
 
 #include "libretro_vulkan.h"
 
@@ -64,6 +67,9 @@ public:
 
     void Refresh() override;
     void Wait(u64 tick) override;
+#ifdef IOS
+    void WaitForSubmission(u64 tick, const std::atomic<std::int64_t>& dependency_ns);
+#endif
     void SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore wait, vk::Semaphore signal,
                     u64 signal_value) override;
 
@@ -80,6 +86,9 @@ private:
     vk::Fence GetFreeFence();
 
     const Instance& instance;
+#ifdef IOS
+    ShaderSafety::SubmissionGate submission_gate;
+#endif
     vk::UniqueSemaphore timeline;
     std::deque<vk::Fence> free_queue;
     std::queue<Waitable> wait_queue;

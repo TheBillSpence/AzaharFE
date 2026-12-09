@@ -175,6 +175,11 @@ void Scheduler::Wait(u64 tick) {
         // Make sure we are not waiting for the current tick without signalling
         Flush();
     }
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Keep worker submission and GPU execution as separate bounded phases.
+    static_cast<MasterSemaphoreLibRetro*>(master_semaphore.get())
+        ->WaitForSubmission(tick, worker_dependency_ns);
+#endif
     master_semaphore->Wait(tick);
 }
 
@@ -528,7 +533,10 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
     const u64 tick = master_semaphore->CurrentTick();
     if (tick > max_pending_submissions &&
         !master_semaphore->IsFree(tick - max_pending_submissions)) {
-        master_semaphore->Wait(tick - max_pending_submissions);
+        const u64 target = tick - max_pending_submissions;
+        static_cast<MasterSemaphoreLibRetro*>(master_semaphore.get())
+            ->WaitForSubmission(target, worker_dependency_ns);
+        master_semaphore->Wait(target);
     }
 #endif
     const u64 signal_value = master_semaphore->NextTick();

@@ -1095,6 +1095,39 @@ void MasterSemaphoreLibRetro::Refresh() {
 #endif
 }
 
+#ifdef IOS
+void MasterSemaphoreLibRetro::WaitForSubmission(
+    u64 tick, const std::atomic<std::int64_t>& dependency_ns) {
+    IOSGPU::Check();
+    if (IsFree(tick) || submission_gate.IsSubmitted(tick)) {
+        return;
+    }
+    // Never let the worker block waiting for its own future submission.
+    if (AZFlight::driver_role == AZFlight::Role::Worker) {
+        IOSGPU::Latch(IOSGPU::Failure::SubmissionWait, tick, IOSGPU::DrainPhase::Submission);
+        IOSGPU::Check();
+    }
+    AzaharProfile::PicaWaitScope pica_wait{AzaharProfile::Section::PicaSubmissionWait};
+    AZFlight::Scope flight{AZFlight::SchedulerProducer, 9};
+    IOSGPU::waiting_tick.store(tick, std::memory_order_relaxed);
+    using Gate = ShaderSafety::SubmissionGate;
+    using Budget = ShaderSafety::DrainBudget;
+    const auto result = submission_gate.Wait(tick, IOSGPU::WaitLimit, [] {
+        return IOSGPU::Failed();
+    }, [&] {
+        return Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
+            std::chrono::nanoseconds(dependency_ns.load(std::memory_order_acquire)))};
+    });
+    if (result == Gate::Result::DependencyExpired) {
+        IOSGPU::Latch(IOSGPU::Failure::ShaderWait, tick, IOSGPU::DrainPhase::Submission);
+    } else if (result == Gate::Result::SubmitExpired) {
+        IOSGPU::Latch(IOSGPU::Failure::SubmissionWait, tick, IOSGPU::DrainPhase::Submission);
+    }
+    IOSGPU::Check();
+    IOSGPU::waiting_tick.store(0, std::memory_order_relaxed);
+}
+#endif
+
 void MasterSemaphoreLibRetro::Wait(u64 tick) {
 #ifdef IOS
     AzaharProfile::PicaWaitScope pica_wait{AzaharProfile::Section::PicaSemaphoreWait};
@@ -1213,6 +1246,7 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
     if (blit) AZFlight::Mark(AZFlight::MetalCombined, 4);
     if (result == vk::Result::eSuccess) {
         IOSGPU::submitted_tick.store(tick, std::memory_order_relaxed);
+        submission_gate.Publish(tick);
     }
     IOSGPU::submit_stage.store(0, std::memory_order_relaxed);
     flight.Set(7);
@@ -1287,7 +1321,6 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
             }
             IOSGPU::FailAndPark(IOSGPU::Failure::QueueSubmit, signal_value);
         }
-        IOSGPU::submitted_tick.store(signal_value, std::memory_order_relaxed);
         IOSGPU::submit_stage.store(0, std::memory_order_relaxed);
 #else
         queue.submit(submit_info, fence);
@@ -1314,6 +1347,11 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
         wait_queue.emplace(fence, signal_value);
         wait_cv.notify_one();
     }
+#ifdef IOS
+    // The fallback fence is now both submitted and visible to the waiter.
+    IOSGPU::submitted_tick.store(signal_value, std::memory_order_relaxed);
+    submission_gate.Publish(signal_value);
+#endif
 }
 
 void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {

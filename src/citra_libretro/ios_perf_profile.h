@@ -26,6 +26,7 @@ enum class Section : std::size_t {
     PicaThreadCPU,
     PicaSemaphoreWait,
     PicaWorkerDrain,
+    PicaSubmissionWait,
     Count,
 };
 constexpr std::size_t SectionCount = static_cast<std::size_t>(Section::Count);

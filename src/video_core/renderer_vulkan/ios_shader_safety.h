@@ -3,6 +3,9 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
+#include <condition_variable>
+#include <mutex>
 #include <chrono>
 #include <cstdint>
 #include <span>
@@ -56,6 +59,56 @@ private:
     Time hard;
     Time next;
     bool grace = false;
+};
+
+// Per-scheduler publication of successful driver submissions. The mutex
+// protects the predicate/notification handshake only, never GPU/queue work.
+class SubmissionGate {
+public:
+    enum class Result { Submitted, Failed, SubmitExpired, DependencyExpired };
+    bool IsSubmitted(std::uint64_t tick) const {
+        return last_submitted.load(std::memory_order_acquire) >= tick;
+    }
+    void Publish(std::uint64_t tick) {
+        {
+            std::lock_guard lock{mutex};
+            if (tick <= last_submitted.load(std::memory_order_relaxed))
+                return;
+            last_submitted.store(tick, std::memory_order_release);
+        }
+        cv.notify_all();
+    }
+    template <typename Failed, typename Dependency>
+    Result Wait(std::uint64_t tick, DrainBudget::Clock::duration ordinary,
+                Failed failed, Dependency dependency) {
+        if (failed()) return Result::Failed;
+        if (IsSubmitted(tick)) return Result::Submitted;
+        using Clock = DrainBudget::Clock;
+        DrainBudget budget{Clock::now(), ordinary};
+        std::unique_lock lock{mutex};
+        for (;;) {
+            if (failed()) return Result::Failed;
+            if (IsSubmitted(tick)) return Result::Submitted;
+            const auto now = Clock::now();
+            if (now >= budget.Next()) {
+                switch (budget.OnTimeout(now, dependency())) {
+                case DrainBudget::Result::DrainExpired:
+                    return Result::SubmitExpired;
+                case DrainBudget::Result::DependencyExpired:
+                    return Result::DependencyExpired;
+                case DrainBudget::Result::Wait:
+                    break;
+                }
+            }
+            // Observe terminal failures/dependency changes even if the worker
+            // never publishes. A normal publication wakes us immediately.
+            cv.wait_until(lock, std::min(budget.Next(), now + std::chrono::milliseconds(50)));
+        }
+    }
+private:
+    std::atomic<std::uint64_t> last_submitted{0};
+    std::mutex mutex;
+    std::condition_variable cv;
 };
 
 } // namespace Vulkan::ShaderSafety

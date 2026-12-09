@@ -54,6 +54,30 @@ int main() {
     assert(cap.OnTimeout(start + 30s, start + 60s) == Budget::Result::DrainExpired);
     Budget expired{start, 5s};
     assert(expired.OnTimeout(start + 5s, start + 4s) == Budget::Result::DependencyExpired);
+    // Successful target publication wakes the waiter without draining later
+    // commands. Earlier submissions never satisfy a later target.
+    using Gate = Vulkan::ShaderSafety::SubmissionGate;
+    static_assert(static_cast<std::uint64_t>(Vulkan::IOSGPU::Failure::SubmissionWait) == 13);
+    static_assert(static_cast<std::uint64_t>(Vulkan::IOSGPU::DrainPhase::Submission) == 3);
+    Gate gate;
+    const auto no_failure = [] { return false; };
+    const auto no_dependency = [] { return Budget::Time{}; };
+    assert(!gate.IsSubmitted(1));
+    gate.Publish(5);
+    gate.Publish(3); // publication never regresses
+    assert(gate.IsSubmitted(5) && !gate.IsSubmitted(6));
+    assert(gate.Wait(5, 0ms, no_failure, no_dependency) == Gate::Result::Submitted);
+    assert(gate.Wait(6, 0ms, no_failure, no_dependency) == Gate::Result::SubmitExpired);
+    assert(gate.Wait(6, 0ms, no_failure, [] {
+        return Budget::Clock::now() - 1s;
+    }) == Gate::Result::DependencyExpired);
+    assert(gate.Wait(6, 2s, [] { return true; }, no_dependency) == Gate::Result::Failed);
+    std::thread submit([&] { gate.Publish(6); });
+    assert(gate.Wait(6, 2s, no_failure, no_dependency) == Gate::Result::Submitted);
+    submit.join();
+    assert(!gate.IsSubmitted(7));
+    Gate fresh;
+    assert(!fresh.IsSubmitted(6)); // independent scheduler/session
     constexpr std::uint32_t valid_spirv[]{0x07230203, 0x00010300, 0, 1, 0};
     constexpr std::uint32_t bad_magic[]{0, 0x00010300, 0, 1, 0};
     constexpr std::uint32_t bad_bound[]{0x07230203, 0x00010300, 0, 0, 0};
