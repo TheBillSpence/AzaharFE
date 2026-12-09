@@ -534,9 +534,17 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
     if (tick > max_pending_submissions &&
         !master_semaphore->IsFree(tick - max_pending_submissions)) {
         const u64 target = tick - max_pending_submissions;
+        const u64 wait_start = RewindBoxPerf::NowNs();
         static_cast<MasterSemaphoreLibRetro*>(master_semaphore.get())
             ->WaitForSubmission(target, worker_dependency_ns);
         master_semaphore->Wait(target);
+        if (wait_start) {
+            const u64 wait_end = RewindBoxPerf::NowNs();
+            if (wait_end >= wait_start) {
+                ++RewindBoxPerf::counters.backpressure_calls;
+                RewindBoxPerf::counters.backpressure_ns += wait_end - wait_start;
+            }
+        }
     }
 #endif
     const u64 signal_value = master_semaphore->NextTick();

@@ -48,6 +48,13 @@ struct Counters {
     u64 retained{};     ///< render targets kept registered across a memory fill of all of them
     u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
     u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
+    u64 fb_texture_requests{}; ///< guest texture feedback snapshots requested
+    u64 fb_shared_blend{}; ///< blend snapshots reused from the last texture unit
+    u64 stream_wait_calls{}; ///< stream-ring overlap requests not already completed
+    u64 stream_wait_ns{}; ///< inclusive scheduler wait time for stream-ring reuse
+    u64 stream_wait_cached{}; ///< overlap requests already known completed
+    u64 backpressure_calls{}; ///< outstanding-submission limit checks requiring a wait
+    u64 backpressure_ns{}; ///< inclusive submission gate and completion wait time
     u64 fb_blend_requests{}; ///< requested destination-color snapshots for min/max blending
     u64 fb_blend_elided{}; ///< min/max draws with no destination dependency
     u64 fb_partial_copies{}; ///< actual snapshots using less than a full target

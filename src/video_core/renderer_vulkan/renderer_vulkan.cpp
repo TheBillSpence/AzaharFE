@@ -1337,6 +1337,14 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              per_frame(c.fb_full_pixels) / 1e6,
              per_frame(c.fb_full_pixels - c.fb_copy_pixels) / 1e6);
     LOG_INFO(Render_Vulkan,
+             "[rb-perf] azahar waits frames={} stream_calls={:.2f} stream_cached={:.2f} "
+             "stream_ms={:.3f} backpressure_calls={:.2f} backpressure_ms={:.3f} "
+             "texture_feedback={:.2f} shared_blend={:.2f}",
+             rb_perf_frames, per_frame(c.stream_wait_calls), per_frame(c.stream_wait_cached),
+             ms_per_frame(c.stream_wait_ns), per_frame(c.backpressure_calls),
+             ms_per_frame(c.backpressure_ns), per_frame(c.fb_texture_requests),
+             per_frame(c.fb_shared_blend));
+    LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar draws frames={} draws={:.1f} fs_depth={:.1f} stencil={:.1f} "
              "alpha_test={:.1f} fs_scissor={:.1f} scissor_excl={:.1f} resumed={:.2f} "
              "split_upload={:.2f} split_surface={:.2f} split_other={:.2f} stencil_virtual={:.2f} "

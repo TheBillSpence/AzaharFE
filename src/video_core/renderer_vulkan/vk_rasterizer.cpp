@@ -1036,6 +1036,10 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
     // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
     // when it holds the same descriptors).
     texture_writes.entries.clear();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const Surface* last_feedback_surface = nullptr;
+    vk::ImageView last_feedback_view{};
+#endif
 
     for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
         const auto& texture = pica_textures[texture_index];
@@ -1107,6 +1111,17 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         const vk::ImageView texture_view =
             is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
         texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        if (is_feedback_loop) {
+            ++RewindBoxPerf::counters.fb_texture_requests;
+            // Only reuse a full copy from the final unit: no later texture lookup can
+            // upload, migrate, or otherwise change the source before blend binding.
+            if (texture_index + 1 == pica_textures.size()) {
+                last_feedback_surface = &surface;
+                last_feedback_view = texture_view;
+            }
+        }
+#endif
     }
 
     if (!blend_destination_required &&
@@ -1123,9 +1138,18 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         const bool region_eligible = framebuffer->Samples() == 1 &&
                                      framebuffer->color_level == 0;
         RewindBoxPerf::counters.fb_blend_requests++;
-        texture_writes.Add(3, 0, color_surface.CopyImageView(
-                                    region_eligible ? std::optional{scissor} : std::nullopt),
-                           null_sampler.Handle());
+        vk::ImageView blend_view{};
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        if (last_feedback_surface == &color_surface && last_feedback_view) {
+            blend_view = last_feedback_view;
+            ++RewindBoxPerf::counters.fb_shared_blend;
+        }
+#endif
+        if (!blend_view) {
+            blend_view = color_surface.CopyImageView(
+                region_eligible ? std::optional{scissor} : std::nullopt);
+        }
+        texture_writes.Add(3, 0, blend_view, null_sampler.Handle());
         NoteBound(color_surface);
     }
     CommitSet(DescriptorHeapType::Texture, texture_writes, last_texture_set);

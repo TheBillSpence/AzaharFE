@@ -13,6 +13,7 @@
 #include "common/literals.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_memory_util.h"
+#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_stream_buffer.h"
 
@@ -297,7 +298,27 @@ void StreamBuffer::WaitPendingOperations(u64 requested_upper_bound) {
         ++wait_cursor;
     }
     if (needs_wait) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        // The cached completion tick is monotonic and may only lag actual GPU completion.
+        // Never skip a wait on the basis of a submitted or queued tick.
+        if (scheduler.IsFree(latest_tick)) {
+            if (RewindBoxPerf::Enabled()) {
+                ++RewindBoxPerf::counters.stream_wait_cached;
+            }
+            return;
+        }
+        const u64 wait_start = RewindBoxPerf::NowNs();
+#endif
         scheduler.Wait(latest_tick);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        if (wait_start) {
+            const u64 wait_end = RewindBoxPerf::NowNs();
+            if (wait_end >= wait_start) {
+                ++RewindBoxPerf::counters.stream_wait_calls;
+                RewindBoxPerf::counters.stream_wait_ns += wait_end - wait_start;
+            }
+        }
+#endif
     }
 }
 
