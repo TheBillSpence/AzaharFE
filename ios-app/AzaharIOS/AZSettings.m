@@ -330,23 +330,19 @@ static NSURL *AZSupportURL(BOOL *live) {
 }
 
 - (void)showBuildIdentity {
-    NSString *status = nil, *key = nil;
-    NSDictionary *identity = AZBuildIdentity(&status, &key);
+    NSString *status = nil;
+    NSDictionary *identity = AZBuildIdentity(&status, NULL);
     NSString *message = [NSString stringWithFormat:
-        @"%@\n\nRepository: %@\nCommit: %@\nBuild: %@\n\nBuild key: %@\n\nThe build key is a public SHA-256 fingerprint. Ed25519 checks the publisher signature on the manifest only; a copied signed manifest does not prove the app binary is unchanged. Verify the original unsigned IPA against GitHub's signed attestation before sideloading. Re-signing changes the IPA. No activation, network check or gameplay restriction.",
+        @"%@\n\nRepository: %@\nCommit: %@\nBuild: %@\n\nThe public build fingerprint is shown on the GitHub workflow page, not in this screen. The publisher signature verifies the manifest only. Verify the original unsigned IPA against GitHub's signed attestation before sideloading. Re-signing changes the IPA. No activation or gameplay restriction.",
         status, identity[@"repository"] ?: @"Unknown", identity[@"commit"] ?: @"Unknown",
-        identity[@"build"] ?: @"Unknown", key ?: @"Not stamped"];
+        identity[@"build"] ?: @"Unknown"];
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"AzaharFE build authenticity"
         message:message preferredStyle:UIAlertControllerStyleAlert];
-    if (key.length == 64) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"Copy build key" style:UIAlertActionStyleDefault
-            handler:^(UIAlertAction *a) { UIPasteboard.generalPasteboard.string = key; }]];
-    }
     id run = identity[@"run_id"];
     if ([identity[@"repository"] isEqual:@"TheBillSpence/AzaharFE"] &&
         [run isKindOfClass:NSString.class] && [run length] > 0 && [run length] < 24 &&
         [run rangeOfCharacterFromSet:[NSCharacterSet.decimalDigitCharacterSet invertedSet]].location == NSNotFound) {
-        [alert addAction:[UIAlertAction actionWithTitle:@"View source build" style:UIAlertActionStyleDefault
+        [alert addAction:[UIAlertAction actionWithTitle:@"View build key on GitHub" style:UIAlertActionStyleDefault
             handler:^(UIAlertAction *a) {
                 NSURL *url = [NSURL URLWithString:[@"https://github.com/TheBillSpence/AzaharFE/actions/runs/" stringByAppendingString:run]];
                 if (url) [UIApplication.sharedApplication openURL:url options:@{} completionHandler:nil];

@@ -24,6 +24,7 @@
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #ifdef IOS
 #include "citra_libretro/ios_flight_recorder.h"
+#include "citra_libretro/ios_perf_profile.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
@@ -84,6 +85,7 @@ extern "C" void azahar_ios_vk_schedule_present(void* scheduler,
 static const struct retro_hw_render_interface_vulkan* vulkan_intf;
 static VkDevice negotiated_device = VK_NULL_HANDLE;
 static std::vector<std::string> negotiated_extensions;
+static bool negotiated_float16 = false;
 
 namespace LibRetro {
 
@@ -174,6 +176,19 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     const bool has_timeline = false;
 #endif
 
+    const bool has_dynamic_state = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME);
+    const bool has_dynamic_state3 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
+    const bool has_dynamic_vertex = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
+#if defined(IOS) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    const bool has_float16 = AddExtensionIfAvailable(
+        enabled_exts, available_exts, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+#else
+    const bool has_float16 = false;
+#endif
+
     auto get_features = reinterpret_cast<PFN_vkGetPhysicalDeviceFeatures2>(
         get_instance_proc_addr(instance, "vkGetPhysicalDeviceFeatures2"));
     if (!get_features)
@@ -189,6 +204,25 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         border.pNext = enabled_features.pNext;
         enabled_features.pNext = &border;
     }
+    VkPhysicalDeviceExtendedDynamicStateFeaturesEXT dynamic_state{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_FEATURES_EXT};
+    VkPhysicalDeviceExtendedDynamicState3FeaturesEXT dynamic_state3{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT};
+    VkPhysicalDeviceVertexInputDynamicStateFeaturesEXT dynamic_vertex{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VERTEX_INPUT_DYNAMIC_STATE_FEATURES_EXT};
+    VkPhysicalDeviceShaderFloat16Int8FeaturesKHR float16_features{
+        VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_SHADER_FLOAT16_INT8_FEATURES_KHR};
+    auto chain_optional = [&](auto& feature, bool supported) {
+        if (supported) {
+            feature.pNext = enabled_features.pNext;
+            enabled_features.pNext = &feature;
+        }
+    };
+    void* const base_features = enabled_features.pNext;
+    chain_optional(dynamic_state, has_dynamic_state);
+    chain_optional(dynamic_state3, has_dynamic_state3);
+    chain_optional(dynamic_vertex, has_dynamic_vertex);
+    chain_optional(float16_features, has_float16);
     VkPhysicalDeviceTimelineSemaphoreFeaturesKHR timeline_features{
         VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES_KHR};
     if (has_timeline) {
@@ -196,6 +230,15 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         enabled_features.pNext = &timeline_features;
     }
     get_features(gpu, &enabled_features);
+    const VkPhysicalDeviceExtendedDynamicState3FeaturesEXT requested_dynamic_state3{
+        .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTENDED_DYNAMIC_STATE_3_FEATURES_EXT,
+        .pNext = dynamic_state3.pNext,
+        .extendedDynamicState3ColorBlendEquation =
+            dynamic_state3.extendedDynamicState3ColorBlendEquation,
+        .extendedDynamicState3ColorWriteMask = dynamic_state3.extendedDynamicState3ColorWriteMask,
+    };
+    dynamic_state3 = requested_dynamic_state3;
+    float16_features.shaderInt8 = VK_FALSE;
     if (required_features) {
         VkBool32 required[sizeof(VkPhysicalDeviceFeatures) / sizeof(VkBool32)];
         VkBool32 supported[sizeof(required) / sizeof(VkBool32)];
@@ -281,6 +324,32 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
         device = VK_NULL_HANDLE;
         result = vkCreateDevice(gpu, &device_info, nullptr, &device);
     }
+    if (result != VK_SUCCESS &&
+        (has_dynamic_state || has_dynamic_state3 || has_dynamic_vertex || has_float16)) {
+        enabled_features.pNext = base_features;
+        timeline_features.timelineSemaphore = VK_FALSE;
+        dynamic_state.extendedDynamicState = VK_FALSE;
+        dynamic_state3.extendedDynamicState3ColorBlendEquation = VK_FALSE;
+        dynamic_state3.extendedDynamicState3ColorWriteMask = VK_FALSE;
+        dynamic_vertex.vertexInputDynamicState = VK_FALSE;
+        float16_features.shaderFloat16 = VK_FALSE;
+        std::erase_if(enabled_exts, [&](const char* extension) {
+            for (unsigned i = 0; i < num_required_device_extensions; ++i) {
+                if (required_device_extensions[i] &&
+                    !strcmp(extension, required_device_extensions[i]))
+                    return false;
+            }
+            return !strcmp(extension, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME) ||
+                   !strcmp(extension, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME);
+        });
+        device_info.enabledExtensionCount = static_cast<uint32_t>(enabled_exts.size());
+        device_info.ppEnabledExtensionNames = enabled_exts.data();
+        device = VK_NULL_HANDLE;
+        result = vkCreateDevice(gpu, &device_info, nullptr, &device);
+    }
     if (result != VK_SUCCESS) {
         LOG_CRITICAL(Render_Vulkan, "vkCreateDevice failed: {}", static_cast<int>(result));
         return false;
@@ -298,11 +367,19 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
             (!strcmp(name, VK_KHR_TIMELINE_SEMAPHORE_EXTENSION_NAME) &&
              timeline_features.timelineSemaphore) ||
             (!strcmp(name, VK_EXT_CUSTOM_BORDER_COLOR_EXTENSION_NAME) &&
-             border.customBorderColors && border.customBorderColorWithoutFormat)) {
+             border.customBorderColors && border.customBorderColorWithoutFormat) ||
+            (!strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_EXTENSION_NAME) &&
+             dynamic_state.extendedDynamicState) ||
+            (!strcmp(name, VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME) &&
+             (dynamic_state3.extendedDynamicState3ColorBlendEquation ||
+              dynamic_state3.extendedDynamicState3ColorWriteMask)) ||
+            (!strcmp(name, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME) &&
+             dynamic_vertex.vertexInputDynamicState)) {
             negotiated_extensions.emplace_back(name);
         }
     }
     negotiated_device = device;
+    negotiated_float16 = has_float16 && float16_features.shaderFloat16;
 
     // Get the queue
     PFN_vkGetDeviceQueue vkGetDeviceQueue =
@@ -416,6 +493,13 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
     if (negotiated_device == vulkan_intf->device) {
         // The negotiated Vulkan 1.1 device does not enable shaderOutputLayer.
         layered_rendering_supported = false;
+        shader_float16 = negotiated_float16;
+    } else {
+        // External frontends may not enable every advertised extension.
+        extended_dynamic_state = false;
+        dynamic_blend_equation = false;
+        dynamic_color_write_mask = false;
+        vertex_input_dynamic_state = false;
     }
 
     // LibRetro-specific: Validate function pointers are actually available
@@ -425,12 +509,23 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
         if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetCullModeEXT ||
             !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetDepthTestEnableEXT ||
             !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetDepthWriteEnableEXT ||
-            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetFrontFaceEXT) {
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetFrontFaceEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetDepthCompareOpEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetPrimitiveTopologyEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetStencilTestEnableEXT ||
+            !VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetStencilOpEXT) {
             LOG_WARNING(Render_Vulkan, "Extended dynamic state function pointers not available in "
                                        "LibRetro context, disabling");
             extended_dynamic_state = false;
         }
     }
+
+    dynamic_blend_equation &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorBlendEquationEXT != nullptr;
+    dynamic_color_write_mask &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorWriteMaskEXT != nullptr;
+    vertex_input_dynamic_state &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetVertexInputEXT != nullptr;
+    LOG_INFO(Render_Vulkan, "Negotiated dynamic states: EDS1={} blend={} mask={} vertex={}",
+             extended_dynamic_state, dynamic_blend_equation, dynamic_color_write_mask,
+             vertex_input_dynamic_state);
 
     if (timeline_semaphores) {
         if (!VULKAN_HPP_DEFAULT_DISPATCHER.vkGetSemaphoreCounterValueKHR ||
@@ -1000,8 +1095,42 @@ void MasterSemaphoreLibRetro::Refresh() {
 #endif
 }
 
+#ifdef IOS
+void MasterSemaphoreLibRetro::WaitForSubmission(
+    u64 tick, const std::atomic<std::int64_t>& dependency_ns) {
+    IOSGPU::Check();
+    if (IsFree(tick) || submission_gate.IsSubmitted(tick)) {
+        return;
+    }
+    // Never let the worker block waiting for its own future submission.
+    if (AZFlight::driver_role == AZFlight::Role::Worker) {
+        IOSGPU::Latch(IOSGPU::Failure::SubmissionWait, tick, IOSGPU::DrainPhase::Submission);
+        IOSGPU::Check();
+    }
+    AzaharProfile::PicaWaitScope pica_wait{AzaharProfile::Section::PicaSubmissionWait};
+    AZFlight::Scope flight{AZFlight::SchedulerProducer, 9};
+    IOSGPU::waiting_tick.store(tick, std::memory_order_relaxed);
+    using Gate = ShaderSafety::SubmissionGate;
+    using Budget = ShaderSafety::DrainBudget;
+    const auto result = submission_gate.Wait(tick, IOSGPU::WaitLimit, [] {
+        return IOSGPU::Failed();
+    }, [&] {
+        return Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
+            std::chrono::nanoseconds(dependency_ns.load(std::memory_order_acquire)))};
+    });
+    if (result == Gate::Result::DependencyExpired) {
+        IOSGPU::Latch(IOSGPU::Failure::ShaderWait, tick, IOSGPU::DrainPhase::Submission);
+    } else if (result == Gate::Result::SubmitExpired) {
+        IOSGPU::Latch(IOSGPU::Failure::SubmissionWait, tick, IOSGPU::DrainPhase::Submission);
+    }
+    IOSGPU::Check();
+    IOSGPU::waiting_tick.store(0, std::memory_order_relaxed);
+}
+#endif
+
 void MasterSemaphoreLibRetro::Wait(u64 tick) {
 #ifdef IOS
+    AzaharProfile::PicaWaitScope pica_wait{AzaharProfile::Section::PicaSemaphoreWait};
     IOSGPU::Check();
 #endif
     if (timeline) {
@@ -1117,6 +1246,7 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
     if (blit) AZFlight::Mark(AZFlight::MetalCombined, 4);
     if (result == vk::Result::eSuccess) {
         IOSGPU::submitted_tick.store(tick, std::memory_order_relaxed);
+        submission_gate.Publish(tick);
     }
     IOSGPU::submit_stage.store(0, std::memory_order_relaxed);
     flight.Set(7);
@@ -1191,7 +1321,6 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
             }
             IOSGPU::FailAndPark(IOSGPU::Failure::QueueSubmit, signal_value);
         }
-        IOSGPU::submitted_tick.store(signal_value, std::memory_order_relaxed);
         IOSGPU::submit_stage.store(0, std::memory_order_relaxed);
 #else
         queue.submit(submit_info, fence);
@@ -1218,6 +1347,11 @@ void MasterSemaphoreLibRetro::SubmitWork(vk::CommandBuffer cmdbuf, vk::Semaphore
         wait_queue.emplace(fence, signal_value);
         wait_cv.notify_one();
     }
+#ifdef IOS
+    // The fallback fence is now both submitted and visible to the waiter.
+    IOSGPU::submitted_tick.store(signal_value, std::memory_order_relaxed);
+    submission_gate.Publish(signal_value);
+#endif
 }
 
 void MasterSemaphoreLibRetro::WaitThread(std::stop_token token) {

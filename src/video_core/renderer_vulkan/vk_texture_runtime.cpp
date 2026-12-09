@@ -328,6 +328,11 @@ void TextureRuntime::Finish() {
     scheduler.Flush();
 }
 
+void TextureRuntime::WaitForResourceDestruction() {
+    renderpass_cache.EndRendering();
+    scheduler.Finish();
+}
+
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
     const PixelFormat src_format = source.pixel_format;
@@ -1832,7 +1837,8 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
                        : vk::PipelineStageFlagBits::eNone);
 }
 
-vk::ImageView Surface::CopyImageView() noexcept {
+vk::ImageView Surface::CopyImageView(
+    std::optional<Common::Rectangle<u32>> blend_rect) noexcept {
     auto& copy_handle = handles[Type::Copy];
     vk::ImageLayout copy_layout = vk::ImageLayout::eGeneral;
     if (!copy_handle) {
@@ -1858,11 +1864,44 @@ vk::ImageView Surface::CopyImageView() noexcept {
         .dst_image = copy_handle.image,
     };
 
-    RewindBoxPerf::counters.fb_copies++;
+    const u32 width = GetScaledWidth();
+    const u32 height = GetScaledHeight();
+    u32 copy_x = 0, copy_y = 0, copy_width = width, copy_height = height;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Keep existing full-size image/view and synchronization. Only reduce
+    // the transfer extent for single-level, single-sample ordinary color
+    // targets with an in-bounds nonempty scissor. The shader only reads
+    // pixels inside that same scissor, so outside texels need not be refreshed.
+    if (instance.GetVendorID() == 0x106B && blend_rect && levels == 1 &&
+        sample_count == 1 && !IsCustom() &&
+        texture_type != VideoCore::TextureType::CubeMap &&
+        Aspect() == vk::ImageAspectFlagBits::eColor &&
+        blend_rect->left < blend_rect->right && blend_rect->bottom < blend_rect->top &&
+        blend_rect->right <= width && blend_rect->top <= height) {
+        copy_x = blend_rect->left;
+        copy_y = blend_rect->bottom;
+        copy_width = blend_rect->right - copy_x;
+        copy_height = blend_rect->top - copy_y;
+    }
+#else
+    (void)blend_rect;
+#endif
+    auto& counters = RewindBoxPerf::counters;
+    counters.fb_copies++;
+    if (RewindBoxPerf::Enabled()) {
+        if (copy_width != width || copy_height != height)
+            counters.fb_partial_copies++;
+        for (u32 level = 0; level < levels; ++level) {
+            counters.fb_copy_pixels +=
+                u64{std::max(copy_width >> level, 1u)} * std::max(copy_height >> level, 1u);
+            counters.fb_full_pixels +=
+                u64{std::max(width >> level, 1u)} * std::max(height >> level, 1u);
+        }
+    }
     runtime.ResolveClears({this});
     scheduler.RecordIndependent([params, copy_layout, levels = this->levels,
-                                 width = GetScaledWidth(),
-                                 height = GetScaledHeight()](vk::CommandBuffer cmdbuf) {
+                                 copy_x, copy_y, copy_width,
+                                 copy_height](vk::CommandBuffer cmdbuf) {
         std::array pre_barriers = {
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
@@ -1917,15 +1956,16 @@ vk::ImageView Surface::CopyImageView() noexcept {
                     .baseArrayLayer = 0,
                     .layerCount = 1,
                 },
-                .srcOffset = {0, 0, 0},
+                .srcOffset = {static_cast<s32>(copy_x), static_cast<s32>(copy_y), 0},
                 .dstSubresource{
                     .aspectMask = vk::ImageAspectFlagBits::eColor,
                     .mipLevel = level,
                     .baseArrayLayer = 0,
                     .layerCount = 1,
                 },
-                .dstOffset = {0, 0, 0},
-                .extent = {width >> level, height >> level, 1},
+                .dstOffset = {static_cast<s32>(copy_x), static_cast<s32>(copy_y), 0},
+                .extent = {std::max(copy_width >> level, 1u),
+                           std::max(copy_height >> level, 1u), 1},
             });
         }
 

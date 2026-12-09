@@ -171,7 +171,7 @@ private:
     void RunGarbageCollector(bool allow_recycling = true);
 
     /// Removes any framebuffers that reference the provided surface_id.
-    void RemoveFramebuffers(SurfaceId surface_id);
+    void RemoveFramebuffers(SurfaceId surface_id, bool immediate_reuse = false);
 
     /// Removes any references of the provided surface id from cached texture cubes.
     void RemoveTextureCubeFace(SurfaceId surface_id);

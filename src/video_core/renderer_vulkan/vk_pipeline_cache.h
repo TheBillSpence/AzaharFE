@@ -109,7 +109,7 @@ public:
 
     /// Queries which channels need min/max blend emulation in the fragment shader
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
-                             bool& alpha_emulation) const;
+                             bool& alpha_emulation, bool& destination_required) const;
 
     /// Gets the current program ID
     u64 GetProgramID() const {
@@ -197,6 +197,7 @@ private:
     std::array<u32, NumDynamicOffsets> offsets{};
 
     std::array<u64, MAX_SHADER_STAGES> shader_hashes;
+    u64 vertex_program_id = 0;
     std::array<Shader*, MAX_SHADER_STAGES> current_shaders;
 
     Shader trivial_vertex_shader;

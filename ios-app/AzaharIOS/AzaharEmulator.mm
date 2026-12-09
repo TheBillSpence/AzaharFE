@@ -5,6 +5,7 @@
 #import "AZDisplayGeometry.h"
 #include <algorithm>
 #include <array>
+#include <cstring>
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
@@ -520,8 +521,32 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     if (!format) return;
     va_list args;
     va_start(args, format);
+    // Keep the original console logging. Only persist explicitly selected,
+    // low-frequency renderer diagnostics; never forward every Vulkan message.
+    va_list copy;
+    va_copy(copy, args);
     vfprintf(stderr, format, args);
     va_end(args);
+    if (level < RETRO_LOG_INFO) {
+        va_end(copy);
+        return;
+    }
+    char line[4096];
+    const int length = vsnprintf(line, sizeof(line), format, copy);
+    va_end(copy);
+    if (length <= 0) return;
+    const char *selected = std::strstr(line, "[rb-perf]");
+    if (!selected) selected = std::strstr(line, "Experimental FP16 TEV RGB arithmetic:");
+    if (!selected) selected = std::strstr(line, "Negotiated dynamic states:");
+    if (!selected) selected = std::strstr(line, "Frame-end asynchronous dispatch:");
+    if (!selected) return;
+    @autoreleasepool {
+        AzaharEmulator *host = sCurrentEmulator;
+        if (!host) return;
+        NSString *message = [NSString stringWithUTF8String:selected];
+        if (message) [host writeDiagnostic:
+            [message stringByTrimmingCharactersInSet:NSCharacterSet.newlineCharacterSet]];
+    }
 }
 
 @implementation AzaharEmulator
@@ -775,6 +800,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 @autoreleasepool {
                     [self writeDiagnostic:[NSString stringWithFormat:
                         @"LIFECYCLE session %llu launch options=%@", sessionNumber, self.launchOptions]];
+                    [self writeDiagnostic:[NSString stringWithFormat:
+                        @"BUILD27 version=%@ build=%@ renderer_log_export=1",
+                        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] ?: @"unknown",
+                        [NSBundle.mainBundle objectForInfoDictionaryKey:@"CFBundleVersion"] ?: @"unknown"]];
                     [self writeDiagnostic:@"LIFECYCLE opening core library"];
                     [self reportJITStage:@"Opening core library…"];
                     NSError *loadError = nil;

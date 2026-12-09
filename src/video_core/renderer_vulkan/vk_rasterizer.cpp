@@ -8,6 +8,9 @@
 #include "common/math_util.h"
 #include "common/microprofile.h"
 #include "common/settings.h"
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/environment.h"
+#endif
 #include "core/core.h"
 #include "core/loader/loader.h"
 #include "core/memory.h"
@@ -106,6 +109,12 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
                         TextureBufferSize(instance)},
       async_shaders{Settings::values.async_shader_compilation.GetValue()} {
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Opt in via the existing split presentation setting.
+    async_frame_dispatch = LibRetro::FetchVariable("AzaharPresentation", "metal_sync") ==
+                           "metal_split";
+    LOG_INFO(Render_Vulkan, "Frame-end asynchronous dispatch: {}", async_frame_dispatch);
+#endif
     vertex_buffers.fill(stream_buffer.Handle());
 
     // Query uniform buffer alignment.
@@ -174,9 +183,15 @@ RasterizerVulkan::~RasterizerVulkan() = default;
 
 void RasterizerVulkan::TickFrame() {
     frame_counter++;
-    const u64 wait_start = RewindBoxPerf::NowNs();
-    scheduler.WaitWorker();
-    RewindBoxPerf::counters.worker_ns += RewindBoxPerf::NowNs() - wait_start;
+    if (async_frame_dispatch && !Settings::values.custom_textures.GetValue()) {
+        // Submit in order; completion ticks guard cache retirement, and
+        // queue/submission limits still provide bounded backpressure.
+        scheduler.DispatchWork();
+    } else {
+        const u64 wait_start = RewindBoxPerf::NowNs();
+        scheduler.WaitWorker();
+        RewindBoxPerf::counters.worker_ns += RewindBoxPerf::NowNs() - wait_start;
+    }
     res_cache.TickFrame();
     runtime.CollectRetired();
 }
@@ -261,7 +276,8 @@ void RasterizerVulkan::SyncDrawState() {
 
     bool rgb_blend_emulation = false;
     bool alpha_blend_emulation = false;
-    pipeline_cache.QueryBlendEmulation(regs, rgb_blend_emulation, alpha_blend_emulation);
+    pipeline_cache.QueryBlendEmulation(regs, rgb_blend_emulation, alpha_blend_emulation,
+                                       blend_destination_required);
     pipeline_info.state.blending.rgb_blend_emulation.Assign(rgb_blend_emulation);
     pipeline_info.state.blending.alpha_blend_emulation.Assign(alpha_blend_emulation);
 
@@ -314,6 +330,7 @@ void RasterizerVulkan::SetupVertexArray() {
     const u32 stride_alignment = instance.GetMinVertexStrideAlignment();
 
     VertexLayout& layout = pipeline_info.state.vertex_layout;
+    layout.bindings = {};
     layout.binding_count = 0;
     layout.attribute_count = 16;
     enable_attributes.fill(false);
@@ -653,9 +670,26 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     const auto stale = [&](VideoCore::SurfaceId id, u8 generation) {
         return id && res_cache.GetSurface(id).view_generation != generation;
     };
+    // Use the same exact pixel rectangle for the blend snapshot and dynamic
+    // Vulkan scissor. Recompute after framebuffer migration, if any.
+    const auto draw_scissor = [&] {
+        const auto rect = fb_helper.DrawRect();
+        auto scissor = rect;
+        if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Include) {
+            const auto [x1, y2, x2, y1] = fb_helper.Scissor();
+            const auto clamp_to = [](s32 value, u32 low, u32 high) {
+                return static_cast<u32>(std::clamp<s64>(value, low, high));
+            };
+            scissor.left = clamp_to(x1, rect.left, rect.right);
+            scissor.right = clamp_to(x2, scissor.left, rect.right);
+            scissor.bottom = clamp_to(y1, rect.bottom, rect.top);
+            scissor.top = clamp_to(y2, scissor.bottom, rect.top);
+        }
+        return scissor;
+    };
     const auto bind_textures = [&] {
         draw_bound.clear();
-        SyncTextureUnits(framebuffer);
+        SyncTextureUnits(framebuffer, draw_scissor());
         SyncUtilityTextures(framebuffer);
     };
     bind_textures();
@@ -776,16 +810,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     // RewindBox: the PICA scissor keeping the inside of its box (Include) is applied by the
     // Vulkan scissor, intersected with the draw rectangle; the fragment shader no longer
     // discards for it (FragmentModule::WriteScissor). Same pixels, see E03 in the README.
-    Common::Rectangle<u32> scissor = draw_rect;
-    if (regs.rasterizer.scissor_test.mode == Pica::RasterizerRegs::ScissorMode::Include) {
-        const auto clamp_to = [](s32 value, u32 low, u32 high) {
-            return static_cast<u32>(std::clamp<s64>(value, low, high));
-        };
-        scissor.left = clamp_to(scissor_x1, draw_rect.left, draw_rect.right);
-        scissor.right = clamp_to(scissor_x2, scissor.left, draw_rect.right);
-        scissor.bottom = clamp_to(scissor_y1, draw_rect.bottom, draw_rect.top);
-        scissor.top = clamp_to(scissor_y2, scissor.bottom, draw_rect.top);
-    }
+    const Common::Rectangle<u32> scissor = draw_scissor();
 
     // RewindBox (clear by draw): two triangles that cover the whole viewport (PicaCore, on the
     // CPU) give every pixel of the scissor a fragment. When nothing can drop one (alpha test,
@@ -1003,7 +1028,8 @@ bool RasterizerVulkan::KeepsTargets() const {
            config.GetWidth() == kept_targets.width && config.GetHeight() == kept_targets.height;
 }
 
-void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
+void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
+                                        Common::Rectangle<u32> scissor) {
     using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
 
     const auto pica_textures = regs.texturing.GetTextures();
@@ -1083,12 +1109,22 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer) {
         texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
     }
 
-    if ((pipeline_info.state.blending.rgb_blend_emulation ||
-         pipeline_info.state.blending.alpha_blend_emulation) &&
-        framebuffer->color_id) {
+    if (!blend_destination_required &&
+        (pipeline_info.state.blending.rgb_blend_emulation ||
+         pipeline_info.state.blending.alpha_blend_emulation)) {
+        RewindBoxPerf::counters.fb_blend_elided++;
+    }
+    if (blend_destination_required && framebuffer->color_id) {
         const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SAMPLER_ID);
         Surface& color_surface = res_cache.GetSurface(framebuffer->color_id);
-        texture_writes.Add(3, 0, color_surface.CopyImageView(),
+        // The min/max emulation shader uses texelFetch(tex_color,
+        // ivec2(gl_FragCoord.xy), 0), never arbitrary texture coordinates.
+        // Restrict only this destination-color snapshot, not guest texture feedback.
+        const bool region_eligible = framebuffer->Samples() == 1 &&
+                                     framebuffer->color_level == 0;
+        RewindBoxPerf::counters.fb_blend_requests++;
+        texture_writes.Add(3, 0, color_surface.CopyImageView(
+                                    region_eligible ? std::optional{scissor} : std::nullopt),
                            null_sampler.Handle());
         NoteBound(color_surface);
     }

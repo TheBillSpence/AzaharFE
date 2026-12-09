@@ -32,8 +32,14 @@ Apple code-signing identity or install permission.
 
 ## Publisher identity (Ed25519) and build key
 
-Settings > Build authenticity shows the public SHA-256 fingerprint of
-AZBuildIdentity.json, source/build details and a link to the workflow.
+Settings > Build authenticity shows source/build details and verification
+status, with a **View build key on GitHub** button linking to the original
+repository's workflow run. New builds publish the public SHA-256 fingerprint
+of AZBuildIdentity.json and the unsigned IPA checksum in that run's Summary.
+Older runs may show the fingerprint only in their build logs. The app no
+longer displays or copies the fingerprint in its UI. The internal AZBuildKey
+manifest digest remains in Info.plist for offline verification; it is public
+metadata, not an activation secret, and can still be extracted from an IPA.
 The raw 64-byte AZBuildIdentity.sig is checked offline using Apple's
 CryptoKit against the 32-byte public key pinned in AZPublisherKey.h.
 The signature covers the exact manifest bytes, including repository,

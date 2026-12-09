@@ -6,6 +6,7 @@
 
 #include <deque>
 #include <initializer_list>
+#include <optional>
 #include <span>
 #include <unordered_set>
 #include <utility>
@@ -151,6 +152,9 @@ public:
     /// Submits and waits for current GPU work.
     void Finish();
 
+    /// Complete prior GPU uses before immediately destroying framebuffer objects.
+    void WaitForResourceDestruction();
+
     /// Maps an internal staging buffer of the provided size for pixel uploads/downloads
     VideoCore::StagingData FindStaging(u32 size, bool upload);
 
@@ -282,7 +286,10 @@ public:
     }
 
     /// Returns a copy of the upscaled image handle, used for feedback loops.
-    vk::ImageView CopyImageView() noexcept;
+    // A blend-only snapshot may request a bounded level-zero pixel rectangle.
+    // Callers sampling arbitrary coordinates must leave it unset.
+    vk::ImageView CopyImageView(
+        std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt) noexcept;
 
     /// Returns the framebuffer view of the surface image
     vk::ImageView FramebufferView() noexcept {

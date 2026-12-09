@@ -26,6 +26,7 @@ enum class Failure : std::uint64_t {
     ShaderCompile,
     PipelineCompile,
     ShaderWait,
+    SubmissionWait, // 13: target not submitted before bounded producer deadline
 };
 
 inline constexpr auto WaitLimit = std::chrono::seconds(5);
@@ -41,8 +42,8 @@ inline std::atomic<std::uint64_t> submit_stage{0};
 inline std::atomic<std::uint64_t> acquire_deferred{0};
 
 // Wait phase is captured before the scheduler scope restores its marker.
-// 0 = not a scheduler wait, 1 = queue drain, 2 = execution mutex.
-enum class DrainPhase : std::uint64_t { None, Queue, Execution };
+// 0 = not a scheduler wait, 1 = queue drain, 2 = execution mutex, 3 = submission.
+enum class DrainPhase : std::uint64_t { None, Queue, Execution, Submission };
 inline void Latch(Failure reason, std::uint64_t tick = 0,
                   DrainPhase wait = DrainPhase::None) {
     std::uint64_t expected = 0;

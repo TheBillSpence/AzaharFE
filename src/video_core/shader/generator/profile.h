@@ -43,6 +43,7 @@ struct Profile {
 
     u8 vk_disable_spirv_optimizer{};
     u8 vk_use_spirv_generator{};
+    u8 vk_fragment_half{};
     std::array<VKFormatTraits, 16> vk_format_traits{};
 
     u8 is_vulkan{};

@@ -11,6 +11,8 @@
 #define LAYOUT_HASH static_cast<u64>(sizeof(T)), static_cast<u64>(alignof(T))
 #define FIELD_HASH(x) static_cast<u64>(offsetof(T, x)), static_cast<u64>(sizeof(x))
 
+#include "video_core/shader/generator/blend_dependency.h"
+
 namespace Pica::Shader {
 
 /**
@@ -32,7 +34,7 @@ struct BlendConfig {
     Pica::FramebufferRegs::BlendFactor dst_factor;
 
     static consteval u64 StructHash() {
-        constexpr u64 STRUCT_VERSION = 0;
+        constexpr u64 STRUCT_VERSION = 1;
 
         using T = BlendConfig;
         return Common::HashCombine(STRUCT_VERSION,
@@ -53,6 +55,10 @@ struct BlendConfig {
     bool RequiresMinMaxEmulation() const {
         return eq == Pica::FramebufferRegs::BlendEquation::Min ||
                eq == Pica::FramebufferRegs::BlendEquation::Max;
+    }
+
+    bool NeedsDestinationColor() const {
+        return RequiresMinMaxEmulation() && !IsSourceOnlyMinMax(src_factor, dst_factor);
     }
 
     bool UsesNoOpFactors() const {

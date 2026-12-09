@@ -135,6 +135,16 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
         .is_vulkan = true,
     };
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Use the experimental Vulkan optimization setting as opt-in, with
+    // an explicit negotiated float16 feature and profile-keyed cache.
+    profile.vk_fragment_half = instance.IsShaderFloat16Supported() &&
+                               !profile.vk_disable_spirv_optimizer &&
+                               profile.vk_use_spirv_generator;
+    LOG_INFO(Render_Vulkan, "Experimental FP16 TEV RGB arithmetic: {}",
+             static_cast<bool>(profile.vk_fragment_half));
+#endif
+
     const auto& traits = instance.GetAllTraits();
     size_t i = 0;
     for (const auto& it : traits) {
@@ -608,101 +618,13 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                       current_rasterization = current_info.state.rasterization,
                       current_depth_stencil = current_info.state.depth_stencil,
                       rasterization = info.state.rasterization,
-                      depth_stencil = info.state.depth_stencil](vk::CommandBuffer cmdbuf) {
-        if (dynamic.viewport != current_dynamic.viewport || is_dirty) {
-            const vk::Viewport vk_viewport = {
-                .x = static_cast<f32>(dynamic.viewport.left),
-                .y = static_cast<f32>(dynamic.viewport.top),
-                .width = static_cast<f32>(dynamic.viewport.GetWidth()),
-                .height = static_cast<f32>(dynamic.viewport.GetHeight()),
-                .minDepth = 0.f,
-                .maxDepth = 1.f,
-            };
-            cmdbuf.setViewport(0, vk_viewport);
-        }
-
-        if (dynamic.scissor != current_dynamic.scissor || is_dirty) {
-            const vk::Rect2D scissor = {
-                .offset{
-                    .x = static_cast<s32>(dynamic.scissor.left),
-                    .y = static_cast<s32>(dynamic.scissor.bottom),
-                },
-                .extent{
-                    .width = dynamic.scissor.GetWidth(),
-                    .height = dynamic.scissor.GetHeight(),
-                },
-            };
-            cmdbuf.setScissor(0, scissor);
-        }
-
-        if (dynamic.stencil_compare_mask != current_dynamic.stencil_compare_mask || is_dirty) {
-            cmdbuf.setStencilCompareMask(vk::StencilFaceFlagBits::eFrontAndBack,
-                                         dynamic.stencil_compare_mask);
-        }
-
-        if (dynamic.stencil_write_mask != current_dynamic.stencil_write_mask || is_dirty) {
-            cmdbuf.setStencilWriteMask(vk::StencilFaceFlagBits::eFrontAndBack,
-                                       dynamic.stencil_write_mask);
-        }
-
-        if (dynamic.stencil_reference != current_dynamic.stencil_reference || is_dirty) {
-            cmdbuf.setStencilReference(vk::StencilFaceFlagBits::eFrontAndBack,
-                                       dynamic.stencil_reference);
-        }
-
-        if (dynamic.blend_color != current_dynamic.blend_color || is_dirty) {
-            const Common::Vec4f color = PicaToVK::ColorRGBA8(dynamic.blend_color);
-            cmdbuf.setBlendConstants(color.AsArray());
-        }
-
-        if (instance.IsExtendedDynamicStateSupported()) {
-            const bool needs_flip =
-                rasterization.flip_viewport != current_rasterization.flip_viewport;
-            if (rasterization.cull_mode != current_rasterization.cull_mode || needs_flip ||
-                is_dirty) {
-                cmdbuf.setCullModeEXT(
-                    PicaToVK::CullMode(rasterization.cull_mode, rasterization.flip_viewport));
-                cmdbuf.setFrontFaceEXT(PicaToVK::FrontFace(rasterization.cull_mode));
-            }
-
-            if (depth_stencil.depth_compare_op != current_depth_stencil.depth_compare_op ||
-                is_dirty) {
-                cmdbuf.setDepthCompareOpEXT(PicaToVK::CompareFunc(depth_stencil.depth_compare_op));
-            }
-
-            if (depth_stencil.depth_test_enable != current_depth_stencil.depth_test_enable ||
-                is_dirty) {
-                cmdbuf.setDepthTestEnableEXT(depth_stencil.depth_test_enable);
-            }
-
-            if (depth_stencil.depth_write_enable != current_depth_stencil.depth_write_enable ||
-                is_dirty) {
-                cmdbuf.setDepthWriteEnableEXT(depth_stencil.depth_write_enable);
-            }
-
-            if (rasterization.topology != current_rasterization.topology || is_dirty) {
-                cmdbuf.setPrimitiveTopologyEXT(PicaToVK::PrimitiveTopology(rasterization.topology));
-            }
-
-            if (depth_stencil.stencil_test_enable != current_depth_stencil.stencil_test_enable ||
-                is_dirty) {
-                cmdbuf.setStencilTestEnableEXT(depth_stencil.stencil_test_enable);
-            }
-
-            if (depth_stencil.stencil_fail_op != current_depth_stencil.stencil_fail_op ||
-                depth_stencil.stencil_pass_op != current_depth_stencil.stencil_pass_op ||
-                depth_stencil.stencil_depth_fail_op !=
-                    current_depth_stencil.stencil_depth_fail_op ||
-                depth_stencil.stencil_compare_op != current_depth_stencil.stencil_compare_op ||
-                is_dirty) {
-                cmdbuf.setStencilOpEXT(vk::StencilFaceFlagBits::eFrontAndBack,
-                                       PicaToVK::StencilOp(depth_stencil.stencil_fail_op),
-                                       PicaToVK::StencilOp(depth_stencil.stencil_pass_op),
-                                       PicaToVK::StencilOp(depth_stencil.stencil_depth_fail_op),
-                                       PicaToVK::CompareFunc(depth_stencil.stencil_compare_op));
-            }
-        }
-
+                      depth_stencil = info.state.depth_stencil,
+                      current_vertex_layout = current_info.state.vertex_layout,
+                      vertex_layout = info.state.vertex_layout,
+                      current_blending = current_info.state.blending,
+                      blending = info.state.blending,
+                      current_write_mask = current_info.GetFinalColorWriteMask(instance),
+                      write_mask = info.GetFinalColorWriteMask(instance)](vk::CommandBuffer cmdbuf) {
         if (pipeline_dirty) {
             if (!pipeline->IsDone()) {
                 const u64 wait_start = RewindBoxPerf::NowNs();
@@ -724,8 +646,10 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
 #else
                 pipeline->WaitDone();
 #endif
-                RewindBoxPerf::pipeline_wait_ns.fetch_add(RewindBoxPerf::NowNs() - wait_start,
-                                                          std::memory_order_relaxed);
+                if (wait_start != 0) {
+                    RewindBoxPerf::pipeline_wait_ns.fetch_add(RewindBoxPerf::NowNs() - wait_start,
+                                                              std::memory_order_relaxed);
+                }
             }
 #ifdef IOS
             IOSGPU::Check();
@@ -734,6 +658,118 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
             }
 #endif
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, pipeline->Handle());
+        }
+
+        const bool reset_dynamic = is_dirty || pipeline_dirty;
+        if (dynamic.viewport != current_dynamic.viewport || reset_dynamic) {
+            const vk::Viewport vk_viewport = {
+                .x = static_cast<f32>(dynamic.viewport.left),
+                .y = static_cast<f32>(dynamic.viewport.top),
+                .width = static_cast<f32>(dynamic.viewport.GetWidth()),
+                .height = static_cast<f32>(dynamic.viewport.GetHeight()),
+                .minDepth = 0.f,
+                .maxDepth = 1.f,
+            };
+            cmdbuf.setViewport(0, vk_viewport);
+        }
+
+        if (dynamic.scissor != current_dynamic.scissor || reset_dynamic) {
+            const vk::Rect2D scissor = {
+                .offset{
+                    .x = static_cast<s32>(dynamic.scissor.left),
+                    .y = static_cast<s32>(dynamic.scissor.bottom),
+                },
+                .extent{
+                    .width = dynamic.scissor.GetWidth(),
+                    .height = dynamic.scissor.GetHeight(),
+                },
+            };
+            cmdbuf.setScissor(0, scissor);
+        }
+
+        if (dynamic.stencil_compare_mask != current_dynamic.stencil_compare_mask || reset_dynamic) {
+            cmdbuf.setStencilCompareMask(vk::StencilFaceFlagBits::eFrontAndBack,
+                                         dynamic.stencil_compare_mask);
+        }
+
+        if (dynamic.stencil_write_mask != current_dynamic.stencil_write_mask || reset_dynamic) {
+            cmdbuf.setStencilWriteMask(vk::StencilFaceFlagBits::eFrontAndBack,
+                                       dynamic.stencil_write_mask);
+        }
+
+        if (dynamic.stencil_reference != current_dynamic.stencil_reference || reset_dynamic) {
+            cmdbuf.setStencilReference(vk::StencilFaceFlagBits::eFrontAndBack,
+                                       dynamic.stencil_reference);
+        }
+
+        if (dynamic.blend_color != current_dynamic.blend_color || reset_dynamic) {
+            const Common::Vec4f color = PicaToVK::ColorRGBA8(dynamic.blend_color);
+            cmdbuf.setBlendConstants(color.AsArray());
+        }
+
+        if (instance.IsExtendedDynamicStateSupported()) {
+            const bool needs_flip =
+                rasterization.flip_viewport != current_rasterization.flip_viewport;
+            if (rasterization.cull_mode != current_rasterization.cull_mode || needs_flip ||
+                reset_dynamic) {
+                cmdbuf.setCullModeEXT(
+                    PicaToVK::CullMode(rasterization.cull_mode, rasterization.flip_viewport));
+                cmdbuf.setFrontFaceEXT(PicaToVK::FrontFace(rasterization.cull_mode));
+            }
+
+            if (depth_stencil.depth_compare_op != current_depth_stencil.depth_compare_op ||
+                reset_dynamic) {
+                cmdbuf.setDepthCompareOpEXT(PicaToVK::CompareFunc(depth_stencil.depth_compare_op));
+            }
+
+            if (depth_stencil.depth_test_enable != current_depth_stencil.depth_test_enable ||
+                reset_dynamic) {
+                cmdbuf.setDepthTestEnableEXT(depth_stencil.depth_test_enable);
+            }
+
+            if (depth_stencil.depth_write_enable != current_depth_stencil.depth_write_enable ||
+                reset_dynamic) {
+                cmdbuf.setDepthWriteEnableEXT(depth_stencil.depth_write_enable);
+            }
+
+            if (rasterization.topology != current_rasterization.topology || reset_dynamic) {
+                cmdbuf.setPrimitiveTopologyEXT(PicaToVK::PrimitiveTopology(rasterization.topology));
+            }
+
+            if (depth_stencil.stencil_test_enable != current_depth_stencil.stencil_test_enable ||
+                reset_dynamic) {
+                cmdbuf.setStencilTestEnableEXT(depth_stencil.stencil_test_enable);
+            }
+
+            if (depth_stencil.stencil_fail_op != current_depth_stencil.stencil_fail_op ||
+                depth_stencil.stencil_pass_op != current_depth_stencil.stencil_pass_op ||
+                depth_stencil.stencil_depth_fail_op !=
+                    current_depth_stencil.stencil_depth_fail_op ||
+                depth_stencil.stencil_compare_op != current_depth_stencil.stencil_compare_op ||
+                reset_dynamic) {
+                cmdbuf.setStencilOpEXT(vk::StencilFaceFlagBits::eFrontAndBack,
+                                       PicaToVK::StencilOp(depth_stencil.stencil_fail_op),
+                                       PicaToVK::StencilOp(depth_stencil.stencil_pass_op),
+                                       PicaToVK::StencilOp(depth_stencil.stencil_depth_fail_op),
+                                       PicaToVK::CompareFunc(depth_stencil.stencil_compare_op));
+            }
+        }
+
+
+        if (instance.IsVertexInputDynamicStateSupported() &&
+            (std::memcmp(&vertex_layout, &current_vertex_layout, sizeof(VertexLayout)) != 0 ||
+             reset_dynamic)) {
+            const auto vertex_input = MakeVertexInputState(instance, vertex_layout);
+            cmdbuf.setVertexInputEXT(vertex_input.binding_count, vertex_input.bindings.data(),
+                                     vertex_input.attribute_count, vertex_input.attributes.data());
+        }
+        if (instance.IsDynamicBlendEquationSupported() &&
+            (blending.value != current_blending.value || reset_dynamic)) {
+            cmdbuf.setColorBlendEquationEXT(0, MakeBlendEquation(blending));
+        }
+        if (instance.IsDynamicColorWriteMaskSupported() &&
+            (write_mask != current_write_mask || reset_dynamic)) {
+            cmdbuf.setColorWriteMaskEXT(0, static_cast<vk::ColorComponentFlags>(write_mask));
         }
 
         cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, *pipeline_layout, 0,
@@ -789,8 +825,9 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
     auto res = curr_disk_cache->UseProgrammableVertexShader(regs, setup, layout);
 
     if (res.has_value()) {
-        current_shaders[ProgramType::VS] = (*res).second;
+        current_shaders[ProgramType::VS] = (*res).second.shader;
         shader_hashes[ProgramType::VS] = (*res).first;
+        vertex_program_id = (*res).second.program_id;
         return true;
     }
 
@@ -800,6 +837,7 @@ bool PipelineCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
 void PipelineCache::UseTrivialVertexShader() {
     current_shaders[ProgramType::VS] = &trivial_vertex_shader;
     shader_hashes[ProgramType::VS] = 0;
+    vertex_program_id = 0;
 }
 
 bool PipelineCache::UseFixedGeometryShader(const Pica::RegsInternal& regs) {
@@ -832,11 +870,15 @@ void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
 }
 
 void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,
-                                        bool& alpha_emulation) const {
+                                        bool& alpha_emulation, bool& destination_required) const {
     Pica::Shader::FramebufferConfig framebuffer_config{regs};
     framebuffer_config.ApplyProfile(profile);
     rgb_emulation = framebuffer_config.requested_rgb_blend.RequiresMinMaxEmulation();
     alpha_emulation = framebuffer_config.requested_alpha_blend.RequiresMinMaxEmulation();
+    destination_required = (rgb_emulation || alpha_emulation) &&
+        (profile.vk_disable_spirv_optimizer ||
+         framebuffer_config.requested_rgb_blend.NeedsDestinationColor() ||
+         framebuffer_config.requested_alpha_blend.NeedsDestinationColor());
 }
 
 bool PipelineCache::IsCacheValid(std::span<const u8> data) const {

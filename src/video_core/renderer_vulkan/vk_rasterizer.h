@@ -79,7 +79,7 @@ private:
     void SyncAndUploadLUTsLF();
 
     /// Syncs all enabled PICA texture units
-    void SyncTextureUnits(const Framebuffer* framebuffer);
+    void SyncTextureUnits(const Framebuffer* framebuffer, Common::Rectangle<u32> scissor);
 
     /// Syncs all utility textures in the fragment shader.
     void SyncUtilityTextures(const Framebuffer* framebuffer);
@@ -168,6 +168,7 @@ private:
     std::array<vk::Buffer, 16> vertex_buffers;
     VertexArrayInfo vertex_info;
     PipelineInfo pipeline_info{};
+    bool blend_destination_required = false;
 
     StreamBuffer stream_buffer;     ///< Vertex+Index buffer
     StreamBuffer uniform_buffer;    ///< Uniform buffer
@@ -187,6 +188,7 @@ private:
     u64 uniform_last_use_tick = 0;
 #endif
     bool async_shaders{false};
+    bool async_frame_dispatch{false};
     /// RewindBox: coverage of the next accelerated draw (PicaCore), taken by AccelerateDrawBatch.
     DrawCover draw_cover{};
     DrawCover pending_cover{};
