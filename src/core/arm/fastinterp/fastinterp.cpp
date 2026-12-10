@@ -791,47 +791,12 @@ chain:
 
     // Try to chain to the next block instead of returning to Run()
     if (chain_count < MAX_CHAINS) {
-        u32 next_pc = local_pc;
-
-        // Self-loop fast path: branch back to the same block (tight loops)
-        if (next_pc == block->start_pc) {
-            chain_count++;
-            block->exec_count++;
-            inst = block->instructions.data();
-            end = inst + block->inst_count;
-            if (inst < end) {
-                goto* dispatch_table[static_cast<size_t>(inst->opcode)];
-            }
-        }
-
-        // Fast path: use cached chain target if it matches
-        BasicBlock* next = block->chain_target;
-        if (next && next->start_pc == next_pc && next->IsThumb() == state_.thumb_mode) {
-            chain_count++;
-            block->exec_count++;
+        if (BasicBlock* next = cache_.LookupChain(*block, local_pc, state_.thumb_mode)) {
+            ++chain_count;
+            ++block->exec_count;
             block = next;
             inst = block->instructions.data();
-            end = inst + block->inst_count;
-            if (inst < end) {
-                goto* dispatch_table[static_cast<size_t>(inst->opcode)];
-            }
-        }
-
-        // Slow path: look up next block
-        // Only cache if we don't already have a chain_target (don't thrash on alternating branches)
-        next = cache_.Lookup(next_pc);
-        if (next && next->IsThumb() == state_.thumb_mode) {
-            if (!block->chain_target) {
-                block->chain_target = next; // Cache for next time
-            }
-            chain_count++;
-            block->exec_count++;
-            block = next;
-            inst = block->instructions.data();
-            end = inst + block->inst_count;
-            if (inst < end) {
-                goto* dispatch_table[static_cast<size_t>(inst->opcode)];
-            }
+            goto* dispatch_table[static_cast<size_t>(inst->opcode)];
         }
     }
 
