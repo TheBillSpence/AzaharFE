@@ -11,13 +11,13 @@
 **AzaharFE** is an open-source Nintendo 3DS CORE Front-End for iOS. My goal is to give iOS users a place to enjoy a library of titles with improvements to the original hardware, such as higher resolutions, and modern controllers. 
 The project continues the legacy of **Citra** and is actively developed by a community of contributors.
 
-*Azahar is not affiliated with or endorsed by Nintendo.*
+*AzaharFE is not affiliated with or endorsed by Nintendo.*
 
 # Installation
 
 ### iOS
 
-Azahar is available as a .IPA file.
+AzaharFE is available as a .IPA file.
 
 Download the latest release in your preferred format from the [Releases](https://github.com/TheBillSpence/AzaharFE/releases/tag/v1.0.0) page.
 
