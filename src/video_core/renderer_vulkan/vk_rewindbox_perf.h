@@ -95,6 +95,8 @@ struct Counters {
     u64 trimmed{};      ///< passes begun on the extent their draws reached before (not the whole area)
     u64 trim_pixels{};  ///< render-area pixels those passes did not load nor store
     u64 trim_splits{};  ///< trimmed passes ended because a draw reached beyond the extent
+    u64 hoisted_copies{}; ///< independent color copies moved before the open render pass
+    u64 aliased_eye_resolves{}; ///< duplicate top-screen framebuffer lookups avoided
     u64 hoisted_uploads{}; ///< uploads during a pass recorded in its prologue (pass kept open)
     u64 hoisted_inits{};   ///< new surfaces during a pass initialised in its prologue
     u64 held_chunks{};     ///< full command chunks held back while a prologue was open

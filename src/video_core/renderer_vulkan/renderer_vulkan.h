@@ -127,6 +127,8 @@ private:
 private:
     u64 rb_perf_frames{};
     u64 rb_perf_start_ns{};
+    s64 rb_perf_guest_start_us{};
+    u64 rb_perf_game_start{};
     u64 rb_perf_last_ns{};
     /// CPU time of the emulation thread at the previous frame (RewindBoxPerf::ThreadCpuNs).
     u64 rb_perf_last_cpu_ns{};

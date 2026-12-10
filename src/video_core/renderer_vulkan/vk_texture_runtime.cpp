@@ -576,8 +576,27 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     if (whole_dest && PropagateClear(source, dest, copies[0].src_level, copies[0].src_layer)) {
         return true;
     }
-    NoteTransferSplit(source);
-    renderpass_cache.EndRendering();
+    // A pure color copy between images not used by the open pass can run in its
+    // prologue. The original order of prologue commands is preserved. Never move
+    // copies involving pending clears, stencil, multisampling or self copies.
+    bool hoistable = false;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    hoistable = instance.GetVendorID() == 0x106B &&
+                source.Image() != dest.Image() && !source.IsCustom() && !dest.IsCustom() &&
+                source.sample_count == 1 && dest.sample_count == 1 &&
+                source.Aspect() == vk::ImageAspectFlagBits::eColor &&
+                dest.Aspect() == vk::ImageAspectFlagBits::eColor &&
+                source.traits.native == dest.traits.native &&
+                !scheduler.IsBeforeRecordPending() &&
+                renderpass_cache.CanHoist(source.Image()) &&
+                renderpass_cache.CanHoist(dest.Image()) &&
+                renderpass_cache.CanHoist(source.Image(Type::Base)) &&
+                renderpass_cache.CanHoist(dest.Image(Type::Base));
+#endif
+    if (!hoistable) {
+        NoteTransferSplit(source);
+        renderpass_cache.EndRendering();
+    }
     RewindBoxPerf::counters.copies++;
 
     const RecordParams params = {
@@ -613,11 +632,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
         };
     });
 
-    if (whole_dest) {
-        DiscardOverwrittenClear(source, dest, params.aspect);
-    }
-    ResolveClears({&source, &dest});
-    scheduler.RecordIndependent([params, copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
+    auto record_copy = [params, copies = std::move(vk_copies)](vk::CommandBuffer cmdbuf) {
         const bool self_copy = params.src_image == params.dst_image;
         const vk::ImageLayout new_src_layout =
             self_copy ? vk::ImageLayout::eGeneral : vk::ImageLayout::eTransferSrcOptimal;
@@ -677,8 +692,21 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
 
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
-    });
-
+    };
+    if (hoistable && scheduler.AppendToPrologue(record_copy)) {
+        ++RewindBoxPerf::counters.hoisted_copies;
+        return true;
+    }
+    if (hoistable) {
+        // Explicit dispatch may have already executed the prologue.
+        NoteTransferSplit(source);
+        renderpass_cache.EndRendering();
+    }
+    if (whole_dest) {
+        DiscardOverwrittenClear(source, dest, params.aspect);
+    }
+    ResolveClears({&source, &dest});
+    scheduler.RecordIndependent(std::move(record_copy));
     return true;
 }
 

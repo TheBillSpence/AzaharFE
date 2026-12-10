@@ -13,6 +13,8 @@
 #include "common/microprofile.h"
 #include "common/settings.h"
 #include "core/core.h"
+#include "core/core_timing.h"
+#include "core/perf_stats.h"
 #include "core/frontend/emu_window.h"
 #include "video_core/gpu.h"
 #include "video_core/pica/pica_core.h"
@@ -182,6 +184,26 @@ void RendererVulkan::PrepareRendertarget() {
             continue;
         }
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        // LoadFBToScreenInfo falls back to the left eye if either right address
+        // is zero. If the selected addresses alias, the format, extent, stride
+        // and cache lookup are identical. Share only the sampled view and UVs,
+        // never the owning TextureInfo (each owns its own allocation).
+        if (i == 1) {
+            const PAddr left = framebuffer.active_fb == 0 ? framebuffer.address_left1
+                                                          : framebuffer.address_left2;
+            const PAddr right = framebuffer.active_fb == 0 ? framebuffer.address_right1
+                                                           : framebuffer.address_right2;
+            if (left != 0 && screen_infos[0].image_view &&
+                (framebuffer.address_right1 == 0 || framebuffer.address_right2 == 0 ||
+                 left == right)) {
+                screen_infos[1].image_view = screen_infos[0].image_view;
+                screen_infos[1].texcoords = screen_infos[0].texcoords;
+                ++RewindBoxPerf::counters.aliased_eye_resolves;
+                continue;
+            }
+        }
+#endif
         if (texture.width != framebuffer.width || texture.height != framebuffer.height ||
             texture.format != framebuffer.color_format) {
             ConfigureFramebufferTexture(texture, framebuffer);
@@ -1228,6 +1250,8 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
     if (rb_perf_start_ns == 0 || scale != rb_perf_scale ||
         layout.width != rb_perf_width || layout.height != rb_perf_height) {
         rb_perf_start_ns = rb_perf_last_ns = now;
+        rb_perf_guest_start_us = system.CoreTiming().GetGlobalTimeUs().count();
+        rb_perf_game_start = system.perf_stats->GetGameFrameCount();
         rb_perf_scale = scale;
         rb_perf_width = layout.width;
         rb_perf_height = layout.height;
@@ -1366,6 +1390,20 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              static_cast<double>(pipeline_ns) / 1e6, static_cast<double>(pipeline_wait) / 1e6,
              per_frame(c.cover_color), per_frame(c.cover_depth), per_frame(c.cover_stencil),
              per_frame(c.cover_pixels) / 1e6);
+    const s64 guest_now_us = system.CoreTiming().GetGlobalTimeUs().count();
+    const u64 game_now = system.perf_stats->GetGameFrameCount();
+    const bool valid_speed = seconds > 0.0 && guest_now_us >= rb_perf_guest_start_us &&
+                             game_now >= rb_perf_game_start;
+    LOG_INFO(Render_Vulkan,
+             "[rb-perf] azahar speed valid={} speed_pct={:.1f} vblank_fps={:.1f} "
+             "game_fps={:.1f} hoisted_copies={:.2f} aliased_eye_resolves={:.2f}",
+             valid_speed,
+             valid_speed ? (guest_now_us - rb_perf_guest_start_us) / (seconds * 1e4) : 0.0,
+             seconds > 0.0 ? frames / seconds : 0.0,
+             valid_speed ? (game_now - rb_perf_game_start) / seconds : 0.0,
+             per_frame(c.hoisted_copies), per_frame(c.aliased_eye_resolves));
+    rb_perf_guest_start_us = guest_now_us;
+    rb_perf_game_start = game_now;
     RewindBoxPerf::counters = {};
     rb_perf_frames = 0;
     rb_perf_frame_us.clear();
