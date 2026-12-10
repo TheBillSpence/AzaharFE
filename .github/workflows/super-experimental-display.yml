@@ -52,6 +52,11 @@ jobs:
             "$RUNNER_TEMP/options.o" -framework Foundation -framework GameController -framework CoreGraphics -o "$RUNNER_TEMP/apple-input-test"
           "$RUNNER_TEMP/apple-input-test"
 
+      - name: Test FastInterp condition flags
+        run: |
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/fastinterp_flags.cpp -o "$RUNNER_TEMP/fastinterp-flags"
+          "$RUNNER_TEMP/fastinterp-flags"
+
       - name: Test save transfer round trip and backup safety
         run: |
           # Match the app: Objective-C implementation and Objective-C++ caller.
