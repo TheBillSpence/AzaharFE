@@ -12,13 +12,13 @@
 #include <mutex>
 #include <string>
 #include <string_view>
-#include <vector>
 #include "citra_libretro/environment.h"
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_perf_profile.h"
 #include "core/arm/dynarmic/ios_jit_budget.h"
 #include "core/arm/dynarmic/ios_jit_microbench.h"
 #include "core/arm/dynarmic/ios_jit_optimizations.h"
+#include "core/arm/dynarmic/ios_jit_run_registry.h"
 #endif
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/optimization_flags.h>
@@ -116,7 +116,7 @@ static void FlightBudget() {
                   gAzaharJITBudgetCap);
 }
 
-static std::atomic<std::uint64_t> gJITActive{0}, gJITEntered{0}, gJITReturned{0};
+static IOSJitRunRegistry<Dynarmic::A32::Jit> gJITRuns;
 static std::atomic<std::uint64_t> gJITLastCore{0}, gJITLastPC{0};
 static std::atomic<std::uint64_t> gJITCompiled{0}, gJITCleared{0};
 static std::atomic<std::uint64_t> gJITCacheUsed{0}, gJITCacheCapacity{0};
@@ -138,9 +138,7 @@ extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_status(std
                                                                              std::size_t count) {
     if (!values || count < 9)
         return false;
-    values[0] = gJITActive.load(std::memory_order_relaxed);
-    values[1] = gJITEntered.load(std::memory_order_relaxed);
-    values[2] = gJITReturned.load(std::memory_order_relaxed);
+    gJITRuns.ReadCounters(values);
     values[3] = gJITLastCore.load(std::memory_order_relaxed);
     values[4] = gJITLastPC.load(std::memory_order_relaxed);
     values[5] = gJITCompiled.load(std::memory_order_relaxed);
@@ -159,11 +157,6 @@ static bool AzaharVideoStarted() {
     return true;
 }
 
-// AzaharFE run registry: active JITs are registered without holding the
-// mutex during generated code. HaltExecution only requests a safe exit.
-static std::mutex gAzaharJITRunMutex;
-// At most a handful of CPUs run concurrently. Reuse the registry's storage across slices.
-static std::vector<Dynarmic::A32::Jit*> gAzaharActiveJITs;
 class AzaharScopedJITRun final {
 public:
     explicit AzaharScopedJITRun(Dynarmic::A32::Jit* current, unsigned core = 0, u32 pc = 0)
@@ -172,17 +165,10 @@ public:
         gAzaharJITProfileRun = AzaharProfile::Enabled();
         gJITLastCore.store(core, std::memory_order_relaxed);
         gJITLastPC.store(pc, std::memory_order_relaxed);
-        gJITEntered.fetch_add(1, std::memory_order_relaxed);
-        gJITActive.fetch_add(1, std::memory_order_relaxed);
-        std::lock_guard<std::mutex> lock(gAzaharJITRunMutex);
-        gAzaharActiveJITs.push_back(current);
+        gJITRuns.Enter(current);
     }
     ~AzaharScopedJITRun() {
-        std::lock_guard<std::mutex> lock(gAzaharJITRunMutex);
-        const auto entry = std::find(gAzaharActiveJITs.begin(), gAzaharActiveJITs.end(), current);
-        gAzaharActiveJITs.erase(entry);
-        gJITActive.fetch_sub(1, std::memory_order_relaxed);
-        gJITReturned.fetch_add(1, std::memory_order_relaxed);
+        gJITRuns.Leave(current);
         gAzaharJITProfileRun = previous_profile;
         FlightJit(core, pc, false);
     }
@@ -196,13 +182,7 @@ private:
     u32 pc;
 };
 void AzaharRequestRunningJITToHalt() {
-    unsigned active = 0;
-    {
-        std::lock_guard<std::mutex> lock(gAzaharJITRunMutex);
-        active = static_cast<unsigned>(gAzaharActiveJITs.size());
-        for (auto* running : gAzaharActiveJITs)
-            running->HaltExecution();
-    }
+    const auto active = static_cast<unsigned>(gJITRuns.HaltAll());
     // Report after releasing the lock (frontend callback acquires ObjC locks).
     char message[128];
     std::snprintf(message, sizeof(message), "JIT27TRACE host halt request delivered active_jits=%u",
@@ -521,8 +501,9 @@ ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_,
         gAzaharJITHyper.store(false, std::memory_order_relaxed);
         gAzaharJITFullRunStarted.store(false, std::memory_order_relaxed);
         gAzaharVideoStarted.store(false, std::memory_order_relaxed);
-        for (auto* value : {&gJITActive, &gJITEntered, &gJITReturned, &gJITLastCore, &gJITLastPC,
-                            &gJITCompiled, &gJITCleared, &gJITCacheUsed, &gJITCacheCapacity}) {
+        gJITRuns.ResetCounters();
+        for (auto* value : {&gJITLastCore, &gJITLastPC, &gJITCompiled, &gJITCleared,
+                            &gJITCacheUsed, &gJITCacheCapacity}) {
             value->store(0, std::memory_order_relaxed);
         }
     }
@@ -549,16 +530,15 @@ void ARM_Dynarmic::Run() {
     // Keep the selected page table alive and exclude cross-thread remaps until
     // native execution returns. Same-thread SVC/memory callbacks are recursive.
     auto fastmem_page_table = current_page_table;
-    auto fastmem_lock = fastmem_page_table ? fastmem_page_table->LockIOSFastmem()
+    std::size_t groups = 0;
+    auto fastmem_lock = fastmem_page_table ? fastmem_page_table->LockAndSyncIOSFastmem(groups)
                                            : std::unique_lock<std::recursive_mutex>{};
-    if (current_page_table) {
-        if (const auto groups = current_page_table->SyncIOSFastmem()) {
-            char message[120];
-            std::snprintf(message, sizeof(message),
-                          "JIT27TRACE fastmem alias coverage: %zu host groups (%zu KiB)", groups,
-                          groups * 16);
-            LibRetro::DisplayMessage(message);
-        }
+    if (groups) {
+        char message[120];
+        std::snprintf(message, sizeof(message),
+                      "JIT27TRACE fastmem alias coverage: %zu host groups (%zu KiB)", groups,
+                      groups * 16);
+        LibRetro::DisplayMessage(message);
     }
 #endif
     AzaharScopedJITRun active_jit{jit, GetID(), GetPC()};
@@ -566,7 +546,8 @@ void ARM_Dynarmic::Run() {
     if (gAzaharJITTurboStartup.load(std::memory_order_relaxed)) {
         // Experimental direct startup: maintain timer limits and the JIT halt
         // bridge. Only the obsolete instruction-by-instruction probes are skipped.
-        const bool first_run = !gAzaharJITFullRunStarted.exchange(true, std::memory_order_relaxed);
+        const bool first_run = !gAzaharJITBudgetActive &&
+                               !gAzaharJITFullRunStarted.exchange(true, std::memory_order_relaxed);
         gAzaharJITBudgetActive = true;
         const bool video_started = AzaharVideoStarted();
         gAzaharJITBudgetCap = gAzaharJITHyper.load(std::memory_order_relaxed)
@@ -733,16 +714,15 @@ void ARM_Dynarmic::Step() {
     // Keep the selected page table alive and exclude cross-thread remaps until
     // native execution returns. Same-thread SVC/memory callbacks are recursive.
     auto fastmem_page_table = current_page_table;
-    auto fastmem_lock = fastmem_page_table ? fastmem_page_table->LockIOSFastmem()
+    std::size_t groups = 0;
+    auto fastmem_lock = fastmem_page_table ? fastmem_page_table->LockAndSyncIOSFastmem(groups)
                                            : std::unique_lock<std::recursive_mutex>{};
-    if (current_page_table) {
-        if (const auto groups = current_page_table->SyncIOSFastmem()) {
-            char message[120];
-            std::snprintf(message, sizeof(message),
-                          "JIT27TRACE fastmem alias coverage: %zu host groups (%zu KiB)", groups,
-                          groups * 16);
-            LibRetro::DisplayMessage(message);
-        }
+    if (groups) {
+        char message[120];
+        std::snprintf(message, sizeof(message),
+                      "JIT27TRACE fastmem alias coverage: %zu host groups (%zu KiB)", groups,
+                      groups * 16);
+        LibRetro::DisplayMessage(message);
     }
 #endif
     AzaharScopedJITRun active_step{jit, GetID(), GetPC()};

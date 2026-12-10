@@ -65,6 +65,11 @@ jobs:
           xcrun clang++ -framework Foundation "$RUNNER_TEMP/save-test.o" "$RUNNER_TEMP/save-transfer.o" -o "$RUNNER_TEMP/save-test"
           "$RUNNER_TEMP/save-test"
 
+      - name: Test concurrent JIT registration and halt requests
+        run: |
+          xcrun clang++ -std=c++17 -O2 -pthread -Isrc tools/ios-input-tests/jit_registry.cpp -o "$RUNNER_TEMP/jit-registry"
+          "$RUNNER_TEMP/jit-registry"
+
       - name: Test terminal GPU failure latch and diagnostics
         run: |
           xcrun clang++ -std=c++17 -O2 -pthread -Iios-app/AzaharIOS -Isrc tools/ios-input-tests/jit_pool.cpp -o "$RUNNER_TEMP/jit-pool-test"

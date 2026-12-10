@@ -154,13 +154,18 @@ struct PageTable {
         return false;
     }
 
-    std::size_t SyncIOSFastmem() {
+    // Return the same lock used for synchronization to the JIT caller.
+    // It must remain held until the slice returns, including on fallback.
+    [[nodiscard]] std::unique_lock<std::recursive_mutex> LockAndSyncIOSFastmem(
+        std::size_t& groups) {
         auto lock = LockIOSFastmem();
         if (pointers.fastmem) {
             pointers.fastmem->Sync(pointers.raw);
-            return pointers.fastmem->TakeFirstCoverageReport();
+            groups = pointers.fastmem->TakeFirstCoverageReport();
+        } else {
+            groups = 0;
         }
-        return 0;
+        return lock;
     }
 #endif
 
