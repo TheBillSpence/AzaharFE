@@ -14,8 +14,12 @@ class FeedbackSnapshot {
 public:
     using Rect = Common::Rectangle<u32>;
 
-    bool Tracking() const { return tick != 0; }
-    void Reset() { tick = 0; }
+    bool Tracking() const {
+        return tick != 0;
+    }
+    void Reset() {
+        tick = 0;
+    }
 
     void Copied(u64 version) {
         tick = version;
@@ -23,8 +27,8 @@ public:
     }
 
     void AfterDraw(u64 before, u64 after, Rect bounds) {
-        if (!Tracking() || tick != before || after != before + 1 ||
-            bounds.right < bounds.left || bounds.top < bounds.bottom) {
+        if (!Tracking() || tick != before || after != before + 1 || bounds.right < bounds.left ||
+            bounds.top < bounds.bottom) {
             Reset();
             return;
         }
