@@ -607,7 +607,8 @@ struct BasicBlock {
 
     // Chain target for block chaining (kept in the header so the chain fast
     // path and the other hot header fields share a cache line)
-    BasicBlock* chain_target; // Next block for chaining
+    BasicBlock* chain_target;
+    BasicBlock* alternate_target; // Other exit of a conditional branch
 
     // Decoded instructions (inline for cache locality)
     std::array<DecodedInst, MAX_BLOCK_SIZE> instructions;

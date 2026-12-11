@@ -41,7 +41,8 @@ public:
         tags_.fill(INVALID_TAG);
         for (auto& block : blocks_) {
             block.inst_count = 0;
-            block.chain_target = nullptr; // Prevent dangling pointers
+            block.chain_target = nullptr;
+            block.alternate_target = nullptr;
         }
         std::memset(lru_state_.data(), 0, lru_state_.size());
     }
@@ -61,6 +62,7 @@ public:
                 tags_[i] = INVALID_TAG;
                 blocks_[i].inst_count = 0;
                 blocks_[i].chain_target = nullptr;
+                blocks_[i].alternate_target = nullptr;
             }
         }
     }
@@ -77,6 +79,32 @@ public:
             }
         }
         return nullptr;
+    }
+
+    // A slot can be invalidated or reused while another block still points
+    // to it. Validate every edge, including mode switches back to the same PC.
+    BasicBlock* LookupChain(BasicBlock& source, u32 pc, bool thumb) {
+        if (source.start_pc == pc) {
+            return source.inst_count && source.IsThumb() == thumb ? &source : nullptr;
+        }
+        const auto matches = [pc, thumb](const BasicBlock* target) {
+            return target && target->start_pc == pc && target->inst_count &&
+                   target->IsThumb() == thumb;
+        };
+        if (matches(source.chain_target)) {
+            return source.chain_target;
+        }
+        if (matches(source.alternate_target)) {
+            return source.alternate_target;
+        }
+        BasicBlock* next = Lookup(pc);
+        if (!next || !next->inst_count || next->IsThumb() != thumb) {
+            return nullptr;
+        }
+        // Keep both exits warm. Replace the older link on a third destination.
+        source.alternate_target = source.chain_target;
+        source.chain_target = next;
+        return next;
     }
 
     /// Look up a block, allocating an LRU victim on miss; sets was_hit
@@ -103,6 +131,7 @@ public:
         block.exec_count = 0;
         block.flags = 0;
         block.chain_target = nullptr;
+        block.alternate_target = nullptr;
 
         UpdateLRU(set_idx, victim_way);
         return &block;
