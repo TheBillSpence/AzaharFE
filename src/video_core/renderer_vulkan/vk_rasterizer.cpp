@@ -986,6 +986,18 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         uniform_last_use_tick = uniform_tick;
     }
 #endif
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (succeeded && !shadow_rendering && framebuffer->color_id && framebuffer->color_level == 0) {
+        const auto id = framebuffer->color_id;
+        const auto& color = res_cache.GetSurface(id);
+        if (color.feedback_snapshot.Tracking()) {
+            const u64 before = color.ModificationTick();
+            fb_helper.InvalidateSurfaces();
+            auto& updated = res_cache.GetSurface(id);
+            updated.feedback_snapshot.AfterDraw(before, updated.ModificationTick(), scissor);
+        }
+    }
+#endif
     vertex_batch.clear();
     return succeeded;
 }

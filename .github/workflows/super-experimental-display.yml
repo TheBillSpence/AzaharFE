@@ -79,6 +79,11 @@ jobs:
           xcrun clang++ -std=c++20 -O2 -pthread -DIOS=1 -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
           "$RUNNER_TEMP/gpu-health"
 
+      - name: Test partial framebuffer feedback refresh
+        run: |
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-video-tests/feedback_snapshot.cpp -o "$RUNNER_TEMP/feedback-snapshot"
+          "$RUNNER_TEMP/feedback-snapshot"
+
       - name: Test raster workgroup
         run: |
           xcrun clang++ -std=c++20 -O2 -pthread -Isrc tools/ios-video-tests/raster_work.cpp -o "$RUNNER_TEMP/raster-work"

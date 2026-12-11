@@ -48,6 +48,7 @@ struct Counters {
     u64 retained{};     ///< render targets kept registered across a memory fill of all of them
     u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
     u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
+    u64 fb_guest_reused{}; ///< complete guest snapshots used without a transfer
     u64 fb_texture_requests{}; ///< guest texture feedback snapshots requested
     u64 fb_shared_blend{}; ///< blend snapshots reused from the last texture unit
     u64 stream_wait_calls{}; ///< stream-ring overlap requests not already completed

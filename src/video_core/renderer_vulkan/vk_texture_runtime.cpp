@@ -335,6 +335,7 @@ void TextureRuntime::WaitForResourceDestruction() {
 
 bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
                                  const VideoCore::TextureCopy& copy) {
+    dest.DiscardFeedbackSnapshot();
     const PixelFormat src_format = source.pixel_format;
     const PixelFormat dst_format = dest.pixel_format;
     ASSERT_MSG(src_format != dst_format, "Reinterpretation with the same format is invalid");
@@ -359,6 +360,7 @@ bool TextureRuntime::Reinterpret(Surface& source, Surface& dest,
 }
 
 bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClear& clear) {
+    surface.DiscardFeedbackSnapshot();
     RewindBoxPerf::counters.split_other += renderpass_cache.IsAnyRendering() ? 1 : 0;
     renderpass_cache.EndRendering();
 
@@ -565,6 +567,7 @@ void TextureRuntime::NoteTransferSplit(const Surface& source) {
 
 bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
                                   std::span<const VideoCore::TextureCopy> copies) {
+    dest.DiscardFeedbackSnapshot();
     // RewindBox: one copy that writes the whole first level of the destination.
     const bool whole_dest =
         copies.size() == 1 &&
@@ -759,6 +762,7 @@ void NoteBlitShape(std::string_view path, const Surface& source, const Surface& 
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
+    dest.DiscardFeedbackSnapshot();
     const auto& src = blit.src_rect;
     const auto& dst = blit.dst_rect;
     const u32 src_width = src.right > src.left ? src.right - src.left : src.left - src.right;
@@ -974,6 +978,7 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
 }
 
 void TextureRuntime::GenerateMipmaps(Surface& surface) {
+    surface.DiscardFeedbackSnapshot();
     if (VideoCore::IsCustomFormatCompressed(surface.custom_format)) {
         LOG_ERROR(Render_Vulkan, "Generating mipmaps for compressed formats unsupported!");
         return;
@@ -1192,6 +1197,7 @@ bool Surface::EnsureShaderStorage() {
     if (shader_storage || traits.native != vk::Format::eR8G8B8A8Unorm) {
         return false;
     }
+    DiscardFeedbackSnapshot();
     shader_storage = true;
     runtime.NoteShaderStorage(addr, width, height);
     if (!handles[Type::Base]) {
@@ -1460,6 +1466,7 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceBase& surface
 
 void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
                      const VideoCore::StagingData& staging) {
+    DiscardFeedbackSnapshot();
     RewindBoxPerf::counters.uploads++;
     RewindBoxPerf::counters.upload_bytes += staging.size;
     // RewindBox: during a game render pass, an upload of a color texture that no draw of the pass
@@ -1594,6 +1601,7 @@ void Surface::Upload(const VideoCore::BufferTextureCopy& upload,
 }
 
 void Surface::UploadCustom(const VideoCore::Material* material, u32 level) {
+    DiscardFeedbackSnapshot();
     const u32 width = material->width;
     const u32 height = material->height;
     const auto color = material->textures[0];
@@ -1756,6 +1764,7 @@ void Surface::Download(const VideoCore::BufferTextureCopy& download,
 }
 
 void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
+    DiscardFeedbackSnapshot();
     // RewindBox: the same usage as the base image (storage and R32 views for shadow maps only).
     const vk::ImageCreateFlags flags = ImageFlags(shader_storage);
     const bool need_format_list = shader_storage && instance.IsImageFormatListSupported();
@@ -1870,6 +1879,7 @@ vk::ImageView Surface::CopyImageView(
     auto& copy_handle = handles[Type::Copy];
     vk::ImageLayout copy_layout = vk::ImageLayout::eGeneral;
     if (!copy_handle) {
+        DiscardFeedbackSnapshot();
         vk::ImageCreateFlags flags{};
         if (texture_type == VideoCore::TextureType::CubeMap) {
             flags |= vk::ImageCreateFlagBits::eCubeCompatible;
@@ -1881,8 +1891,6 @@ vk::ImageView Surface::CopyImageView(
                            false);
         copy_layout = vk::ImageLayout::eUndefined;
     }
-
-    runtime.renderpass_cache.EndRendering();
 
     const RecordParams params = {
         .aspect = Aspect(),
@@ -1896,6 +1904,28 @@ vk::ImageView Surface::CopyImageView(
     const u32 height = GetScaledHeight();
     u32 copy_x = 0, copy_y = 0, copy_width = width, copy_height = height;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+    const bool track_guest_snapshot = !blend_rect && instance.GetVendorID() == 0x106B &&
+                                      levels == 1 && sample_count == 1 && !IsCustom() &&
+                                      !HasShaderStorage() && !is_storage &&
+                                      texture_type != VideoCore::TextureType::CubeMap &&
+                                      Aspect() == vk::ImageAspectFlagBits::eColor;
+    if (track_guest_snapshot) {
+        const auto area = feedback_snapshot.RefreshArea(ModificationTick(), {0, height, width, 0});
+        if (area.left == area.right || area.bottom == area.top) {
+            if (RewindBoxPerf::Enabled()) {
+                ++RewindBoxPerf::counters.fb_guest_reused;
+                RewindBoxPerf::counters.fb_full_pixels += u64{width} * height;
+            }
+            return copy_handle.image_views[ViewType::Sample];
+        }
+        copy_x = area.left;
+        copy_y = area.bottom;
+        copy_width = area.right - area.left;
+        copy_height = area.top - area.bottom;
+    } else {
+        // The blend path may update only its scissor in this same copy image.
+        feedback_snapshot.Reset();
+    }
     // Keep existing full-size image/view and synchronization. Only reduce
     // the transfer extent for single-level, single-sample ordinary color
     // targets with an in-bounds nonempty scissor. The shader only reads
@@ -1926,6 +1956,7 @@ vk::ImageView Surface::CopyImageView(
                 u64{std::max(width >> level, 1u)} * std::max(height >> level, 1u);
         }
     }
+    runtime.renderpass_cache.EndRendering();
     runtime.ResolveClears({this});
     scheduler.RecordIndependent([params, copy_layout, levels = this->levels,
                                  copy_x, copy_y, copy_width,
@@ -2007,6 +2038,11 @@ vk::ImageView Surface::CopyImageView(
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
     });
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (track_guest_snapshot) {
+        feedback_snapshot.Copied(ModificationTick());
+    }
+#endif
     return copy_handle.image_views[ViewType::Sample];
 }
 
