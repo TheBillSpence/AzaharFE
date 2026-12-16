@@ -1361,6 +1361,14 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              per_frame(c.fb_blend_elided), per_frame(c.fb_partial_copies), per_frame(c.fb_copy_pixels) / 1e6,
              per_frame(c.fb_full_pixels) / 1e6,
              per_frame(c.fb_full_pixels - c.fb_copy_pixels) / 1e6, per_frame(c.fb_guest_reused));
+    if (c.channel_requests) {
+        LOG_INFO(Render_Vulkan,
+                 "[rb-perf] azahar channels frames={} requests={:.2f} subset={:.2f} "
+                 "control_copies={:.2f} actual_copies={:.2f} control_mpx={:.3f} actual_mpx={:.3f}",
+                 rb_perf_frames, per_frame(c.channel_requests), per_frame(c.channel_subset),
+                 per_frame(c.channel_control_copies), per_frame(c.channel_actual_copies),
+                 per_frame(c.channel_control_pixels) / 1e6, per_frame(c.channel_actual_pixels) / 1e6);
+    }
     LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar waits frames={} stream_calls={:.2f} stream_cached={:.2f} "
              "stream_ms={:.3f} backpressure_calls={:.2f} backpressure_ms={:.3f} "

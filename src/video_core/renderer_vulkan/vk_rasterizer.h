@@ -187,6 +187,7 @@ private:
     std::array<std::size_t, 3> uniform_watches{};
     bool uniforms_initialized = false;
     u64 uniform_last_use_tick = 0;
+    bool channel_reuse = false;
 #endif
     bool async_shaders{false};
     bool async_frame_dispatch{false};

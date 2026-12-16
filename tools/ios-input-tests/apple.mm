@@ -24,6 +24,12 @@ int main() {
         AZSetValue(@"AzaharShaderPrecompile", nil, game);
         assert([AZLaunchOptions(game)[@"AzaharShaderPrecompile"] isEqual:@"on"]);
         assert([AZLaunchOptions(game)[@"AzaharAsyncShaders"] isEqual:@"off"]);
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"AzaharChannelReuse"];
+        assert([AZLaunchOptions(game)[@"AzaharChannelReuse"] isEqual:@"off"]);
+        AZSetValue(@"AzaharChannelReuse", @"on", game);
+        assert([AZLaunchOptions(game)[@"AzaharChannelReuse"] isEqual:@"on"]);
+        assert([AZLaunchOptions(nil)[@"AzaharChannelReuse"] isEqual:@"off"]);
+        AZSetValue(@"AzaharChannelReuse", nil, game);
         AZSetValue(@"citra_use_disk_shader_cache", @"disabled", game);
         assert([AZLaunchOptions(game)[@"citra_use_disk_shader_cache"] isEqual:@"disabled"]);
         AZSetValue(@"citra_use_disk_shader_cache", nil, game);

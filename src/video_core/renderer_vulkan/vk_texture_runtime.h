@@ -292,7 +292,8 @@ public:
     // A blend-only snapshot may request a bounded level-zero pixel rectangle.
     // Callers sampling arbitrary coordinates must leave it unset.
     vk::ImageView CopyImageView(
-        std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt) noexcept;
+        std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt,
+        std::optional<u32> channel_reads = std::nullopt) noexcept;
 
     /// Returns the framebuffer view of the surface image
     vk::ImageView FramebufferView() noexcept {

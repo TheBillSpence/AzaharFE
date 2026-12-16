@@ -113,7 +113,7 @@ static NSURL *AZSupportURL(BOOL *live) {
     if (section == 1)
         return @[@"AzaharJITPreset", @"citra_graphics_api", @"citra_resolution_factor",
                  @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
-                 @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache"];
+                 @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache", @"AzaharChannelReuse"];
     return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
@@ -271,6 +271,7 @@ static NSURL *AZSupportURL(BOOL *live) {
                 [key isEqual:@"AzaharSoftwareRasterizer"] ? @"Optimized uses a dedicated raster workgroup, runs small triangles inline and rejects safe hidden pixels before shading. Reference retains the previous dispatch and pixel path. Reopen the game to apply." :
                 [key isEqual:@"citra_use_disk_shader_cache"] ? @"Vulkan: store and reload encountered shaders and pipeline descriptions. Keep this enabled for faster repeat launches. Software rendering does not use this cache." :
                 [key isEqual:@"AzaharShaderPrecompile"] ? @"On: finish building previously cached Vulkan pipelines before gameplay, with a progress bar. Off: load the shader cache but build pipelines on demand. Requires Vulkan and the shader disk cache. New shaders still compile during gameplay. Reopen the game to apply." :
+                [key isEqual:@"AzaharChannelReuse"] ? @"Experimental. Reuse saved colour or transparency when a game reads back part of the image it is drawing. Reopen the game to apply. Turn this off if colours or effects look wrong." :
                 [key isEqual:@"AzaharVulkanReadback"] ? @"Pipelined readback polls three persistent staging buffers instead of blocking each frame. Synchronous preserves the compatibility path. Reopen the game to apply." :
                 [key isEqual:@"AzaharRebuildInterruptedCache"] ? @"If a previous shader cache load was interrupted, rebuild only that title’s Vulkan shader caches on launch. Does not delete saves. Off retains the existing recovery behavior." :
                  [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"Optional Vulkan GPU shader specialization skips unused TEV operands and enables the existing GLSL-to-SPIR-V optimizer. Does not require StikDebug. May increase shader compilation time; off preserves the existing path. Reopen to apply." :

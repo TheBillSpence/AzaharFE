@@ -10,6 +10,7 @@
 #include "common/settings.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/environment.h"
+#include "video_core/renderer_vulkan/feedback_channels.h"
 #endif
 #include "core/core.h"
 #include "core/loader/loader.h"
@@ -111,6 +112,9 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
       async_shaders{Settings::values.async_shader_compilation.GetValue()} {
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+    channel_reuse = instance.GetVendorID() == 0x106B &&
+                    LibRetro::FetchVariable("AzaharChannelReuse", "off") == "on";
+    LOG_INFO(Render_Vulkan, "Framebuffer channel reuse enabled={}", channel_reuse);
     // Opt in via the existing split presentation setting.
     async_frame_dispatch = LibRetro::FetchVariable("AzaharPresentation", "metal_sync") ==
                            "metal_split";
@@ -1006,7 +1010,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             const u64 before = color.ModificationTick();
             fb_helper.InvalidateSurfaces();
             auto& updated = res_cache.GetSurface(id);
-            updated.feedback_snapshot.AfterDraw(before, updated.ModificationTick(), scissor);
+            const u32 writes = channel_reuse ? pipeline_info.GetFinalColorWriteMask(instance) : 15;
+            updated.feedback_snapshot.AfterDraw(before, updated.ModificationTick(), scissor, writes);
         }
     }
 #endif
@@ -1136,8 +1141,21 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         NoteBound(surface);
         const vk::ImageView color_view = framebuffer->ImageView(SurfaceType::Color);
         const bool is_feedback_loop = color_view == surface.FramebufferView();
+        std::optional<u32> reads;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        if (is_feedback_loop && channel_reuse) {
+            // A blend sharing the final sampler must see all destination components.
+            // Even fallback draws must repair damage deferred by previous draws.
+            reads = 15;
+            if (!blend_destination_required && !Settings::values.custom_textures.GetValue() &&
+                !Settings::values.dump_textures.GetValue()) {
+                reads = FeedbackReads(regs, texture_index,
+                                      pipeline_info.GetFinalColorWriteMask(instance));
+            }
+        }
+#endif
         const vk::ImageView texture_view =
-            is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
+            is_feedback_loop ? surface.CopyImageView(std::nullopt, reads) : surface.ImageView();
         texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         if (is_feedback_loop) {

@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT]
+    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT, experiment/channel-reuse]
 
 # Avoid spending scarce macOS runners compiling superseded iPhone builds.
 # Preserve the already queued #8 stability baseline once, then coalesce later builds.
@@ -180,6 +180,13 @@ jobs:
         run: |
           git -c 'url.https://github.com/.insteadOf=git@github.com:' \
             submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: Test framebuffer channel reuse and copy regions
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++20 -O2 -Isrc -Iexternals/boost -Iexternals/fmt/include -Iexternals/xxHash \
+            tools/ios-video-tests/feedback_channels.cpp -o "$RUNNER_TEMP/feedback-channels"
+          "$RUNNER_TEMP/feedback-channels"
 
       - name: Test Vulkan texture dependencies and uniform reuse
         run: |
