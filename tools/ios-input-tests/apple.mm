@@ -30,6 +30,21 @@ int main() {
         assert([AZLaunchOptions(game)[@"AzaharChannelReuse"] isEqual:@"on"]);
         assert([AZLaunchOptions(nil)[@"AzaharChannelReuse"] isEqual:@"off"]);
         AZSetValue(@"AzaharChannelReuse", nil, game);
+        for (NSString *key in @[@"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharFrameReuse"]) {
+            [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
+            AZSetValue(key, nil, game);
+            NSDictionary *baseOptions = AZLaunchOptions(game);
+            assert([baseOptions[key] isEqual:@"off"]);
+            assert(AZOptionTitle(key).length);
+            AZSetValue(key, @"on", game);
+            assert([AZLaunchOptions(game)[key] isEqual:@"on"]);
+            assert([AZLaunchOptions(nil)[key] isEqual:@"off"]);
+            assert(AZLaunchOptionsRequireRestart(baseOptions, AZLaunchOptions(game)));
+        }
+        for (NSString *key in @[@"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharFrameReuse"]) {
+            assert([AZLaunchOptions(game)[key] isEqual:@"on"]);
+            AZSetValue(key, nil, game);
+        }
         AZSetValue(@"citra_use_disk_shader_cache", @"disabled", game);
         assert([AZLaunchOptions(game)[@"citra_use_disk_shader_cache"] isEqual:@"disabled"]);
         AZSetValue(@"citra_use_disk_shader_cache", nil, game);

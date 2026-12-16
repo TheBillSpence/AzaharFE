@@ -112,6 +112,7 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
       async_shaders{Settings::values.async_shader_compilation.GetValue()} {
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+    runtime.reuse_transfers = LibRetro::FetchVariable("AzaharFrameReuse", "off") == "on";
     channel_reuse = instance.GetVendorID() == 0x106B &&
                     LibRetro::FetchVariable("AzaharChannelReuse", "off") == "on";
     LOG_INFO(Render_Vulkan, "Framebuffer channel reuse enabled={}", channel_reuse);
@@ -188,6 +189,9 @@ RasterizerVulkan::~RasterizerVulkan() = default;
 
 void RasterizerVulkan::TickFrame() {
     frame_counter++;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    ++runtime.transfer_frame;
+#endif
     if (async_frame_dispatch && !Settings::values.custom_textures.GetValue()) {
         // Submit in order; completion ticks guard cache retirement, and
         // queue/submission limits still provide bounded backpressure.

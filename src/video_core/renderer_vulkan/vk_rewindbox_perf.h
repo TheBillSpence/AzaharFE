@@ -21,6 +21,12 @@ namespace Vulkan::RewindBoxPerf {
 /// frontend copies the lines carrying "[rb-perf]" into its session journal, so a device test
 /// shows where the time of a frame goes at a high internal resolution.
 struct Counters {
+    u64 compiled_runs{};
+    u64 replayed_writes{};
+    u64 screen_pairs{};
+    u64 reuse_candidates{};
+    u64 reuse_transfers{};
+    u64 reuse_pixels{};
     u64 passes{};       ///< render passes begun (draws, blits, conversions)
     u64 folded{};       ///< deferred clears a render pass took as its load operation
     u64 flushed{};      ///< deferred clears recorded as separate clear commands

@@ -322,7 +322,20 @@ bool RasterizerCache<T>::AccelerateTextureCopy(const Pica::DisplayTransferConfig
         .dst_offset = {dst_rect.left, dst_rect.bottom},
         .extent = {src_rect.GetWidth(), src_rect.GetHeight()},
     };
-    runtime.CopyTextures(src_surface, dst_surface, texture_copy);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if constexpr (requires { runtime.reuse_transfers; }) {
+        const TextureBlit shape = {
+            .src_level = texture_copy.src_level,
+            .dst_level = texture_copy.dst_level,
+            .src_rect = src_rect,
+            .dst_rect = dst_rect,
+        };
+        runtime.Transfer(src_surface, dst_surface, shape, &texture_copy);
+    } else
+#endif
+    {
+        runtime.CopyTextures(src_surface, dst_surface, texture_copy);
+    }
 
     InvalidateRegion(dst_params.addr, dst_params.size, dst_surface_id);
     return true;
@@ -394,7 +407,14 @@ bool RasterizerCache<T>::AccelerateDisplayTransfer(const Pica::DisplayTransferCo
         .src_rect = src_rect,
         .dst_rect = dst_rect,
     };
-    runtime.BlitTextures(src_surface, dst_surface, texture_blit);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if constexpr (requires { runtime.reuse_transfers; }) {
+        runtime.Transfer(src_surface, dst_surface, texture_blit, nullptr);
+    } else
+#endif
+    {
+        runtime.BlitTextures(src_surface, dst_surface, texture_blit);
+    }
 
     InvalidateRegion(dst_params.addr, dst_params.size, dst_surface_id);
     return true;

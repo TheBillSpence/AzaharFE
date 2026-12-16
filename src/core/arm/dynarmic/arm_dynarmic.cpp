@@ -16,6 +16,7 @@
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_perf_profile.h"
 #include "core/arm/dynarmic/ios_jit_budget.h"
+#include "core/arm/dynarmic/ios_leaf_ir.h"
 #include "core/arm/dynarmic/ios_jit_microbench.h"
 #include "core/arm/dynarmic/ios_jit_optimizations.h"
 #include "core/arm/dynarmic/ios_jit_run_registry.h"
@@ -196,6 +197,28 @@ public:
     explicit DynarmicUserCallbacks(ARM_Dynarmic& parent)
         : parent(parent), svc_context(parent.system), memory(parent.memory) {}
     ~DynarmicUserCallbacks() = default;
+
+#ifdef IOS
+    const bool native_leaves = LibRetro::FetchVariable("AzaharNativeLeaves", "off") == "on";
+    unsigned translated_leaves{};
+
+    bool PreCodeReadHook(bool thumb, VAddr pc, Dynarmic::A32::IREmitter& ir) override {
+        if (thumb || !native_leaves) return true;
+        const auto table = memory.GetCurrentPageTable();
+        if (!table) return true;
+        const auto words = Core::NativeLeaf::Emit(ir, *this, pc, table->GetPointerArray()[pc >> 12]);
+        if (!words) return true;
+        ++translated_leaves;
+        if ((translated_leaves & (translated_leaves - 1)) == 0) {
+            char message[128];
+            std::snprintf(message, sizeof(message),
+                          "[rb-perf] native leaves core=%u translated=%u last_words=%u",
+                          parent.GetID(), translated_leaves, words);
+            LibRetro::DisplayMessage(message);
+        }
+        return false;
+    }
+#endif
 
     std::optional<std::uint32_t> MemoryReadCode(VAddr vaddr) override {
 #ifdef IOS

@@ -761,6 +761,51 @@ void NoteBlitShape(std::string_view path, const Surface& source, const Surface& 
 
 } // Anonymous namespace
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+// Only guest texture copies and display transfers enter here. Internal cache
+// repairs, scaling, feedback and mip generation still run unconditionally.
+void TextureRuntime::Transfer(Surface& source, Surface& dest, const VideoCore::TextureBlit& shape,
+                              const VideoCore::TextureCopy* copy) {
+    const auto execute = [&] {
+        return copy ? CopyTextures(source, dest, *copy) : BlitTextures(source, dest, shape);
+    };
+    const auto& src = shape.src_rect;
+    const auto& dst = shape.dst_rect;
+    const auto plain = [](const Surface& s) {
+        return s.sample_count == 1 && s.levels == 1 && !s.IsCustom() && !s.is_storage &&
+               !s.HasShaderStorage() && !True(s.flags & VideoCore::SurfaceFlagBits::ShadowSource) &&
+               s.Aspect() == vk::ImageAspectFlagBits::eColor &&
+               s.texture_type != VideoCore::TextureType::CubeMap;
+    };
+    if (!reuse_transfers || !plain(source) || !plain(dest) ||
+        source.Image() == dest.Image() || source.Overlaps(dest.addr, dest.size) ||
+        shape.src_level || shape.src_layer || dst.right <= dst.left || dst.top <= dst.bottom ||
+        !CoversWholeImage(dest, shape.dst_level, shape.dst_layer, dst.left, dst.bottom,
+                          dst.right - dst.left, dst.top - dst.bottom) ||
+        src.GetWidth() != dst.GetWidth() || src.GetHeight() != dst.GetHeight() ||
+        std::max(src.left, src.right) > source.GetScaledWidth() ||
+        std::max(src.top, src.bottom) > source.GetScaledHeight() ||
+        !source.IsRegionValid(source.GetInterval()) ||
+        renderpass_cache.FindDeferredClear(source.Image()) ||
+        renderpass_cache.FindDeferredClear(dest.Image())) {
+        execute();
+        return;
+    }
+    ++RewindBoxPerf::counters.reuse_candidates;
+    if (!source.transfer_serial) source.transfer_serial = ++next_transfer_serial;
+    const TransferHistory::Input key{source.transfer_serial, source.ModificationTick(),
+                                     src.left, src.top, src.right, src.bottom, copy != nullptr};
+    if (dest.transfer_history.Matches(key, dest.ModificationTick(), transfer_frame) &&
+        dest.IsRegionValid(dest.GetInterval())) {
+        ++RewindBoxPerf::counters.reuse_transfers;
+        RewindBoxPerf::counters.reuse_pixels += u64{dst.GetWidth()} * dst.GetHeight();
+    } else if (!execute()) {
+        return;
+    }
+    dest.transfer_history.Remember(key, dest.ModificationTick(), transfer_frame);
+}
+#endif
+
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
     dest.DiscardFeedbackSnapshot();

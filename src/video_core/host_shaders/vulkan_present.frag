@@ -6,6 +6,9 @@
 #extension GL_ARB_separate_shader_objects : enable
 
 layout (location = 0) in vec2 frag_tex_coord;
+#ifdef AZAHAR_FRAME_PAIR
+layout (location = 1) flat in int frag_screen;
+#endif
 layout (location = 0) out vec4 color;
 
 layout (push_constant, std140) uniform DrawInfo {
@@ -36,5 +39,15 @@ vec4 GetScreen(int screen_id) {
 }
 
 void main() {
+#ifdef AZAHAR_FRAME_PAIR
+    // Fixed descriptor indices also work on devices lacking nonuniform indexing.
+    // Presentation samplers have only level zero and equal min/mag filters.
+    switch (frag_screen) {
+    case 0: color = textureLod(screen_textures[0], frag_tex_coord, 0.0); break;
+    case 1: color = textureLod(screen_textures[1], frag_tex_coord, 0.0); break;
+    default: color = textureLod(screen_textures[2], frag_tex_coord, 0.0); break;
+    }
+#else
     color = GetScreen(screen_id_l);
+#endif
 }

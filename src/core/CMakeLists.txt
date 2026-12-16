@@ -563,6 +563,10 @@ if ("x86_64" IN_LIST ARCHITECTURE OR "arm64" IN_LIST ARCHITECTURE)
         arm/dynarmic/arm_tick_counts.h
     )
     target_link_libraries(citra_core PRIVATE dynarmic)
+    if(IOS OR CMAKE_SYSTEM_NAME STREQUAL "iOS")
+        # The leaf emitter uses Dynarmic internal IR headers and its private dependencies.
+        target_sources(dynarmic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/arm/dynarmic/ios_leaf_ir.cpp")
+    endif()
 endif()
 
 # FastInterp's dispatch loop requires GCC/Clang computed goto; MSVC builds

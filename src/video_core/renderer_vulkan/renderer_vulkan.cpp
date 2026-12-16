@@ -19,6 +19,10 @@
 #include "video_core/gpu.h"
 #include "video_core/pica/pica_core.h"
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
+#include "video_core/renderer_vulkan/ios_frame_pair.h"
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/environment.h"
+#endif
 #include "video_core/renderer_vulkan/vk_memory_util.h"
 #include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -150,6 +154,7 @@ RendererVulkan::~RendererVulkan() {
     device.waitIdle();
 
     device.destroyShaderModule(present_vertex_shader);
+    if (pair_vertex_shader) device.destroyShaderModule(pair_vertex_shader);
     for (u32 i = 0; i < PRESENT_PIPELINES; i++) {
         device.destroyPipeline(present_pipelines[i]);
         device.destroyShaderModule(present_shaders[i]);
@@ -344,8 +349,16 @@ void RendererVulkan::CompileShaders() {
         instance.IsImageArrayDynamicIndexSupported() ? "#define ARRAY_DYNAMIC_INDEX" : "";
     present_vertex_shader =
         Compile(HostShaders::VULKAN_PRESENT_VERT, vk::ShaderStageFlagBits::eVertex, device);
+    constexpr std::string_view pair_define = "#define AZAHAR_FRAME_PAIR";
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (LibRetro::FetchVariable("AzaharFrameCompiler", "off") == "on") {
+        pair_vertex_shader = Compile(HostShaders::VULKAN_PRESENT_VERT,
+                                     vk::ShaderStageFlagBits::eVertex, device, pair_define);
+    }
+#endif
     present_shaders[0] = Compile(HostShaders::VULKAN_PRESENT_FRAG,
-                                 vk::ShaderStageFlagBits::eFragment, device, preamble);
+                                 vk::ShaderStageFlagBits::eFragment, device,
+                                 pair_vertex_shader ? pair_define : preamble);
     present_shaders[1] = Compile(HostShaders::VULKAN_PRESENT_ANAGLYPH_FRAG,
                                  vk::ShaderStageFlagBits::eFragment, device, preamble);
     present_shaders[2] = Compile(HostShaders::VULKAN_PRESENT_INTERLACED_FRAG,
@@ -499,7 +512,7 @@ void RendererVulkan::BuildPipelines() {
         const std::array shader_stages = {
             vk::PipelineShaderStageCreateInfo{
                 .stage = vk::ShaderStageFlagBits::eVertex,
-                .module = present_vertex_shader,
+                .module = i == 0 && pair_vertex_shader ? pair_vertex_shader : present_vertex_shader,
                 .pName = "main",
             },
             vk::PipelineShaderStageCreateInfo{
@@ -847,13 +860,15 @@ void RendererVulkan::DrawSingleScreen(u32 screen_id, float x, float y, float w, 
     std::memcpy(data, vertices.data(), size);
     vertex_buffer.Commit(size);
 
-    const u32 scale_factor = GetResolutionScaleFactor();
-    draw_info.i_resolution =
-        Common::MakeVec(static_cast<f32>(screen_info.texture.width * scale_factor),
-                        static_cast<f32>(screen_info.texture.height * scale_factor),
-                        1.0f / static_cast<f32>(screen_info.texture.width * scale_factor),
-                        1.0f / static_cast<f32>(screen_info.texture.height * scale_factor));
-    draw_info.o_resolution = Common::MakeVec(h, w, 1.0f / h, 1.0f / w);
+    if (draw_info.layer < 2) {
+        const u32 scale_factor = GetResolutionScaleFactor();
+        draw_info.i_resolution =
+            Common::MakeVec(static_cast<f32>(screen_info.texture.width * scale_factor),
+                            static_cast<f32>(screen_info.texture.height * scale_factor),
+                            1.0f / static_cast<f32>(screen_info.texture.width * scale_factor),
+                            1.0f / static_cast<f32>(screen_info.texture.height * scale_factor));
+        draw_info.o_resolution = Common::MakeVec(h, w, 1.0f / h, 1.0f / w);
+    }
     draw_info.screen_id_l = screen_id;
 
     scheduler.Record([this, offset = offset, info = draw_info](vk::CommandBuffer cmdbuf) {
@@ -862,8 +877,14 @@ void RendererVulkan::DrawSingleScreen(u32 screen_id, float x, float y, float w, 
                              vk::ShaderStageFlagBits::eFragment | vk::ShaderStageFlagBits::eVertex,
                              0, sizeof(info), &info);
 
-        cmdbuf.bindVertexBuffers(0, vertex_buffer.Handle(), {0});
-        cmdbuf.draw(4, 1, first_vertex, 0);
+        if (info.layer >= 2) {
+            // Keep gl_VertexIndex relative to the quad regardless of ring-buffer offset.
+            cmdbuf.bindVertexBuffers(0, vertex_buffer.Handle(), {vk::DeviceSize{offset}});
+            cmdbuf.draw(4, 2, 0, 0);
+        } else {
+            cmdbuf.bindVertexBuffers(0, vertex_buffer.Handle(), {0});
+            cmdbuf.draw(4, 1, first_vertex, 0);
+        }
     });
 }
 
@@ -1085,7 +1106,21 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
     // Apply the initial default opacity value; Needed to avoid flickering
     ApplySecondLayerOpacity(1.0f);
 
-    if (!Settings::values.swap_screen.GetValue()) {
+    if (pair_vertex_shader && current_pipeline == 0 &&
+        layout.render_3d_mode == Settings::StereoRenderOption::Off && CanPairScreens(layout)) {
+        // The normal mono shader has two unused vec4 slots. Pass the second
+        // rectangle and UV bounds there and reuse the first quad's draw.
+        const auto& uv = screen_infos[2].texcoords;
+        draw_info.i_resolution = Common::MakeVec(static_cast<float>(bottom_screen.left),
+                                                static_cast<float>(bottom_screen.top),
+                                                static_cast<float>(bottom_screen.right),
+                                                static_cast<float>(bottom_screen.bottom));
+        draw_info.o_resolution = Common::MakeVec(uv.bottom, uv.left, uv.top, uv.right);
+        draw_info.layer = layout.is_rotated ? 2 : 3;
+        DrawTopScreen(layout, top_screen);
+        draw_info.layer = 0;
+        ++RewindBoxPerf::counters.screen_pairs;
+    } else if (!Settings::values.swap_screen.GetValue()) {
         DrawTopScreen(layout, top_screen);
         draw_info.layer = 0;
         if (layout.bottom_opacity < 1) {
@@ -1361,6 +1396,13 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              per_frame(c.fb_blend_elided), per_frame(c.fb_partial_copies), per_frame(c.fb_copy_pixels) / 1e6,
              per_frame(c.fb_full_pixels) / 1e6,
              per_frame(c.fb_full_pixels - c.fb_copy_pixels) / 1e6, per_frame(c.fb_guest_reused));
+    if (c.compiled_runs || c.replayed_writes || c.screen_pairs || c.reuse_candidates) {
+        LOG_INFO(Render_Vulkan,
+                 "[rb-perf] azahar experiments frames={} plans={} replayed_writes={} "
+                 "paired_frames={} transfer_candidates={} reused_transfers={} reused_pixels={}",
+                 rb_perf_frames, c.compiled_runs, c.replayed_writes, c.screen_pairs,
+                 c.reuse_candidates, c.reuse_transfers, c.reuse_pixels);
+    }
     if (c.channel_requests) {
         LOG_INFO(Render_Vulkan,
                  "[rb-perf] azahar channels frames={} requests={:.2f} subset={:.2f} "

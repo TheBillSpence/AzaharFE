@@ -17,6 +17,7 @@
 #include <dynarmic/interface/exclusive_monitor.h>
 #include <dynarmic/interface/optimization_flags.h>
 #include "../../src/core/arm/dynarmic/ios_jit_budget.h"
+#include "../../src/core/arm/dynarmic/ios_leaf_ir.h"
 #include "../../src/core/arm/dynarmic/ios_jit_optimizations.h"
 
 namespace {
@@ -85,6 +86,14 @@ public:
     u32 last_svc = 0;
     Dynarmic::A32::Jit* halt_at_svc = nullptr;
     bool unexpected_exception = false;
+    bool native_leaf = false;
+    unsigned translated = 0;
+    bool PreCodeReadHook(bool thumb, u32 pc, Dynarmic::A32::IREmitter& ir) override {
+        if (!native_leaf || thumb || pc >= kMemorySize) return true;
+        if (!Core::NativeLeaf::Emit(ir, *this, pc, memory.bytes.data() + (pc & ~4095u))) return true;
+        ++translated;
+        return false;
+    }
 
     std::optional<u32> MemoryReadCode(u32 address) override {
         if (address > kMemorySize - 4) {
@@ -285,6 +294,48 @@ void TestSVC() {
     Require(env.svc_calls == 1, "SVC callback executed more than once");
     std::cout << "PASS SVC 0x21 host-call safe-exit and resumed execution\n";
 }
+void TestNativeLeaf() {
+    Environment reference, experiment;
+    experiment.native_leaf = true;
+    Dynarmic::A32::Jit slow(ConservativeConfig(reference)), fast(ConservativeConfig(experiment));
+    const u32 ret = kCode + 0x100;
+    const auto run = [&](Environment& env, Dynarmic::A32::Jit& cpu, u32 a, u32 b, bool step) {
+        env.memory.Write32(kCode, a);
+        env.memory.Write32(kCode + 4, b);
+        env.memory.Write32(kCode + 8, 0xe12fff1e);
+        env.memory.Write32(ret, 0xeafffffe);
+        cpu.InvalidateCacheRange(kCode + 4, 4);
+        InitCPU(cpu);
+        cpu.Regs()[0] = 0xffffff80;
+        cpu.Regs()[14] = ret;
+        cpu.SetCpsr(0xb0000010);
+        env.ticks_charged = 0;
+        env.ticks_left = step ? 1 : 3;
+        if (step) cpu.Step();
+        else cpu.Run();
+    };
+    const auto check = [&](u32 a, u32 b, bool expect, bool step = false) {
+        const auto before = experiment.translated;
+        run(reference, slow, a, b, step);
+        run(experiment, fast, a, b, step);
+        Require(experiment.translated == before + unsigned(expect), "leaf match/fallback");
+        Require(slow.Regs() == fast.Regs() && slow.Cpsr() == fast.Cpsr(), "leaf state mismatch");
+        Require(fast.Regs()[15] == (step ? kCode + 4 : ret), "leaf return address mismatch");
+        Require(experiment.ticks_charged == reference.ticks_charged &&
+                !experiment.unexpected_exception && !experiment.memory.out_of_bounds,
+                "leaf tick or memory mismatch");
+    };
+    check(0xe2800003, 0xe2400001, true);
+    check(0xe2800003, 0xe2400006, true); // interior word invalidated
+    check(0xe2800003, 0xe2400006, false, true);
+    check(0xe1a00c00, 0xe1a00c40, true);
+    check(0xe1a00800, 0xe1a00820, true);
+    check(0xe3a000ff, 0xe3800cff, true);
+    check(0xe2200005, 0xe2200007, true);
+    check(0xe2900003, 0xe2400001, false); // flag-setting ADD
+    std::cout << "PASS native leaf parity, invalidation, flags, stepping and ticks\n";
+}
+
 void TestInvalidate() {
     Environment env;
     env.memory.Write32(kCode, 0xE3A00001);      // mov r0, #1
@@ -754,7 +805,8 @@ int main(int argc, char** argv) {
 #endif
         Require(argc == 2, "usage: azahar_jit_harness parity|budget|svc|invalidate|parity_long|budget_stress|step_run|svc_chain|invalidate_stress|exclusive|opt_linked|opt_fast|opt_turbo|opt_direct|microbench");
         const std::string name{argv[1]};
-        if (name == "parity") TestParity();
+        if (name == "native_leaf") TestNativeLeaf();
+        else if (name == "parity") TestParity();
         else if (name == "budget") TestBudget();
         else if (name == "svc") TestSVC();
         else if (name == "invalidate") TestInvalidate();

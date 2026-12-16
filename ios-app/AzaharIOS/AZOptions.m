@@ -5,7 +5,9 @@ NSArray<NSString *> *AZOptionKeys(void) {
              @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"citra_graphics_api", @"citra_resolution_factor",
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
-             @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharChannelReuse", @"AzaharVulkanReadback", @"AzaharPresentation",
+             @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharChannelReuse",
+             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharFrameReuse",
+             @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
 NSString *AZOptionTitle(NSString *key) {
@@ -24,6 +26,9 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharAsyncShaders":@"Async shader compilation",
              @"AzaharVulkanShaderOptimize":@"Vulkan GPU shader specialization",
              @"AzaharChannelReuse":@"Vulkan channel reuse",
+             @"AzaharFrameCompiler":@"Frame compilation",
+             @"AzaharNativeLeaves":@"Native game functions",
+             @"AzaharFrameReuse":@"Cross-frame reuse",
              @"AzaharVulkanReadback":@"Vulkan framebuffer readback",
              @"AzaharPresentation":@"Vulkan presentation", @"AzaharLandscapeLayout":@"Landscape layout",
              @"AzaharTouchSize":@"Touchscreen size", @"AzaharDisplayAspect":@"Display aspect ratio",
@@ -36,7 +41,8 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharJITSpeed"]) return @[@"fast", @"fastmem", @"fastmemfp", @"hyper", @"hyperfp", @"turbo", @"direct", @"linked", @"safe"];
     if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharVulkanShaderOptimize"] || [key isEqual:@"AzaharRebuildInterruptedCache"]) return @[@"off", @"on"];
     if ([key isEqual:@"citra_use_disk_shader_cache"]) return @[@"enabled", @"disabled"];
-    if ([key isEqual:@"AzaharChannelReuse"]) return @[@"off", @"on"];
+    if ([key isEqual:@"AzaharChannelReuse"] || [key isEqual:@"AzaharFrameCompiler"] ||
+        [key isEqual:@"AzaharNativeLeaves"] || [key isEqual:@"AzaharFrameReuse"]) return @[@"off", @"on"];
     if ([key isEqual:@"AzaharShaderPrecompile"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharPresentation"]) return @[@"metal", @"metal_split", @"metal_sync", @"readback"];
     if ([key isEqual:@"AzaharLandscapeLayout"]) return @[@"corner", @"stacked", @"top_only"];

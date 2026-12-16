@@ -159,6 +159,7 @@ private:
     std::array<vk::ShaderModule, PRESENT_PIPELINES> present_shaders;
     std::array<vk::Sampler, 2> present_samplers;
     vk::ShaderModule present_vertex_shader;
+    vk::ShaderModule pair_vertex_shader{};
     u32 current_pipeline = 0;
 
     std::array<ScreenInfo, 3> screen_infos{};
