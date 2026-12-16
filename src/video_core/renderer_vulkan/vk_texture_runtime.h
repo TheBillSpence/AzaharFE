@@ -13,6 +13,9 @@
 #include "video_core/rasterizer_cache/framebuffer_base.h"
 #include "video_core/rasterizer_cache/rasterizer_cache_base.h"
 #include "video_core/rasterizer_cache/surface_base.h"
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "video_core/renderer_vulkan/feedback_snapshot.h"
+#endif
 #include "video_core/renderer_vulkan/vk_blit_helper.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_stream_buffer.h"
@@ -372,6 +375,15 @@ public:
     vk::UniqueImageView depth_view;
     vk::UniqueImageView stencil_view;
     vk::UniqueImageView storage_view;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    FeedbackSnapshot feedback_snapshot;
+#endif
+    void DiscardFeedbackSnapshot() noexcept {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        feedback_snapshot.Reset();
+#endif
+    }
+
     bool is_framebuffer{};
     bool is_storage{};
     bool shader_storage{};

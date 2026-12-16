@@ -99,6 +99,9 @@ private:
     /// Lookups the lighting LUT at the provided lut_index
     [[nodiscard]] Id LookupLightingLUT(Id lut_index, Id index, Id delta);
 
+    /// Reuse a texture lookup in the straight-line lighting and TEV portion of main.
+    [[nodiscard]] Id SampleTexture(u32 unit);
+
     /// Returns the specified TEV stage source component(s)
     [[nodiscard]] Id GetSource(Pica::TexturingRegs::TevStageConfig::Source source, s32 index);
 
@@ -283,6 +286,7 @@ private:
     Id alpha_results_3{};
 
     Id sample_tex_unit_func[NUM_TEX_UNITS]{};
+    std::array<Id, NUM_TEX_UNITS> sampled_texels{};
     Id noise1d_table{};
     Id noise2d_table{};
     Id lut_offsets{};

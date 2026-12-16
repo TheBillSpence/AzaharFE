@@ -79,7 +79,8 @@ private:
     void SyncAndUploadLUTsLF();
 
     /// Syncs all enabled PICA texture units
-    void SyncTextureUnits(const Framebuffer* framebuffer, Common::Rectangle<u32> scissor);
+    void SyncTextureUnits(const Framebuffer* framebuffer, Common::Rectangle<u32> scissor,
+                          u32 sampled_units);
 
     /// Syncs all utility textures in the fragment shader.
     void SyncUtilityTextures(const Framebuffer* framebuffer);

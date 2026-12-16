@@ -426,6 +426,9 @@ static_assert(std::has_unique_object_representations_v<UserConfig>);
 struct FSConfig {
     explicit FSConfig(const Pica::RegsInternal& regs);
 
+    /// Normalize the optimized Vulkan shader key and return its required texture bindings.
+    [[nodiscard]] u32 PrepareVulkanTextures();
+
     [[nodiscard]] bool TevStageUpdatesCombinerBufferColor(u32 stage_index) const {
         return (stage_index < 4) && (texture.combiner_buffer_input & (1 << stage_index));
     }

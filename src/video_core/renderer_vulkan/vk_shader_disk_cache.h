@@ -14,6 +14,7 @@
 #include "common/thread_worker.h"
 #include "video_core/pica/shader_setup.h"
 #include "video_core/rasterizer_interface.h"
+#include "video_core/renderer_vulkan/ios_fragment_programs.h"
 #include "video_core/renderer_vulkan/vk_graphics_pipeline.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/shader/generator/pica_fs_config.h"
@@ -39,7 +40,7 @@ public:
     std::optional<std::pair<u64, VertexProgram>> UseProgrammableVertexShader(
         const Pica::RegsInternal& regs, Pica::ShaderSetup& setup, const VertexLayout& layout);
     std::optional<std::pair<u64, Shader* const>> UseFragmentShader(
-        const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user);
+        const Pica::Shader::FSConfig& fs_config, const Pica::Shader::UserConfig& user);
     std::optional<std::pair<u64, Shader* const>> UseFixedGeometryShader(
         const Pica::RegsInternal& regs);
 
@@ -361,6 +362,9 @@ private:
     std::unordered_set<u64> known_vertex_programs;
 
     std::unordered_map<u64, Shader> fragment_shaders;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    FragmentPrograms fragment_programs;
+#endif
 
     std::unordered_map<size_t, Shader> fixed_geometry_shaders;
     std::unordered_set<u64> known_geometry_shaders;

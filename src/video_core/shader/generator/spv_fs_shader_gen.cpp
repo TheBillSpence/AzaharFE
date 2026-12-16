@@ -22,13 +22,22 @@ FragmentModule::FragmentModule(const FSConfig& config_, const Profile& profile_)
     : Sirit::Module{SPIRV_VERSION_1_3}, config{config_}, profile{profile_},
       use_fragment_shader_barycentric{profile.has_fragment_shader_barycentric &&
                                       config.lighting.enable} {
+    u32 sampled_units = (1u << NUM_TEX_UNITS) - 1;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Disk regeneration can start from an older, unnormalized shader key.
+    if (!profile.vk_disable_spirv_optimizer) {
+        sampled_units = config.PrepareVulkanTextures();
+    }
+#endif
     config.ApplyProfile(profile_);
     replaces_depth = config.framebuffer.ReplacesDepth(profile.has_minus_one_to_one_range);
     DefineArithmeticTypes();
     DefineUniformStructs();
     DefineInterface();
     for (u32 i = 0; i < NUM_TEX_UNITS; i++) {
-        DefineTexSampler(i);
+        if (sampled_units & (1u << i)) {
+            DefineTexSampler(i);
+        }
     }
     DefineEntryPoint();
 }
@@ -50,7 +59,14 @@ void FragmentModule::Generate() {
     }
 
     // Append the scissor and depth tests
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (profile.vk_disable_spirv_optimizer || replaces_depth ||
+        config.texture.fog_mode == TexturingRegs::FogMode::Fog) {
+        WriteDepth();
+    }
+#else
     WriteDepth();
+#endif
     WriteScissor();
 
     // Write shader bytecode to emulate all enabled PICA lights
@@ -80,7 +96,15 @@ void FragmentModule::Generate() {
         break;
     }
 
+    // Every TEV stage already wrote a byte-rounded result scaled by 1, 2 or 4
+    // and saturated. Only fog can move it off the byte grid before output.
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const bool round_output = profile.vk_disable_spirv_optimizer ||
+                              config.texture.fog_mode == TexturingRegs::FogMode::Fog;
+    Id color = round_output ? Byteround(combiner_output, 4) : combiner_output;
+#else
     Id color{Byteround(combiner_output, 4)};
+#endif
     switch (config.framebuffer.logic_op) {
     case FramebufferRegs::LogicOp::Clear:
         color = ConstF32(0.f, 0.f, 0.f, 0.f);
@@ -235,8 +259,7 @@ void FragmentModule::WriteLighting() {
 
     // Compute fragment normals and tangents
     const auto perturbation = [&]() -> Id {
-        const Id texel{
-            OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[lighting.bump_selector])};
+        const Id texel{SampleTexture(lighting.bump_selector)};
         const Id texel_rgb{OpVectorShuffle(vec_ids.Get(3), texel, texel, 0, 1, 2)};
         const Id rgb_mul_two{OpVectorTimesScalar(vec_ids.Get(3), texel_rgb, ConstF32(2.f))};
         return OpFSub(vec_ids.Get(3), rgb_mul_two, ConstF32(1.f, 1.f, 1.f));
@@ -334,7 +357,7 @@ void FragmentModule::WriteLighting() {
 
     Id shadow{ConstF32(1.f, 1.f, 1.f, 1.f)};
     if (lighting.enable_shadow) {
-        shadow = OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[lighting.shadow_selector]);
+        shadow = SampleTexture(lighting.shadow_selector);
         if (lighting.shadow_invert) {
             shadow = OpFSub(vec_ids.Get(4), ConstF32(1.f, 1.f, 1.f, 1.f), shadow);
         }
@@ -1321,6 +1344,21 @@ Id FragmentModule::LookupLightingLUT(Id lut_index, Id index, Id delta) {
     return OpFma(f32_id, entry_g, delta, entry_r);
 }
 
+Id FragmentModule::SampleTexture(u32 unit) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Sampler functions have no arguments and use immutable fragment inputs. All calls
+    // here are after the scissor branch and before alpha testing, in one basic block.
+    if (!profile.vk_disable_spirv_optimizer) {
+        Id& texel = sampled_texels[unit];
+        if (!Sirit::ValidId(texel)) {
+            texel = OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[unit]);
+        }
+        return texel;
+    }
+#endif
+    return OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[unit]);
+}
+
 Id FragmentModule::GetSource(TevStageConfig::Source source, s32 index) {
     using Source = TevStageConfig::Source;
     switch (source) {
@@ -1331,13 +1369,13 @@ Id FragmentModule::GetSource(TevStageConfig::Source source, s32 index) {
     case Source::SecondaryFragmentColor:
         return secondary_fragment_color;
     case Source::Texture0:
-        return OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[0]);
+        return SampleTexture(0);
     case Source::Texture1:
-        return OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[1]);
+        return SampleTexture(1);
     case Source::Texture2:
-        return OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[2]);
+        return SampleTexture(2);
     case Source::Texture3:
-        return OpFunctionCall(vec_ids.Get(4), sample_tex_unit_func[3]);
+        return SampleTexture(3);
     case Source::PreviousBuffer:
         return combiner_buffer;
     case Source::Constant:

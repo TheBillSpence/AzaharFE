@@ -48,6 +48,17 @@ struct Counters {
     u64 retained{};     ///< render targets kept registered across a memory fill of all of them
     u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
     u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
+    u64 fb_guest_reused{}; ///< complete guest snapshots used without a transfer
+    u64 fb_texture_requests{}; ///< guest texture feedback snapshots requested
+    u64 fb_shared_blend{}; ///< blend snapshots reused from the last texture unit
+    u64 unused_textures{}; ///< enabled 2D units not read by the fragment shader
+    u64 uniform_wait_calls{}; ///< uniform subset of stream waits
+    u64 uniform_wait_ns{};
+    u64 stream_wait_calls{}; ///< stream-ring overlap requests not already completed
+    u64 stream_wait_ns{}; ///< inclusive scheduler wait time for stream-ring reuse
+    u64 stream_wait_cached{}; ///< overlap requests already known completed
+    u64 backpressure_calls{}; ///< outstanding-submission limit checks requiring a wait
+    u64 backpressure_ns{}; ///< inclusive submission gate and completion wait time
     u64 fb_blend_requests{}; ///< requested destination-color snapshots for min/max blending
     u64 fb_blend_elided{}; ///< min/max draws with no destination dependency
     u64 fb_partial_copies{}; ///< actual snapshots using less than a full target
@@ -88,6 +99,8 @@ struct Counters {
     u64 trimmed{};      ///< passes begun on the extent their draws reached before (not the whole area)
     u64 trim_pixels{};  ///< render-area pixels those passes did not load nor store
     u64 trim_splits{};  ///< trimmed passes ended because a draw reached beyond the extent
+    u64 hoisted_copies{}; ///< independent color copies moved before the open render pass
+    u64 aliased_eye_resolves{}; ///< duplicate top-screen framebuffer lookups avoided
     u64 hoisted_uploads{}; ///< uploads during a pass recorded in its prologue (pass kept open)
     u64 hoisted_inits{};   ///< new surfaces during a pass initialised in its prologue
     u64 held_chunks{};     ///< full command chunks held back while a prologue was open

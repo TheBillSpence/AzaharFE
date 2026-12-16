@@ -52,6 +52,11 @@ jobs:
             "$RUNNER_TEMP/options.o" -framework Foundation -framework GameController -framework CoreGraphics -o "$RUNNER_TEMP/apple-input-test"
           "$RUNNER_TEMP/apple-input-test"
 
+      - name: Test FastInterp condition flags
+        run: |
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/fastinterp_flags.cpp -o "$RUNNER_TEMP/fastinterp-flags"
+          "$RUNNER_TEMP/fastinterp-flags"
+
       - name: Test save transfer round trip and backup safety
         run: |
           # Match the app: Objective-C implementation and Objective-C++ caller.
@@ -59,6 +64,11 @@ jobs:
           xcrun clang++ -std=c++17 -fobjc-arc -Iios-app/AzaharIOS -x objective-c++ -c tools/ios-input-tests/saves.m -o "$RUNNER_TEMP/save-test.o"
           xcrun clang++ -framework Foundation "$RUNNER_TEMP/save-test.o" "$RUNNER_TEMP/save-transfer.o" -o "$RUNNER_TEMP/save-test"
           "$RUNNER_TEMP/save-test"
+
+      - name: Test concurrent JIT registration and halt requests
+        run: |
+          xcrun clang++ -std=c++17 -O2 -pthread -Isrc tools/ios-input-tests/jit_registry.cpp -o "$RUNNER_TEMP/jit-registry"
+          "$RUNNER_TEMP/jit-registry"
 
       - name: Test terminal GPU failure latch and diagnostics
         run: |
@@ -68,6 +78,11 @@ jobs:
           "$RUNNER_TEMP/flight-test"
           xcrun clang++ -std=c++20 -O2 -pthread -DIOS=1 -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
           "$RUNNER_TEMP/gpu-health"
+
+      - name: Test partial framebuffer feedback refresh
+        run: |
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-video-tests/feedback_snapshot.cpp -o "$RUNNER_TEMP/feedback-snapshot"
+          "$RUNNER_TEMP/feedback-snapshot"
 
       - name: Test raster workgroup
         run: |
@@ -165,6 +180,16 @@ jobs:
         run: |
           git -c 'url.https://github.com/.insteadOf=git@github.com:' \
             submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: Test Vulkan texture dependencies and uniform reuse
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-video-tests/uniform_upload.cpp -o "$RUNNER_TEMP/uniform-upload"
+          "$RUNNER_TEMP/uniform-upload"
+          xcrun clang++ -std=c++20 -O2 -Isrc -Iexternals/boost -Iexternals/fmt/include -Iexternals/xxHash \
+            tools/ios-video-tests/fragment_inputs.cpp src/video_core/shader/generator/pica_fs_config.cpp \
+            -o "$RUNNER_TEMP/fragment-inputs"
+          "$RUNNER_TEMP/fragment-inputs"
 
       - name: Patch LibreSSL syslog for iOS
         run: |

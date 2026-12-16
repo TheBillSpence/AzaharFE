@@ -25,6 +25,7 @@
 #include "video_core/texture/texture_decode.h"
 #ifdef IOS
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "video_core/renderer_vulkan/ios_uniform_upload.h"
 #endif
 
 namespace Vulkan {
@@ -687,9 +688,20 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         }
         return scissor;
     };
+    Pica::Shader::FSConfig fragment_config{regs};
+    u32 sampled_units = 0x7;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (pipeline_cache.OptimizeFragmentShaders()) {
+        const u32 required = fragment_config.PrepareVulkanTextures();
+        if (!Settings::values.custom_textures.GetValue() &&
+            !Settings::values.dump_textures.GetValue()) {
+            sampled_units = required;
+        }
+    }
+#endif
     const auto bind_textures = [&] {
         draw_bound.clear();
-        SyncTextureUnits(framebuffer, draw_scissor());
+        SyncTextureUnits(framebuffer, draw_scissor(), sampled_units);
         SyncUtilityTextures(framebuffer);
     };
     bind_textures();
@@ -748,7 +760,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     }
 
     // Sync and bind the shader
-    pipeline_cache.UseFragmentShader(regs, user_config);
+    pipeline_cache.UseFragmentShader(fragment_config, user_config);
     if (RewindBoxPerf::Enabled()) {
         // RewindBox: draw classes of the [rb-perf] line (pica_fs_config.h, ReplacesDepth).
         auto& c = RewindBoxPerf::counters;
@@ -986,6 +998,18 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         uniform_last_use_tick = uniform_tick;
     }
 #endif
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (succeeded && !shadow_rendering && framebuffer->color_id && framebuffer->color_level == 0) {
+        const auto id = framebuffer->color_id;
+        const auto& color = res_cache.GetSurface(id);
+        if (color.feedback_snapshot.Tracking()) {
+            const u64 before = color.ModificationTick();
+            fb_helper.InvalidateSurfaces();
+            auto& updated = res_cache.GetSurface(id);
+            updated.feedback_snapshot.AfterDraw(before, updated.ModificationTick(), scissor);
+        }
+    }
+#endif
     vertex_batch.clear();
     return succeeded;
 }
@@ -1029,20 +1053,28 @@ bool RasterizerVulkan::KeepsTargets() const {
 }
 
 void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
-                                        Common::Rectangle<u32> scissor) {
+                                        Common::Rectangle<u32> scissor, u32 sampled_units) {
     using TextureType = Pica::TexturingRegs::TextureConfig::TextureType;
 
     const auto pica_textures = regs.texturing.GetTextures();
     // RewindBox: the writes are collected, then bound by CommitSet (a new set, or the last one
     // when it holds the same descriptors).
     texture_writes.entries.clear();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const Surface* last_feedback_surface = nullptr;
+    vk::ImageView last_feedback_view{};
+#endif
 
     for (u32 texture_index = 0; texture_index < pica_textures.size(); ++texture_index) {
         const auto& texture = pica_textures[texture_index];
 
-        // If the texture unit is disabled bind a null surface to it
-        if (!texture.enabled) {
-            switch (texture.config.type.Value()) {
+        // A register can still point at the active framebuffer after TEV stopped
+        // reading it. Use the disabled binding without triggering a pass break or copy.
+        if (!texture.enabled || !(sampled_units & (1u << texture_index))) {
+            if (texture.enabled) {
+                ++RewindBoxPerf::counters.unused_textures;
+            }
+            switch (texture_index == 0 ? texture.config.type.Value() : TextureType::Texture2D) {
             case TextureType::TextureCube:
             case TextureType::ShadowCube: {
                 const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_CUBE_ID);
@@ -1107,6 +1139,17 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         const vk::ImageView texture_view =
             is_feedback_loop ? surface.CopyImageView() : surface.ImageView();
         texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        if (is_feedback_loop) {
+            ++RewindBoxPerf::counters.fb_texture_requests;
+            // Only reuse a full copy from the final unit: no later texture lookup can
+            // upload, migrate, or otherwise change the source before blend binding.
+            if (texture_index + 1 == pica_textures.size()) {
+                last_feedback_surface = &surface;
+                last_feedback_view = texture_view;
+            }
+        }
+#endif
     }
 
     if (!blend_destination_required &&
@@ -1123,9 +1166,18 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         const bool region_eligible = framebuffer->Samples() == 1 &&
                                      framebuffer->color_level == 0;
         RewindBoxPerf::counters.fb_blend_requests++;
-        texture_writes.Add(3, 0, color_surface.CopyImageView(
-                                    region_eligible ? std::optional{scissor} : std::nullopt),
-                           null_sampler.Handle());
+        vk::ImageView blend_view{};
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        if (last_feedback_surface == &color_surface && last_feedback_view) {
+            blend_view = last_feedback_view;
+            ++RewindBoxPerf::counters.fb_shared_blend;
+        }
+#endif
+        if (!blend_view) {
+            blend_view = color_surface.CopyImageView(
+                region_eligible ? std::optional{scissor} : std::nullopt);
+        }
+        texture_writes.Add(3, 0, blend_view, null_sampler.Handle());
         NoteBound(color_surface);
     }
     CommitSet(DescriptorHeapType::Texture, texture_writes, last_texture_set);
@@ -1456,10 +1508,10 @@ void RasterizerVulkan::SyncAndUploadLUTs() {
 void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
     const bool sync_vs_pica = accelerate_draw && pica.vs_setup.uniforms_dirty;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    const bool init = !uniforms_initialized;
-    const bool write_vs = vs_data_dirty || init;
-    const bool write_fs = fs_data_dirty || init;
-    const bool write_pica = sync_vs_pica || init;
+    const u64 upload_tick = scheduler.CurrentTick();
+    const auto [write_pica, write_vs, write_fs] =
+        UniformUploadPlan::ForDraw(uniforms_initialized, uniform_last_use_tick, upload_tick,
+                                   sync_vs_pica, vs_data_dirty, fs_data_dirty);
     if (!write_vs && !write_fs && !write_pica) {
         return;
     }
@@ -1506,9 +1558,9 @@ void RasterizerVulkan::UploadUniforms(bool accelerate_draw) {
         uniform_watches[2] = watch;
     }
     uniforms_initialized = true;
-    // New uploads already have the current tick; after recording the draw,
-    // refresh all live bindings even if the vertex upload forced a flush.
-    uniform_last_use_tick = 0;
+    // Every live binding is already protected through upload_tick. The post-draw
+    // check still extends their watches if Map or vertex setup caused a flush.
+    uniform_last_use_tick = upload_tick;
 #else
     if (!sync_vs_pica && !vs_data_dirty && !fs_data_dirty) {
         return;

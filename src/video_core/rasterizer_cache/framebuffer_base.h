@@ -119,6 +119,12 @@ public:
     }
 
     ~FramebufferHelper() {
+        InvalidateSurfaces();
+    }
+
+    // Complete the ordinary draw invalidations before inspecting the new
+    // surface version. The destructor handles early returns.
+    void InvalidateSurfaces() {
         if (!fb) {
             return;
         }
@@ -136,6 +142,7 @@ public:
         if (fb->depth_id) {
             invalidate(fb->depth_id, fb->depth_level);
         }
+        fb = nullptr;
     }
 
     // The old draw was not recorded; transfer invalidation ownership.

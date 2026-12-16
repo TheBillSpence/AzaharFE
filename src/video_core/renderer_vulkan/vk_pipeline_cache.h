@@ -105,7 +105,12 @@ public:
     void UseTrivialGeometryShader();
 
     /// Binds a fragment shader generated from PICA state
-    void UseFragmentShader(const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user);
+    void UseFragmentShader(const Pica::Shader::FSConfig& config,
+                           const Pica::Shader::UserConfig& user);
+
+    bool OptimizeFragmentShaders() const {
+        return !profile.vk_disable_spirv_optimizer;
+    }
 
     /// Queries which channels need min/max blend emulation in the fragment shader
     void QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rgb_emulation,

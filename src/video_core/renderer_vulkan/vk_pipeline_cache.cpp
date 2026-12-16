@@ -858,10 +858,10 @@ void PipelineCache::UseTrivialGeometryShader() {
     shader_hashes[ProgramType::GS] = 0;
 }
 
-void PipelineCache::UseFragmentShader(const Pica::RegsInternal& regs,
+void PipelineCache::UseFragmentShader(const Pica::Shader::FSConfig& config,
                                       const Pica::Shader::UserConfig& user) {
 
-    auto res = curr_disk_cache->UseFragmentShader(regs, user);
+    auto res = curr_disk_cache->UseFragmentShader(config, user);
 
     if (res.has_value()) {
         current_shaders[ProgramType::FS] = (*res).second;

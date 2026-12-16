@@ -241,4 +241,26 @@ inline bool CondPassed(u8 cond, u32 nzcv) {
     return (COND_LUT[cond] >> (nzcv >> 28)) & 1;
 }
 
+// Pending operations always store the result that determines N and Z.
+// Leave the operands intact so a later carry or overflow reader can still
+// compute the full flags, even across several conditional instructions.
+inline bool CheckLazyCondition(u8 cond, LazyFlags& flags) {
+    if (flags.op != FlagOp::None) {
+        switch (cond) {
+        case 0x0: // EQ
+            return flags.result == 0;
+        case 0x1: // NE
+            return flags.result != 0;
+        case 0x4: // MI
+            return (flags.result >> 31) != 0;
+        case 0x5: // PL
+            return (flags.result >> 31) == 0;
+        default:
+            flags.MaterializeSlow();
+            break;
+        }
+    }
+    return CondPassed(cond, flags.nzcv);
+}
+
 } // namespace Core::FastInterp

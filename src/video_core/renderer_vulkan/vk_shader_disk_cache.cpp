@@ -170,10 +170,17 @@ ShaderDiskCache::UseProgrammableVertexShader(
 }
 
 std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
-    const Pica::RegsInternal& regs, const Pica::Shader::UserConfig& user) {
+    const FSConfig& fs_config, const Pica::Shader::UserConfig& user) {
 
-    const FSConfig fs_config{regs};
     const auto fs_config_hash = fs_config.Hash();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const u64 stored = fragment_programs.Resolve(fs_config_hash);
+    if (stored != fs_config_hash) {
+        if (const auto it = fragment_shaders.find(stored); it != fragment_shaders.end()) {
+            return std::make_pair(stored, &it->second);
+        }
+    }
+#endif
     const auto [it, new_shader] = fragment_shaders.try_emplace(fs_config_hash, parent.instance);
     auto& shader = it->second;
 
@@ -1013,6 +1020,9 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
 
     auto cleanup_on_error = [&]() {
         fragment_shaders.clear();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        fragment_programs.Clear();
+#endif
         if (regenerate_file) {
             regenerate_file->SwitchMode(CacheFile::CacheOpMode::DELETE);
         }
@@ -1152,17 +1162,18 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
 
         LOG_DEBUG(Render_Vulkan, "Linking {:016X}.", offset.first);
 
-        if (fragment_shaders.find(offset.first) != fragment_shaders.end()) {
-            // SPIRV of config was already compiled, no need to regenerate
-            // it from the cache. This can only happen if we are not regenerating
-            // the cache.
-            LOG_DEBUG(Render_Vulkan, "    linked with existing SPIRV.");
+        const bool loaded = fragment_shaders.contains(offset.first);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        const bool normalize = parent.OptimizeFragmentShaders();
+#else
+        constexpr bool normalize = false;
+#endif
+        if (loaded && !normalize) {
             continue;
         }
 
-        // Cached SPIRV not found, need to recompile. Should only happen if
-        // we are regenerating the cache.
-
+        // Older caches used the raw register state. Validate the original ID first,
+        // then share a compiled program without changing IDs in either disk file.
         curr = fs_cache.ReadAt(offset.second);
         const FSConfigEntry* entry;
 
@@ -1175,6 +1186,20 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
         const auto fs_config_hash = entry->fs_config.Hash();
         if (curr.Id() != fs_config_hash) {
             LOG_ERROR(Render_Vulkan, "Unexpected FSConfig hash mismatch");
+            continue;
+        }
+
+        const auto link_program = [&] {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            if (normalize) {
+                auto config = entry->fs_config;
+                (void)config.PrepareVulkanTextures();
+                fragment_programs.Link(config.Hash(), fs_config_hash);
+            }
+#endif
+        };
+        if (loaded) {
+            link_program();
             continue;
         }
 
@@ -1210,6 +1235,7 @@ bool ShaderDiskCache::InitFSCache(const std::atomic_bool& stop_loading,
             continue;
         }
 
+        link_program();
         if (regenerate_file) {
             // Append the config and SPIRV to the new file.
             AppendFSSPIRV(*regenerate_file, spirv, fs_config_hash);
@@ -1559,15 +1585,19 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
                 shaders[ProgramType::VS] = &parent.trivial_vertex_shader;
             }
 
-            // Use the actual shared vertex program, not the guest config hash.
-            const auto pl_hash_opt =
-                entry->pl_info.OptimizedHash(parent.instance, vertex_program_id);
+            PipelineInfo info{};
+            info.state = entry->pl_info;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            auto& fragment_id = info.state.shader_ids[ProgramType::FS];
+            fragment_id = fragment_programs.Resolve(fragment_id);
+#endif
+            const auto pl_hash_opt = info.state.OptimizedHash(parent.instance, vertex_program_id);
             if (graphics_pipelines.find(pl_hash_opt) != graphics_pipelines.end()) {
                 LOG_DEBUG(Render_Vulkan, "    skipping equivalent pipeline.", curr.Id());
                 continue;
             }
 
-            auto it_fs = fragment_shaders.find(entry->pl_info.shader_ids[ProgramType::FS]);
+            auto it_fs = fragment_shaders.find(info.state.shader_ids[ProgramType::FS]);
             if (it_fs == fragment_shaders.end()) {
                 LOG_ERROR(Render_Vulkan, "Missing fragment shader {:016X} for pipeline {:016X}",
                           entry->pl_info.shader_ids[ProgramType::FS], curr.Id());
@@ -1592,9 +1622,6 @@ bool ShaderDiskCache::InitPLCache(const std::atomic_bool& stop_loading,
 
             // Build the pipeline using the cached pipeline info.
             // The dynamic state can be left default initialized.
-            PipelineInfo info{};
-            info.state = entry->pl_info;
-
             auto [it_pl, _] = graphics_pipelines.try_emplace(pl_hash_opt);
             it_pl.value() = std::make_unique<GraphicsPipeline>(
                 parent.instance, parent.renderpass_cache, info, parent.driver_pipeline_cache,

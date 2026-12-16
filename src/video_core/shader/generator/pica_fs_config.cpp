@@ -4,6 +4,7 @@
 
 #include "video_core/pica_types.h"
 #include "video_core/shader/generator/pica_fs_config.h"
+#include "video_core/shader/generator/tev_operand_count.h"
 
 namespace Pica::Shader {
 
@@ -245,6 +246,83 @@ ProcTexConfig::ProcTexConfig(const Pica::TexturingRegs& regs) {
 
 FSConfig::FSConfig(const Pica::RegsInternal& regs)
     : framebuffer{regs}, texture{regs.texturing}, lighting{regs.lighting}, proctex{regs.texturing} {
+}
+
+u32 FSConfig::PrepareVulkanTextures() {
+    using Stage = TexturingRegs::TevStageConfig;
+    using Source = Stage::Source;
+    using Operation = Stage::Operation;
+    // Both generators use dynamic Vulkan scissors for Include. No shader variant needed.
+    if (framebuffer.scissor_test_mode == RasterizerRegs::ScissorMode::Include) {
+        framebuffer.scissor_test_mode.Assign(RasterizerRegs::ScissorMode::Disabled);
+    }
+    if (texture.fog_mode != TexturingRegs::FogMode::Fog) {
+        texture.fog_flip.Assign(0);
+    }
+
+    // Native blending remains in the pipeline state. Only shader-emulated min/max
+    // needs its factors in the fragment program. Blending also disables logic ops.
+    if (framebuffer.alphablend_enable) {
+        framebuffer.requested_logic_op = FramebufferRegs::LogicOp::Copy;
+        if (!framebuffer.requested_rgb_blend.RequiresMinMaxEmulation()) {
+            framebuffer.requested_rgb_blend = {};
+        }
+        if (!framebuffer.requested_alpha_blend.RequiresMinMaxEmulation()) {
+            framebuffer.requested_alpha_blend = {};
+        }
+    }
+
+    // Retain special unit-zero bindings and lighting reads independent of TEV operands.
+    u32 units = texture.texture0_type == TexturingRegs::TextureConfig::Texture2D ? 0u : 1u;
+    if (lighting.enable) {
+        if (lighting.bump_mode != LightingRegs::LightingBumpMode::None) {
+            units |= 1u << lighting.bump_selector.Value();
+        }
+        if (lighting.enable_shadow) {
+            units |= 1u << lighting.shadow_selector.Value();
+        }
+    }
+    for (std::size_t i = 0; i < texture.tev_stages.size(); ++i) {
+        auto& raw = texture.tev_stages[i];
+        const Stage stage = raw;
+        const auto rgb = Generator::TevOperandCount(stage.color_op.Value());
+        const auto alpha = stage.color_op == Operation::Dot3_RGBA
+                               ? 0u
+                               : Generator::TevOperandCount(stage.alpha_op.Value());
+        // Both fragment generators redirect Previous to operand 3 in stage zero,
+        // even when the operation itself only needs one or two operands.
+        const auto sources = [&](u32 bits, unsigned count) {
+            u32 mask = (1u << (4 * count)) - 1;
+            for (unsigned j = 0; j < count; ++j) {
+                auto source = static_cast<Source>((bits >> (4 * j)) & 15);
+                if (i == 0 && source == Source::Previous) {
+                    mask |= 0xF00;
+                    source = static_cast<Source>((bits >> 8) & 15);
+                }
+                if (source >= Source::Texture0 && source <= Source::Texture3) {
+                    units |= 1u << (static_cast<u32>(source) - static_cast<u32>(Source::Texture0));
+                }
+            }
+            return mask;
+        };
+        const u32 rgb_mask = sources(raw.sources_raw, rgb);
+        const u32 alpha_mask = sources(raw.sources_raw >> 16, alpha);
+        raw.sources_raw &= rgb_mask | (alpha_mask << 16);
+        // Only the source itself is redirected. Keep the original operand's modifier.
+        raw.modifiers_raw &= ((1u << (4 * rgb)) - 1) | (((1u << (4 * alpha)) - 1) << 12);
+    }
+
+    // Wrap, LOD and coordinate selectors for an unsampled unit cannot change any texel.
+    for (u32 unit = 0; unit < texture.requested_wrap.size(); ++unit) {
+        if (!(units & (1u << unit))) {
+            texture.requested_wrap[unit] = {};
+        }
+    }
+    texture.lod_free.Assign(texture.lod_free.Value() & units);
+    if (!(units & 4u)) {
+        texture.texture2_use_coord1.Assign(0);
+    }
+    return units;
 }
 
 } // namespace Pica::Shader
