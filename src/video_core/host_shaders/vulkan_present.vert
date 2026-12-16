@@ -19,6 +19,7 @@ layout (push_constant, std140) uniform DrawInfo {
     int screen_id_l;
     int screen_id_r;
     int layer;
+    int reverse_interlaced;
 };
 
 void main() {

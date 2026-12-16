@@ -78,6 +78,7 @@ static void TestCommands() {
     };
     Word list[] = {1, 0x000f0001, 2, 0x803f0002, 3, 4, 5, 999,
                    0xffff00fe, 0x00010001, 7, 0x000f0011};
+    assert(!cache.Run(list, 12, masks, ordinary, write).words && !writes);
     auto result = cache.Run(list, 12, masks, ordinary, write);
     assert(result.writes == 6 && result.words == 10 && !result.reused);
     assert(regs[1] == 254 && regs[2] == 2 && regs[5] == 5 && !regs[6]);
@@ -89,6 +90,7 @@ static void TestCommands() {
     // and a sequential range crossing a trigger must fall back before any write.
     for (Word header : {0x000f0011u, 0x803f000fu, 0x003f0002u, 0x803f001fu, 0x800fffffu}) {
         list[3] = header;
+        assert(!cache.Run(list, 12, masks, ordinary, write).words);
         assert(!cache.Run(list, 12, masks, ordinary, write).words);
         assert(writes == 12);
     }
@@ -111,6 +113,10 @@ static void TestCommands() {
             reg = (reg & ~mask) | (batch[i] & mask);
         }
         result = cache.Run(batch.data(), batch.size(), masks, ordinary, write);
+        if (!result.words) {
+            assert(!(pass % 4));
+            result = cache.Run(batch.data(), batch.size(), masks, ordinary, write);
+        }
         assert(result.words == 64 && result.writes == 32);
         if (pass % 4) assert(result.reused);
         for (int i = 0; i < 32; ++i) assert(expected[i] == regs[i]);
