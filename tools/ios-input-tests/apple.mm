@@ -1,9 +1,11 @@
 #import "AZOptions.h"
 #include "AZControllerInput.h"
 #include "AZDisplayGeometry.h"
+#include "metal_progress.h"
 #include <cassert>
 
 int main() {
+    TestMetalProgress();
     @autoreleasepool {
         NSURL *game = [NSURL fileURLWithPath:@"/Ocarina.3ds"];
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"citra_graphics_api"];

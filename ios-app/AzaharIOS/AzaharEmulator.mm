@@ -3,6 +3,7 @@
 #import "AZAudioOutput.h"
 #import <QuartzCore/CAMetalLayer.h>
 #import "AZDisplayGeometry.h"
+#include "AZMetalProgress.h"
 #include <algorithm>
 #include <array>
 #include <cstring>
@@ -404,10 +405,10 @@ static std::atomic<bool> sJITProbeFailed{false};
     unsigned _lastSurfaceWidth, _lastSurfaceHeight;
     CGSize _lastRequestedSurface;
     bool _metalActive;
-    unsigned _metalPending, _metalAttempts, _metalSubmitted, _metalWidth, _metalHeight;
+    unsigned _metalAttempts, _metalSubmitted, _metalWidth, _metalHeight;
     std::atomic<unsigned> _metalObserved;
     unsigned _metalQueuedWidth, _metalQueuedHeight;
-    std::chrono::steady_clock::time_point _metalBusySince;
+    AZMetalProgress _metalProgress;
     CGSize _metalDisplaySize;
     BOOL _displayLandscape;
     NSDictionary *_displayOptions;
@@ -747,11 +748,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _vkInterface = nullptr;
         _vkRequested = false;
         _metalActive = false;
-        _metalPending = _metalAttempts = _metalSubmitted = _metalWidth = _metalHeight = 0;
+        _metalAttempts = _metalSubmitted = _metalWidth = _metalHeight = 0;
         _metalObserved.store(0);
         _metalQueuedWidth = _metalQueuedHeight = 0;
         _uiProbeAge.store(0);
-        _metalBusySince = {};
+        _metalProgress.Reset();
         _lastSurfaceWidth = _lastSurfaceHeight = 0;
         _lastRequestedSurface = CGSizeZero;
         _cachedDisplayRevision = UINT64_MAX;
@@ -1565,6 +1566,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         const auto epoch = _audioEpoch.load();
         if (audioEpoch != epoch) {
             audioEpoch = epoch;
+            _metalProgress.Reset();
             // Worker-side catch-up if the main-thread lifecycle call could not
             // acquire the dylib lifetime mutex. Only this worker unloads it.
             if (_vkSuspendPresentation) _vkSuspendPresentation(_paused.load());
@@ -1584,7 +1586,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             previousImages = _deliveredImages.load();
         }
         if (_paused.load()) {
-            _metalBusySince = {};
+            _metalProgress.Reset();
             if (!_pauseAcknowledged.exchange(true))
                 [self writeDiagnostic:@"LIFECYCLE pause acknowledged by emulation worker"];
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
@@ -1871,8 +1873,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     if (!accepted) return;
     _metalObserved.store(total, std::memory_order_relaxed);
     _metalSubmitted += accepted;
-    _metalPending = 0;
-    _metalBusySince = {};
+    _metalProgress.Reset();
     _readbackFailures = 0;
     const unsigned width = _metalQueuedWidth, height = _metalQueuedHeight;
     if (!_receivedFirstVideo) {
@@ -1945,10 +1946,12 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             _cachedFrameWidth = width;
             _cachedFrameHeight = height;
         }
+        int result = 0;
         if (_cachedRectCount) {
+            const auto observed = _metalObserved.load(std::memory_order_relaxed);
             ++_metalAttempts;
-            const int result = _vkPresentFrame(width, height, (unsigned)std::lround(size.width),
-                                               (unsigned)std::lround(size.height), _cachedPresentRects, _cachedRectCount);
+            result = _vkPresentFrame(width, height, (unsigned)std::lround(size.width),
+                                     (unsigned)std::lround(size.height), _cachedPresentRects, _cachedRectCount);
             if (_vkPresentExtent) {
                 unsigned surfaceWidth = 0, surfaceHeight = 0;
                 _vkPresentExtent(&surfaceWidth, &surfaceHeight);
@@ -1969,36 +1972,37 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     [self acceptMetalPresentations:_metalObserved + 1];
             }
             if (_vkPresentedCount) [self acceptMetalPresentations:_vkPresentedCount()];
-            if (result >= 0) {
-                ++_metalPending;
-                const auto now = std::chrono::steady_clock::now();
-                if (_metalBusySince == std::chrono::steady_clock::time_point{})
-                    _metalBusySince = now;
-                if (now - _metalBusySince < std::chrono::seconds(2)) return;
-            }
+            if (result >= 0 && observed != _metalObserved.load(std::memory_order_relaxed)) return;
         } else if (_receivedFirstVideo && (size.width < 1 || size.height < 1)) {
             // Layout temporarily has no drawable. Resume Metal when a visible size is published.
-            _metalBusySince = {};
-            _metalPending = 0;
+            _metalProgress.Reset();
             return;
-        } else {
-            ++_metalPending;
-            const auto now = std::chrono::steady_clock::now();
-            if (_metalBusySince == std::chrono::steady_clock::time_point{})
-                _metalBusySince = now;
-            if (now - _metalBusySince < std::chrono::seconds(2)) return;
+        }
+        const auto action = _metalProgress.Poll(std::chrono::steady_clock::now(), result,
+                                                _cachedRectCount != 0);
+        if (action == AZMetalProgress::Action::Wait) return;
+        if (action == AZMetalProgress::Action::ReportRetry) {
+            [self writeDiagnostic:[NSString stringWithFormat:
+                @"METAL27 retaining Metal after video gap result=%d attempts=%u",
+                result, _metalProgress.Attempts()]];
+            return;
         }
         unsigned stage = 0;
         {
             std::lock_guard<std::mutex> lock(_jitBridgeMutex);
             if (_vkPresentStage) stage = _vkPresentStage();
         }
+        // A worker can finish between the callback and the timeout decision.
+        if (result >= 0 && _vkPresentedCount) {
+            [self acceptMetalPresentations:_vkPresentedCount()];
+            if (!_metalProgress.Attempts()) return;
+        }
         // The bridge performs the synchronized handoff. Its readback call
         // returns pending while shared-queue presentation is outstanding.
         _metalActive = false;
         [self reportJITStage:[NSString stringWithFormat:
-            @"Metal surface unavailable or busy; requesting Vulkan CPU readback (stage=%u, consecutiveBusy=%u, sharedQueue=%d)",
-            stage, _metalPending, (int)_sharedMetalQueue]];
+            @"Metal surface unavailable or busy; requesting Vulkan CPU readback (stage=%u, attempts=%u, sharedQueue=%d, result=%d, geometry=%d)",
+            stage, _metalProgress.Attempts(), (int)_sharedMetalQueue, result, (int)(_cachedRectCount != 0)]];
     }
     [self setGameplayPhase:4];
     if (_frameQueued.exchange(true)) return;
