@@ -20,8 +20,14 @@ static unsigned EmitMemory(Dynarmic::A32::IREmitter& ir, Dynarmic::A32::UserCall
     using Dynarmic::IR::U32;
     using NativePreview::Action;
     constexpr auto normal = Dynarmic::IR::AccType::NORMAL;
-    if (NativePreview::measure.load(std::memory_order_relaxed))
-        ir.CallHostFunction(memory.writes ? NativePreview::CountWrite : NativePreview::CountRead);
+    if (NativePreview::measure.load(std::memory_order_relaxed)) {
+        // The pinned ARM64 backend materializes all three arguments, including
+        // the empty IR values left by the shorter CallHostFunction overloads.
+        ir.CallHostFunction([](auto writes, auto, auto) {
+            if (writes) NativePreview::CountWrite();
+            else NativePreview::CountRead();
+        }, ir.Imm64(memory.writes ? 1 : 0), ir.Imm64(0), ir.Imm64(0));
+    }
     for (unsigned i = 0; i < memory.count; ++i) {
         const auto& step = memory.ops[i];
         const Reg dest = static_cast<Reg>(step.dest);
