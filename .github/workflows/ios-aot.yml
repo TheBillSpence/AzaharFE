@@ -60,6 +60,9 @@ jobs:
           "$emit" mixed.cci mismatched observed.txt
           grep -F '0 of 0 logged targets' mismatched/coverage.txt
           cmp mixed/entries.c mismatched/entries.c
+          g++ -std=c++20 -O2 -Isrc -fPIC -shared -DMAKE_TEST_LIBRARY tools/ios-aot/dispatch.cpp -o dispatch.so
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tools/ios-aot/dispatch.cpp -ldl -o dispatch
+          ./dispatch
       - name: Cross-compile for iPhone from the portable Windows app
         if: runner.os == 'Windows'
         shell: pwsh
@@ -90,9 +93,18 @@ jobs:
         shell: pwsh
         run: |
           $base = (Get-Item selected/azahar-super-experimental-display-unsigned.ipa).FullName
-          ./portable/AzaharFE-Native-Builder.exe $base indirect.cci packed.ipa fixture-log.txt
+          # Check the selected clean app before pairing it with the offline tools.
+          $revision = python3 tools/ios-aot/base.py $base
+          if ($LASTEXITCODE -ne 0) { throw "Base did not pass identity and content checks" }
+          Copy-Item $base "portable/AzaharFE-$revision-AOT-Base.ipa"
+          ./portable/AzaharFE-Native-Builder.exe --bundled indirect.cci packed.ipa fixture-log.txt
           if ($LASTEXITCODE -ne 0) { throw "Base IPA rejected" }
           python3 tools/ios-aot/fixture.py packed.ipa $base
+          if ($LASTEXITCODE -ne 0) { throw "Repacked IPA did not pass verification" }
+          Remove-Item packed.ipa
+          ./portable/AzaharFE-Native-Builder.exe --bundled mixed.cci first.ipa
+          if ($LASTEXITCODE -ne 0) { throw "First build failed" }
+          python3 tools/ios-aot/fixture.py first.ipa $base
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:

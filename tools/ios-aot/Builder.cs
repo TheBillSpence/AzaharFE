@@ -41,9 +41,10 @@ static class Builder {
         }
     }
 
-    static string BaseIPA() {
+    static string BaseIPA(bool interactive) {
         var found = Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "AzaharFE-*-AOT-Base.ipa");
         if (found.Length == 1) return found[0];
+        if (!interactive) throw new IOException("Expected one AzaharFE base IPA beside the builder.");
         return Choose("Choose the original AzaharFE base IPA", "AzaharFE base|*.ipa");
     }
 
@@ -70,9 +71,19 @@ static class Builder {
                 zip.GetEntry(Frameworks + "AZNative.dylib") != null ||
                 zip.GetEntry(App + "AZNative.txt") != null)
                 throw new IOException("Select the unmodified AzaharFE AOT base IPA.");
-            using (var reader = new StreamReader(core.Open(), Encoding.ASCII)) {
-                if (!reader.ReadToEnd().Contains("AOT27 status="))
-                    throw new IOException("This version of AzaharFE does not support a bundled native library.");
+            // Streaming scan keeps the whole decompressed core out of the managed heap.
+            const string marker = "AOT27 status=";
+            using (var reader = new StreamReader(core.Open(), Encoding.ASCII, false)) {
+                char[] buffer = new char[65536 + marker.Length];
+                int keep = 0, count;
+                while ((count = reader.Read(buffer, keep, 65536)) != 0) {
+                    int end = keep + count;
+                    if (new String(buffer, 0, end).IndexOf(marker, StringComparison.Ordinal) >= 0)
+                        return;
+                    keep = Math.Min(end, marker.Length - 1);
+                    Array.Copy(buffer, end - keep, buffer, 0, keep);
+                }
+                throw new IOException("This version of AzaharFE does not support a bundled native library.");
             }
         }
     }
@@ -134,8 +145,9 @@ static class Builder {
             Console.WriteLine("AzaharFE    Native Builder    |    Local, single-game test build");
             if (!gui && args.Length != 3 && args.Length != 4)
                 throw new IOException("Expected base.ipa, game.cci, new.ipa and optional diagnostics.txt.");
-            string input = gui ? BaseIPA() : Path.GetFullPath(args[0]);
+            string input = gui || args[0] == "--bundled" ? BaseIPA(gui) : Path.GetFullPath(args[0]);
             CheckBase(input);
+            Console.WriteLine("Base IPA  " + Path.GetFileName(input));
             string game, log = null;
             if (gui) {
                 string[] selected = args.Length > 0 ? args : ChooseGame();
