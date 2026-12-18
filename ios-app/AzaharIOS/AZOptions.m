@@ -145,7 +145,7 @@ NSDictionary<NSString *, NSString *> *AZRecoveryOptions(
             containsObject:stage ?: @""]) return options;
     NSMutableDictionary *values = [options mutableCopy];
     values[@"citra_resolution_factor"] = @"1";
-    for (NSString *key in @[@"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
+    for (NSString *key in @[@"AzaharGameTuning", @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
                             @"AzaharChannelReuse", @"AzaharFrameCompiler", @"AzaharFrameReuse",
                             @"AzaharNativeLeaves", @"AzaharDeepProfile", @"AzaharAsyncShaders",
                             @"AzaharVulkanShaderOptimize"]) values[key] = @"off";

@@ -27,6 +27,8 @@ struct Counters {
     u64 reuse_candidates{};
     u64 reuse_transfers{};
     u64 reuse_pixels{};
+    u64 material_draws{}, material_hits{}, removed_stages{}, lights_elided{};
+    u64 alpha_elided{}, rejected_draws{}, fixed_hits{}, index_hits{}, linear_draws{}, draw_bytes_saved{};
     u64 passes{};       ///< render passes begun (draws, blits, conversions)
     u64 folded{};       ///< deferred clears a render pass took as its load operation
     u64 flushed{};      ///< deferred clears recorded as separate clear commands

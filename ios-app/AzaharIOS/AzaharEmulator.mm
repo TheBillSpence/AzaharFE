@@ -353,7 +353,6 @@ static std::atomic<bool> sJITProbeFailed{false};
     AZInput::State _input;
     std::atomic<bool> _jitEnabled;
     NSDictionary<NSString *, NSString *> *_gameOptions;
-    bool _pinnedScale;
     bool _recoveringBoot;
     NSURL *_bootMarker;
     std::atomic<bool> _guestRan;
@@ -802,7 +801,6 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _input.Enable(false);
         _guestRan.store(false);
         @synchronized (self) { _gameOptions = [options copy]; }
-        _pinnedScale = AZHasOverride(@"citra_resolution_factor", url);
         _recoveringBoot = false;
         self.experimentalJITEnabled = [options[@"AzaharExperimentalJIT"] isEqual:@"on"];
         _jitPending.store(self.experimentalJITEnabled);
@@ -1798,16 +1796,16 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             NSMutableDictionary *options = [self.launchOptions mutableCopy];
             const unsigned requested = static_cast<unsigned>([options[@"citra_resolution_factor"] intValue]);
             const auto plan = LibRetro::IOSGame::Select(programID, requested,
-                [options[@"AzaharGameTuning"] isEqual:@"on"], _pinnedScale,
+                [options[@"AzaharGameTuning"] isEqual:@"on"],
                 [options[@"AzaharCompactStartup"] isEqual:@"on"], _recoveringBoot);
-            options[@"citra_resolution_factor"] = @(plan.scale).stringValue;
+            options[@"AzaharDrawPaths"] = @(plan.paths).stringValue;
             options[@"AzaharGpuDepth"] = @(plan.depth).stringValue;
             options[@"AzaharCompilerLimit"] = @(plan.compilers).stringValue;
             @synchronized (self) { _gameOptions = [options copy]; }
             [self writeDiagnostic:[NSString stringWithFormat:
-                @"PROFILE27 game=%s requested=%u scale=%u depth=%u compilerLimit=%u pinned=%d recovery=%d",
+                @"PROFILE27 game=%s requested=%u scale=%u depth=%u compilerLimit=%u paths=%u recovery=%d",
                 plan.title ?: "default", requested, plan.scale, plan.depth, plan.compilers,
-                (int)_pinnedScale, (int)_recoveringBoot]];
+                plan.paths, (int)_recoveringBoot]];
             return YES;
         }
         case LibRetro::EndGameSession: {

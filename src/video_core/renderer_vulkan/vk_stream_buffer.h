@@ -41,6 +41,7 @@ public:
 
     // Uniform blocks can be reused by later draws without a new upload. Keep
     // their allocation watches live through the last recorded use.
+    u64 Generation() const noexcept { return generation; }
     std::size_t LastCommitWatch() const noexcept {
         return current_watch_cursor - 1;
     }
@@ -79,6 +80,7 @@ private:
     vk::BufferUsageFlags usage{};
     BufferType type;
 
+    u64 generation{};
     u32 offset{};       ///< Buffer iterator.
     u32 mapped_size{};  ///< Size reserved for the current copy.
     bool is_coherent{}; ///< True if the buffer is coherent

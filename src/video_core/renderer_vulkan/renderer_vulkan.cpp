@@ -1403,6 +1403,15 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
                  rb_perf_frames, c.compiled_runs, c.replayed_writes, c.screen_pairs,
                  c.reuse_candidates, c.reuse_transfers, c.reuse_pixels);
     }
+    if (c.material_draws || c.alpha_elided || c.rejected_draws || c.draw_bytes_saved) {
+        LOG_INFO(Render_Vulkan,
+                 "[rb-perf] azahar draw paths frames={} materials={} plan_hits={} dead_stages={} "
+                 "unlit={} alpha_removed={} rejected={} fixed_hits={} index_hits={} "
+                 "linear_draws={} upload_bytes_saved={}",
+                 rb_perf_frames, c.material_draws, c.material_hits, c.removed_stages, c.lights_elided,
+                 c.alpha_elided, c.rejected_draws, c.fixed_hits, c.index_hits, c.linear_draws,
+                 c.draw_bytes_saved);
+    }
     if (c.channel_requests) {
         LOG_INFO(Render_Vulkan,
                  "[rb-perf] azahar channels frames={} requests={:.2f} subset={:.2f} "

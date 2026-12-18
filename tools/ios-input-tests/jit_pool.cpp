@@ -13,13 +13,11 @@ static void Profiles() {
     constexpr std::uint64_t base = 0x0004000000000000ULL;
     constexpr auto snake = base | 0x081E00;
     constexpr auto revelations = base | 0x060200;
-    assert(Select(snake, 4, true, false, true, false).scale == 2);
-    assert(Select(revelations, 4, true, false, true, false).depth == 3);
-    assert(Select(snake, 4, true, true, true, false).scale == 4);
-    assert(Select(snake, 4, false, false, false, false).compilers == 0);
-    assert(Select(snake, 4, false, false, true, false).depth == 8);
-    assert(Select(0, 4, true, false, true, false).scale == 4);
-    assert(Select(0, 4, true, false, true, false).compilers == 2);
+    assert(Select(snake, 4, true, true, false).paths == (PruneStages | FoldAlpha | FixedReuse));
+    assert(Select(revelations, 4, true, true, false).paths == (PruneStages | FoldAlpha | IndexReuse));
+    assert(!Select(snake, 4, false, false, false).paths);
+    assert(!Select(0, 4, true, true, false).paths);
+    assert(Select(0, 4, true, true, false).compilers == 2);
     static_assert(!Find(0) && !Find(base) && !Find(base | 0xFFFF00));
     static_assert(std::size(profiles) == 10);
     unsigned matches = 0;
@@ -31,11 +29,11 @@ static void Profiles() {
             assert(!Find(title | 0x0000000E00000000ULL));
             assert(!Find(title | 0x0000008C00000000ULL));
             for (unsigned scale = 1; scale <= 4; ++scale) {
-                auto plan = Select(title, scale, true, false, true, false);
-                assert(plan.scale == std::min(scale, p.scale));
-                assert(plan.depth == p.depth && plan.compilers == p.compilers);
-                auto retry = Select(title, scale, true, true, true, true);
-                assert(retry.scale == 1 && retry.depth == 3 && retry.compilers == 1);
+                auto plan = Select(title, scale, true, true, false);
+                assert(plan.scale == scale);
+                assert(plan.paths == p.paths && plan.paths && plan.depth == 8);
+                auto retry = Select(title, scale, true, true, true);
+                assert(!retry.paths && retry.scale == 1 && retry.depth == 3 && retry.compilers == 1);
             }
             ++matches;
         }

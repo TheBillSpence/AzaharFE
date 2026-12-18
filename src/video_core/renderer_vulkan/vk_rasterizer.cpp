@@ -9,6 +9,8 @@
 #include "common/microprofile.h"
 #include "common/settings.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+#include <string>
+#include <tuple>
 #include "citra_libretro/environment.h"
 #include "video_core/renderer_vulkan/feedback_channels.h"
 #endif
@@ -205,6 +207,20 @@ void RasterizerVulkan::TickFrame() {
     runtime.CollectRetired();
 }
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+void RasterizerVulkan::ConfigureDrawPaths(u64 program_id) {
+    // Confirm the ID again against the loaded title. Only activate paths
+    // selected by this session, never during low-memory recovery.
+    draw_paths = 0;
+    if (const auto* game = LibRetro::IOSGame::Find(program_id);
+        game && LibRetro::FetchVariable("AzaharDrawPaths", "0") == std::to_string(game->paths)) {
+        draw_paths = game->paths;
+    }
+    fixed_upload.size = 0;
+    for (auto& entry : index_uploads) entry.size = 0;
+}
+#endif
+
 void RasterizerVulkan::LoadDefaultDiskResources(
     const std::atomic_bool& stop_loading, const VideoCore::DiskResourceLoadCallback& callback) {
 
@@ -214,6 +230,9 @@ void RasterizerVulkan::LoadDefaultDiskResources(
         program_id = 0;
     }
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    ConfigureDrawPaths(program_id);
+#endif
     if (callback) {
         callback(VideoCore::LoadCallbackStage::Prepare, 0, 0, "");
     }
@@ -344,6 +363,10 @@ void RasterizerVulkan::SetupVertexArray() {
     layout.attribute_count = 16;
     enable_attributes.fill(false);
 
+    bool reuse_fixed = false;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    reuse_fixed = (draw_paths & LibRetro::IOSGame::FixedReuse) != 0;
+#endif
     u32 buffer_offset = 0;
     for (const auto& loader : vertex_attributes.attribute_loaders) {
         if (loader.component_count == 0 || loader.byte_count == 0) {
@@ -371,6 +394,12 @@ void RasterizerVulkan::SetupVertexArray() {
 
             const u32 input_reg = regs.vs.GetRegisterForAttribute(attribute_index);
             const auto format = vertex_attributes.GetFormat(attribute_index);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            // MakeVertexInputState can widen an attribute to four components.
+            // Keep the trailing fixed binding in place for such overfetches.
+            if (reuse_fixed && size < 4 && instance.GetTraits(format, size).needs_emulation)
+                reuse_fixed = false;
+#endif
 
             VertexAttribute& attribute = layout.attributes[input_reg];
             attribute.binding.Assign(layout.binding_count);
@@ -426,15 +455,27 @@ void RasterizerVulkan::SetupVertexArray() {
     stream_buffer.Commit(buffer_offset);
 
     // Assign the rest of the attributes to the last binding
-    SetupFixedAttribs();
+    SetupFixedAttribs(reuse_fixed);
 }
 
-void RasterizerVulkan::SetupFixedAttribs() {
+void RasterizerVulkan::SetupFixedAttribs([[maybe_unused]] bool reuse) {
     const auto& vertex_attributes = regs.pipeline.vertex_attributes;
     VertexLayout& layout = pipeline_info.state.vertex_layout;
 
-    auto [fixed_ptr, fixed_offset, _] = stream_buffer.Map(16 * sizeof(Common::Vec4f), 0);
-    binding_offsets[layout.binding_count] = static_cast<u32>(fixed_offset);
+    // One default and up to sixteen guest attributes. Build into scratch
+    // only when comparing the finished block against a previous upload.
+    constexpr auto capacity = 17 * sizeof(Common::Vec4f);
+    u8* fixed_ptr;
+    u32 fixed_offset{};
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    std::array<u8, capacity> scratch;
+    if (reuse) {
+        fixed_ptr = scratch.data();
+    } else
+#endif
+    {
+        std::tie(fixed_ptr, fixed_offset, std::ignore) = stream_buffer.Map(capacity, 0);
+    }
 
     // Reserve the last binding for fixed and default attributes
     // Place the default attrib at offset zero for easy access
@@ -487,6 +528,23 @@ void RasterizerVulkan::SetupFixedAttribs() {
     binding.fixed.Assign(1);
     binding.byte_count.Assign(offset);
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (reuse) {
+        if (fixed_upload.Matches(fixed_ptr, offset, 0, stream_buffer.Generation(),
+                                 scheduler.CurrentTick())) {
+            binding_offsets[layout.binding_count - 1] = fixed_upload.offset;
+            ++RewindBoxPerf::counters.fixed_hits;
+            RewindBoxPerf::counters.draw_bytes_saved += offset;
+            return;
+        }
+        const auto mapped = stream_buffer.Map(offset, 0);
+        fixed_offset = std::get<1>(mapped);
+        std::memcpy(std::get<0>(mapped), fixed_ptr, offset);
+        fixed_upload.Remember(fixed_ptr, offset, 0, stream_buffer.Generation(),
+                              scheduler.CurrentTick(), fixed_offset);
+    }
+#endif
+    binding_offsets[layout.binding_count - 1] = fixed_offset;
     stream_buffer.Commit(offset);
 }
 
@@ -556,7 +614,7 @@ bool RasterizerVulkan::AccelerateDrawBatch(bool is_indexed) {
 
 bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed, bool required) {
     if (is_indexed) {
-        SetupIndexArray();
+        is_indexed = SetupIndexArray();
     }
 
     const bool wait_built = required || !async_shaders || regs.pipeline.num_vertices <= 6;
@@ -595,7 +653,7 @@ bool RasterizerVulkan::AccelerateDrawBatchInternal(bool is_indexed, bool require
     return true;
 }
 
-void RasterizerVulkan::SetupIndexArray() {
+bool RasterizerVulkan::SetupIndexArray() {
     const bool index_u8 = regs.pipeline.index_array.format == 0;
     const bool native_u8 = index_u8 && instance.IsIndexTypeUint8Supported();
     const u32 index_buffer_size = regs.pipeline.num_vertices * (native_u8 ? 1 : 2);
@@ -605,6 +663,31 @@ void RasterizerVulkan::SetupIndexArray() {
         memory.GetPhysicalPointer(regs.pipeline.vertex_attributes.GetPhysicalBaseAddress() +
                                   regs.pipeline.index_array.offset);
 
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const u32 count = regs.pipeline.num_vertices;
+    const u32 source_bytes = count * (index_u8 ? 1u : 2u);
+    const u32 type = index_u8 ? (native_u8 ? 1 : 2) : 3;
+    auto& upload = index_uploads[((regs.pipeline.index_array.offset >> 2) ^ count) & 7];
+    const bool reuse = (draw_paths & LibRetro::IOSGame::IndexReuse) &&
+                       source_bytes && source_bytes <= upload.bytes.size();
+    if (reuse) {
+        if (IOSDraw::Linear(index_data, !index_u8, count, vertex_info.vs_input_index_min,
+                            vertex_info.vs_input_index_max)) {
+            ++RewindBoxPerf::counters.linear_draws;
+            RewindBoxPerf::counters.draw_bytes_saved += index_buffer_size;
+            return false;
+        }
+        if (upload.Matches(index_data, source_bytes, type, stream_buffer.Generation(),
+                           scheduler.CurrentTick())) {
+            scheduler.Record([this, offset = upload.offset, index_type](vk::CommandBuffer cmdbuf) {
+                cmdbuf.bindIndexBuffer(stream_buffer.Handle(), offset, index_type);
+            });
+            ++RewindBoxPerf::counters.index_hits;
+            RewindBoxPerf::counters.draw_bytes_saved += index_buffer_size;
+            return true;
+        }
+    }
+#endif
     auto [index_ptr, index_offset, _] = stream_buffer.Map(index_buffer_size, 2);
 
     if (index_u8 && !native_u8) {
@@ -617,11 +700,18 @@ void RasterizerVulkan::SetupIndexArray() {
     }
 
     stream_buffer.Commit(index_buffer_size);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (reuse) {
+        upload.Remember(index_data, source_bytes, type, stream_buffer.Generation(),
+                        scheduler.CurrentTick(), index_offset);
+    }
+#endif
 
     scheduler.Record(
         [this, index_offset = index_offset, index_type = index_type](vk::CommandBuffer cmdbuf) {
             cmdbuf.bindIndexBuffer(stream_buffer.Handle(), index_offset, index_type);
         });
+    return true;
 }
 
 void RasterizerVulkan::DrawTriangles() {
@@ -642,6 +732,26 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     MICROPROFILE_SCOPE(Vulkan_Drawing);
     SyncDrawState();
     const DrawCover cover = accelerate ? std::exchange(pending_cover, {}) : DrawCover{};
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const bool ordinary = draw_paths &&
+        regs.framebuffer.output_merger.fragment_operation_mode ==
+            Pica::FramebufferRegs::FragmentOperationMode::Default &&
+        regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas &&
+        !Settings::values.custom_textures.GetValue() && !Settings::values.dump_textures.GetValue();
+    bool pass_alpha = false;
+    if (ordinary && (draw_paths & LibRetro::IOSGame::FoldAlpha) &&
+        regs.framebuffer.output_merger.alpha_test.enable) {
+        const auto result = IOSDraw::AlphaTest(regs);
+        if (result == IOSDraw::Compare::Never) {
+            // Alpha discard precedes depth, stencil and color writes.
+            ++RewindBoxPerf::counters.rejected_draws;
+            if (!accelerate) vertex_batch.clear();
+            return true;
+        }
+        pass_alpha = result == IOSDraw::Compare::Always &&
+                     regs.framebuffer.output_merger.alpha_test.func != IOSDraw::Compare::Always;
+    }
+#endif
 
     const bool shadow_rendering = regs.framebuffer.IsShadowRendering();
     const bool has_stencil = regs.framebuffer.HasStencil();
@@ -699,7 +809,21 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     Pica::Shader::FSConfig fragment_config{regs};
     u32 sampled_units = 0x7;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    if (pipeline_cache.OptimizeFragmentShaders()) {
+    if (pass_alpha) {
+        fragment_config.framebuffer.alpha_test_func.Assign(IOSDraw::Compare::Always);
+        ++RewindBoxPerf::counters.alpha_elided;
+    }
+    const bool prune = ordinary && (draw_paths & LibRetro::IOSGame::PruneStages) &&
+                       regs.texturing.texture0.type == Pica::TexturingRegs::TextureConfig::Texture2D;
+    if (prune) {
+        const auto reduced = materials.Apply(fragment_config);
+        auto& counters = RewindBoxPerf::counters;
+        counters.removed_stages += reduced.removed;
+        counters.lights_elided += reduced.unlit;
+        counters.material_hits += reduced.cached;
+        ++counters.material_draws;
+    }
+    if (prune || pipeline_cache.OptimizeFragmentShaders()) {
         const u32 required = fragment_config.PrepareVulkanTextures();
         if (!Settings::values.custom_textures.GetValue() &&
             !Settings::values.dump_textures.GetValue()) {
@@ -1628,6 +1752,9 @@ bool RasterizerVulkan::DiskResourcesLoadCrashed(u64 title_id) {
 }
 
 void RasterizerVulkan::SwitchDiskResources(u64 title_id) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    ConfigureDrawPaths(title_id);
+#endif
     std::atomic_bool stop_loading = false;
 
     if (switch_disk_resources_callback) {

@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstdio>
 #include <random>
+#include "video_core/renderer_vulkan/ios_draw_reduction.h"
 #include "video_core/renderer_vulkan/feedback_channels.h"
 #include "video_core/renderer_vulkan/feedback_snapshot.h"
 
@@ -166,6 +167,32 @@ static void Programs() {
         }
         const u32 visible = 1 + gen() % 15;
         const auto expected = Evaluate(r, data);
+        // Check all four lanes against the independent forward evaluator.
+        // Remove skipped stages and perturb the eliminated lighting inputs.
+        Vulkan::IOSDraw::Stages raw{};
+        const auto stages = t.GetTevStages();
+        for (unsigned i = 0; i < 6; ++i) {
+            const auto& s = stages[i];
+            raw[i] = {s.sources_raw, s.modifiers_raw, s.ops_raw, s.scales_raw};
+        }
+        const auto plan = Vulkan::IOSDraw::Analyze(raw,
+            t.tev_combiner_buffer_input.update_mask_rgb |
+            (t.tev_combiner_buffer_input.update_mask_a << 4));
+        auto reduced = r;
+        auto& tex = reduced.texturing;
+        unsigned i = 0;
+        for (auto* s : {&tex.tev_stage0, &tex.tev_stage1, &tex.tev_stage2,
+                        &tex.tev_stage3, &tex.tev_stage4, &tex.tev_stage5}) {
+            if (plan.dead & (1u << i)) {
+                *s = {};
+                s->color_source1.Assign(Source::Previous);
+                s->alpha_source1.Assign(Source::Previous);
+            }
+            ++i;
+        }
+        auto inputs = data;
+        if (!plan.uses_lighting) inputs[1] = inputs[2] = {};
+        assert(Evaluate(reduced, inputs) == expected);
         for (int unit = 0; unit < 3; ++unit) {
             const u32 mask = FeedbackReads(r, unit, visible);
             for (int c = 0; c < 4; ++c) {

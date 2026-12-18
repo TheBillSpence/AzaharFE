@@ -5,6 +5,9 @@
 #pragma once
 
 #include "video_core/rasterizer_accelerated.h"
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "video_core/renderer_vulkan/ios_draw_reduction.h"
+#endif
 #include "video_core/renderer_vulkan/vk_descriptor_update_queue.h"
 #include "video_core/renderer_vulkan/vk_pipeline_cache.h"
 #include "video_core/renderer_vulkan/vk_render_manager.h"
@@ -130,13 +133,16 @@ private:
     bool AccelerateDrawBatchInternal(bool is_indexed, bool required);
 
     /// Setup index array for AccelerateDrawBatch
-    void SetupIndexArray();
+    bool SetupIndexArray();
 
     /// Setup vertex array for AccelerateDrawBatch
     void SetupVertexArray();
 
     /// Setup the fixed attribute emulation in vulkan
-    void SetupFixedAttribs();
+    void SetupFixedAttribs(bool reuse);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    void ConfigureDrawPaths(u64 program_id);
+#endif
 
     /// Setup vertex shader for AccelerateDrawBatch
     bool SetupVertexShader();
@@ -188,6 +194,10 @@ private:
     bool uniforms_initialized = false;
     u64 uniform_last_use_tick = 0;
     bool channel_reuse = false;
+    unsigned draw_paths{};
+    IOSDraw::Materials materials;
+    IOSDraw::Upload<17 * 16> fixed_upload;
+    std::array<IOSDraw::Upload<4096>, 8> index_uploads{};
 #endif
     bool async_shaders{false};
     bool async_frame_dispatch{false};

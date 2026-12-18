@@ -773,11 +773,7 @@ bool retro_load_game(const struct retro_game_info* info) {
             u64 id{};
             if (loader->ReadProgramId(id) != Loader::ResultStatus::Success)
                 id = 0;
-            if (LibRetro::ReportGameTitle(id)) {
-                const auto scale = LibRetro::FetchVariable("citra_resolution_factor", "");
-                if (scale.size() == 1 && scale[0] >= '1' && scale[0] <= '4')
-                    Settings::values.resolution_factor = scale[0] - '0';
-            }
+            LibRetro::ReportGameTitle(id);
         }
 #endif
         // Stash the loader so System::Load can reuse it instead of re-opening
