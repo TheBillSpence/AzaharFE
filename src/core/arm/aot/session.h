@@ -113,6 +113,7 @@ public:
 
     uint32_t Count() const { return count; }
     bool Active(const void* space) const { return table && space == table && !rejected; }
+    bool Stale() const { return rejected; }
     bool HasPack() const { return count != 0; }
     void Invalidate() { dirty.store(true, std::memory_order_relaxed); }
     void Invalidate(uint32_t address, size_t length) {

@@ -18,6 +18,7 @@
 #ifdef IOS
 #include <cstdio>
 #include "citra_libretro/environment.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #include "core/arm/ios_native_preview.h"
 #include "core/arm/aot/session.h"
 #endif
@@ -186,6 +187,8 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
             const char* result = native.Open(Core::AOT::BundledLibrary(), program_id,
                 codeset->entrypoint, code.data(), bytes <= code.size() ? bytes : 0);
             bind_native = native.HasPack();
+            AZFlight::Mark(AZFlight::CpuStart, bind_native ? AZFlight::BundleReady : AZFlight::BundleRejected);
+            AZFlight::Mark(AZFlight::AotEntries, native.Count());
             char line[160];
             std::snprintf(line, sizeof(line), "AOT27 status=%s title=%016llX entries=%u fallback=fastinterp",
                           result, static_cast<unsigned long long>(program_id), native.Count());

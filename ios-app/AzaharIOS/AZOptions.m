@@ -1,7 +1,7 @@
 #import "AZOptions.h"
 
 NSArray<NSString *> *AZOptionKeys(void) {
-    return @[@"AzaharGameTuning", @"AzaharCompactStartup", @"AzaharJITPreset", @"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile",
+    return @[@"AzaharGameTuning", @"AzaharCompactStartup", @"AzaharJITPreset", @"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharWaitForJIT", @"AzaharDeepProfile",
              @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"citra_graphics_api", @"citra_resolution_factor",
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
@@ -14,6 +14,7 @@ NSString *AZOptionTitle(NSString *key) {
     return @{@"AzaharGameTuning":@"Game performance profiles",
              @"AzaharCompactStartup":@"Low-memory startup",
              @"AzaharJITPreset":@"JIT", @"AzaharExperimentalJIT":@"CPU JIT", @"AzaharJITSpeed":@"JIT performance mode",
+             @"AzaharWaitForJIT":@"Wait for StikDebug",
              @"AzaharDeepProfile":@"Detailed CPU/GPU profiling",
              @"AzaharShaderJIT":@"Native shader JIT (CPU paths)",
              @"AzaharSoftwareThreads":@"Software graphics threads",
@@ -42,7 +43,7 @@ NSString *AZOptionTitle(NSString *key) {
 NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharAOT"] || [key isEqual:@"AzaharGameTuning"] || [key isEqual:@"AzaharCompactStartup"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharJITPreset"]) return @[@"combined", @"off", @"custom"];
-    if ([key isEqual:@"AzaharExperimentalJIT"]) return @[@"off", @"on"];
+    if ([key isEqual:@"AzaharExperimentalJIT"] || [key isEqual:@"AzaharWaitForJIT"]) return @[@"off", @"on"];
     // The first value preserves the speed default for legacy manual configurations.
     if ([key isEqual:@"AzaharJITSpeed"]) return @[@"fast", @"fastmem", @"fastmemfp", @"hyper", @"hyperfp", @"turbo", @"direct", @"linked", @"safe"];
     if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharRebuildInterruptedCache"]) return @[@"off", @"on"];
@@ -156,7 +157,7 @@ NSDictionary<NSString *, NSString *> *AZRecoveryOptions(
         values[@"AzaharPresentation"] = @"metal_sync";
     for (NSString *key in @[@"AzaharGameTuning", @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
                             @"AzaharChannelReuse", @"AzaharFrameCompiler", @"AzaharFrameReuse",
-                            @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview", @"AzaharDeepProfile", @"AzaharAsyncShaders",
+                            @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview", @"AzaharWaitForJIT", @"AzaharDeepProfile", @"AzaharAsyncShaders",
                             @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB"]) values[key] = @"off";
     if ([stage isEqual:@"vulkan"]) values[@"citra_use_disk_shader_cache"] = @"disabled";
     if ([stage isEqual:@"jit"]) {

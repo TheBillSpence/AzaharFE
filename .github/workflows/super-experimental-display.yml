@@ -358,6 +358,7 @@ jobs:
           python3 tools/release-identity.py verify "$app"
           cp LICENSE.txt "$app/LICENSE.txt"
           cp AZAHARFE-NOTICE.md "$app/AZAHARFE-NOTICE.md"
+          cp tools/ios-aot/NOTICE.txt "$app/3dsrecomp-NOTICE.txt"
 
       - name: Sign publisher manifest (canonical branch only)
         if: github.repository == 'TheBillSpence/AzaharFE' && github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY'

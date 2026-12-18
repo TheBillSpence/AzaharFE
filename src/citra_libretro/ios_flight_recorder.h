@@ -46,12 +46,32 @@ enum Slot : unsigned {
     AllocationDetail,
     AllocationStartedNs,
     QueueLockLate,
+    CpuStart,
+    PermissionWaitMs,
+    AotEntries,
+    AotCalls,
+    AotTicks,
+    AotFallbackTicks,
+    AotMisses,
+    AotStale,
     Count
 };
 constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
 constexpr std::uint64_t AllocationVersion = 0x415a464c00000002ULL;
 constexpr std::uint64_t CoreVersion = 0x415a464c00000003ULL;
-constexpr std::uint64_t Version = 0x415a464c00000004ULL;
+constexpr std::uint64_t GpuVersion = 0x415a464c00000004ULL;
+constexpr std::uint64_t Version = 0x415a464c00000005ULL;
+constexpr std::size_t GpuBytesV4 = CpuStart * sizeof(std::uint64_t);
+enum CpuChoice : unsigned {
+    Opening, CheckDebugger, WaitDebugger, ProbeMappings, JitReady,
+    NoPermission, Interpreted, CheckBundle, BundleReady, BundleRunning, BundleRejected
+};
+inline const char* CpuName(std::uint64_t choice) {
+    constexpr const char* names[] = {"opening", "checking", "waiting", "mapping", "jit",
+        "fastinterp-no-permission", "fastinterp", "checking-bundle", "bundle-ready",
+        "native", "bundle-rejected"};
+    return choice <= BundleRejected ? names[choice] : "unknown";
+}
 constexpr std::size_t CoreBytesV3 = FailureContextReady * sizeof(std::uint64_t);
 constexpr std::size_t AllocationBytesV2 = CorePhase * sizeof(std::uint64_t);
 constexpr std::size_t LegacyBytes = AllocationBytes * sizeof(std::uint64_t);

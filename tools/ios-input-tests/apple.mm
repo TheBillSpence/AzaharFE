@@ -42,6 +42,9 @@ int main() {
         normal[@"AzaharFrameCompiler"] = @"on";
         normal[@"AzaharHalfRGB"] = @"on";
         normal[@"AzaharNativePreview"] = @"on";
+        assert([normal[@"AzaharWaitForJIT"] isEqual:@"off"]);
+        assert(AZRecoveryOptions(normal, @"permission") == normal);
+        normal[@"AzaharWaitForJIT"] = @"on";
         assert(AZRecoveryOptions(normal, nil) == normal);
         assert(AZRecoveryOptions(normal, @"unknown") == normal);
         NSDictionary *retry = AZRecoveryOptions(normal, @"vulkan");
@@ -53,6 +56,7 @@ int main() {
         assert([retry[@"AzaharHalfRGB"] isEqual:@"off"]);
         assert([retry[@"AzaharNativePreview"] isEqual:@"off"]);
         assert([retry[@"AzaharAOT"] isEqual:@"off"]);
+        assert([retry[@"AzaharWaitForJIT"] isEqual:@"off"]);
         assert([normal[@"citra_resolution_factor"] isEqual:@"4"]);
         assert([normal[@"AzaharFrameCompiler"] isEqual:@"on"]);
         retry = AZRecoveryOptions(normal, @"jit");
@@ -104,6 +108,11 @@ int main() {
         assert([AZLaunchOptions(game)[@"AzaharExperimentalJIT"] isEqual:@"off"]);
         AZSetValue(@"AzaharExperimentalJIT", @"on", game);
         assert([AZLaunchOptions(game)[@"AzaharJITSpeed"] isEqual:@"linked"]);
+        assert([AZLaunchOptions(game)[@"AzaharWaitForJIT"] isEqual:@"off"]);
+        AZSetValue(@"AzaharWaitForJIT", @"on", game);
+        assert([AZLaunchOptions(game)[@"AzaharWaitForJIT"] isEqual:@"on"]);
+        assert([AZLaunchOptions(nil)[@"AzaharWaitForJIT"] isEqual:@"off"]);
+        AZSetValue(@"AzaharWaitForJIT", nil, game);
         AZSetValue(@"AzaharJITPreset", @"off", nil);
         assert([AZLaunchOptions(game)[@"AzaharExperimentalJIT"] isEqual:@"on"]);
         AZSetValue(@"AzaharJITPreset", nil, game);

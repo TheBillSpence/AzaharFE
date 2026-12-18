@@ -115,7 +115,7 @@ static NSURL *AZSupportURL(BOOL *live) {
                  @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
                  @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache", @"AzaharChannelReuse",
                  @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview", @"AzaharFrameReuse"];
-    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharVulkanReadback", @"AzaharPresentation"];
+    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharWaitForJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (BOOL)showsSupportCheckout { return !self.perGame && !self.restartOnClose && !self.sessionOptions && AZSupportURL(NULL) != nil; }
@@ -270,6 +270,7 @@ static NSURL *AZSupportURL(BOOL *live) {
                 [key isEqual:@"AzaharGameTuning"] ? @"Recognized Vulkan games can skip unused shader stages, simplify alpha tests or reuse identical vertex data. Your resolution stays the same. Detailed profiling records the work saved. Reopen the game to apply." :
                 [key isEqual:@"AzaharPresentation"] ? @"Split Async Metal is the default. After an interrupted graphics startup, Low-memory startup retries once with Direct Metal. CPU readback is the compatibility mode. Reopen the game to switch." :
                 [key isEqual:@"AzaharTouchSize"] ? @"Bottom touchscreen height relative to the main screen in landscape." :
+                [key isEqual:@"AzaharWaitForJIT"] ? @"Off checks once at launch. Turn on to allow up to 15 seconds to attach StikDebug when CPU JIT is requested. A matching bundled game skips this wait." :
                 [key isEqual:@"AzaharShaderJIT"] ? @"Native ARM64 vertex shader JIT for CPU-executed shaders and TEV/alpha JIT for the software rasterizer. Vulkan uses GPU shaders for accelerated draws. Requires JIT permission; reopen to apply." :
                 [key isEqual:@"AzaharSoftwareRasterizer"] ? @"Optimized uses a dedicated raster workgroup, runs small triangles inline and rejects safe hidden pixels before shading. Reference retains the previous dispatch and pixel path. Reopen the game to apply." :
                 [key isEqual:@"citra_use_disk_shader_cache"] ? @"Vulkan: store and reload encountered shaders and pipeline descriptions. Keep this enabled for faster repeat launches. Software rendering does not use this cache." :
