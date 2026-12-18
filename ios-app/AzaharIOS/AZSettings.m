@@ -115,7 +115,7 @@ static NSURL *AZSupportURL(BOOL *live) {
                  @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
                  @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache", @"AzaharChannelReuse",
                  @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharFrameReuse"];
-    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation"];
+    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (BOOL)showsSupportCheckout { return !self.perGame && !self.restartOnClose && !self.sessionOptions && AZSupportURL(NULL) != nil; }
@@ -281,7 +281,8 @@ static NSURL *AZSupportURL(BOOL *live) {
                 [key isEqual:@"AzaharChannelReuse"] ? @"Experimental. Reuse saved colour or transparency when a game reads back part of the image it is drawing. Reopen the game to apply. Turn this off if colours or effects look wrong." :
                 [key isEqual:@"AzaharVulkanReadback"] ? @"Pipelined readback polls three persistent staging buffers instead of blocking each frame. Synchronous preserves the compatibility path. Reopen the game to apply." :
                 [key isEqual:@"AzaharRebuildInterruptedCache"] ? @"If a previous shader cache load was interrupted, rebuild only that title’s Vulkan shader caches on launch. Does not delete saves. Off retains the existing recovery behavior." :
-                 [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"On by default. Skips unused parts of Vulkan shaders. This can take longer the first time shaders compile. Works without StikDebug. Reopen to apply." :
+                [key isEqual:@"AzaharHalfRGB"] ? @"Off by default. Uses lower precision for some color calculations on supported devices with Vulkan shader specialization enabled. Colors may change. Reopen the game to apply." :
+                [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"On by default. Skips unused parts of Vulkan shaders. This can take longer the first time shaders compile. Works without StikDebug. Reopen to apply." :
                  [key isEqual:@"AzaharAsyncShaders"] ? @"Experimental Vulkan-only background shader compilation. It can reduce stalls but may temporarily omit graphics. Off is recommended for stability." :
                 [key isEqual:@"AzaharJITPreset"] ? @"SUPER Automatic combines guarded Fastmem, CPU JIT and both shader JIT paths. FastInterp runs without debugger permission. If CPU JIT is unavailable, FastInterp is used instead. Graphics API remains separately selectable. This branch is highly experimental." :
                 [key isEqual:@"AzaharExperimentalJIT"] ? @"On iOS 27, attach StikDebug with universal.js before launching with JIT." :

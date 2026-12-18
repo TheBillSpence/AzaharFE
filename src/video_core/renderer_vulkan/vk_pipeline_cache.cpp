@@ -146,11 +146,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     };
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    // Use the experimental Vulkan optimization setting as opt-in, with
-    // an explicit negotiated float16 feature and profile-keyed cache.
+    // Specialization can be enabled without reducing arithmetic precision.
+    // Half RGB requires an independent opt-in and negotiated Float16 support.
     profile.vk_fragment_half = instance.IsShaderFloat16Supported() &&
                                !profile.vk_disable_spirv_optimizer &&
-                               profile.vk_use_spirv_generator;
+                               profile.vk_use_spirv_generator &&
+                               LibRetro::FetchVariable("AzaharHalfRGB", "off") == "on";
     LOG_INFO(Render_Vulkan, "Experimental FP16 TEV RGB arithmetic: {}",
              static_cast<bool>(profile.vk_fragment_half));
 #endif

@@ -40,6 +40,8 @@ int main() {
         NSMutableDictionary *normal = [AZLaunchOptions(game) mutableCopy];
         normal[@"citra_resolution_factor"] = @"4";
         normal[@"AzaharFrameCompiler"] = @"on";
+        normal[@"AzaharHalfRGB"] = @"on";
+        normal[@"AzaharNativePreview"] = @"on";
         assert(AZRecoveryOptions(normal, nil) == normal);
         assert(AZRecoveryOptions(normal, @"unknown") == normal);
         NSDictionary *retry = AZRecoveryOptions(normal, @"vulkan");
@@ -48,6 +50,8 @@ int main() {
         assert([retry[@"AzaharExperimentalJIT"] isEqual:@"on"]);
         assert([retry[@"AzaharShaderPrecompile"] isEqual:@"off"]);
         assert([retry[@"AzaharFrameCompiler"] isEqual:@"off"]);
+        assert([retry[@"AzaharHalfRGB"] isEqual:@"off"]);
+        assert([retry[@"AzaharNativePreview"] isEqual:@"off"]);
         assert([normal[@"citra_resolution_factor"] isEqual:@"4"]);
         assert([normal[@"AzaharFrameCompiler"] isEqual:@"on"]);
         retry = AZRecoveryOptions(normal, @"jit");
@@ -75,7 +79,7 @@ int main() {
         assert([AZLaunchOptions(game)[@"AzaharChannelReuse"] isEqual:@"on"]);
         assert([AZLaunchOptions(nil)[@"AzaharChannelReuse"] isEqual:@"off"]);
         AZSetValue(@"AzaharChannelReuse", nil, game);
-        for (NSString *key in @[@"AzaharNativePreview", @"AzaharFrameReuse"]) {
+        for (NSString *key in @[@"AzaharHalfRGB", @"AzaharNativePreview", @"AzaharFrameReuse"]) {
             [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
             AZSetValue(key, nil, game);
             NSDictionary *baseOptions = AZLaunchOptions(game);
@@ -86,7 +90,7 @@ int main() {
             assert([AZLaunchOptions(nil)[key] isEqual:@"off"]);
             assert(AZLaunchOptionsRequireRestart(baseOptions, AZLaunchOptions(game)));
         }
-        for (NSString *key in @[@"AzaharNativePreview", @"AzaharFrameReuse"]) {
+        for (NSString *key in @[@"AzaharHalfRGB", @"AzaharNativePreview", @"AzaharFrameReuse"]) {
             assert([AZLaunchOptions(game)[key] isEqual:@"on"]);
             AZSetValue(key, nil, game);
         }

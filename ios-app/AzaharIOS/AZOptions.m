@@ -5,7 +5,7 @@ NSArray<NSString *> *AZOptionKeys(void) {
              @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"citra_graphics_api", @"citra_resolution_factor",
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
-             @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharChannelReuse",
+             @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharChannelReuse",
              @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharFrameReuse",
              @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
@@ -27,6 +27,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharRebuildInterruptedCache":@"Rebuild interrupted shader cache",
              @"AzaharAsyncShaders":@"Async shader compilation",
              @"AzaharVulkanShaderOptimize":@"Vulkan GPU shader specialization",
+             @"AzaharHalfRGB":@"Half-precision color (experimental)",
              @"AzaharChannelReuse":@"Vulkan channel reuse",
              @"AzaharFrameCompiler":@"Frame compilation",
              @"AzaharNativeLeaves":@"Native game functions",
@@ -45,7 +46,7 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharJITSpeed"]) return @[@"fast", @"fastmem", @"fastmemfp", @"hyper", @"hyperfp", @"turbo", @"direct", @"linked", @"safe"];
     if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharRebuildInterruptedCache"]) return @[@"off", @"on"];
     if ([key isEqual:@"citra_use_disk_shader_cache"]) return @[@"enabled", @"disabled"];
-    if ([key isEqual:@"AzaharChannelReuse"] || [key isEqual:@"AzaharNativePreview"] ||
+    if ([key isEqual:@"AzaharHalfRGB"] || [key isEqual:@"AzaharChannelReuse"] || [key isEqual:@"AzaharNativePreview"] ||
         [key isEqual:@"AzaharFrameReuse"]) return @[@"off", @"on"];
     // AZValue only uses the first choice when neither scope has a valid preference.
     if ([key isEqual:@"AzaharShaderPrecompile"] || [key isEqual:@"AzaharFrameCompiler"] ||
@@ -155,7 +156,7 @@ NSDictionary<NSString *, NSString *> *AZRecoveryOptions(
     for (NSString *key in @[@"AzaharGameTuning", @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
                             @"AzaharChannelReuse", @"AzaharFrameCompiler", @"AzaharFrameReuse",
                             @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharDeepProfile", @"AzaharAsyncShaders",
-                            @"AzaharVulkanShaderOptimize"]) values[key] = @"off";
+                            @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB"]) values[key] = @"off";
     if ([stage isEqual:@"vulkan"]) values[@"citra_use_disk_shader_cache"] = @"disabled";
     if ([stage isEqual:@"jit"]) {
         values[@"AzaharJITPreset"] = @"off";
