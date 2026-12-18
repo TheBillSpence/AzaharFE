@@ -1014,3 +1014,56 @@ In Detailed CPU/GPU profiling, `[rb-perf] azahar experiments` reports totals ove
 Build #79 exposed an existing difference in the vertex and fragment push constant declarations. The follow-up aligns the declarations, adds a second-use admission check and a dense packet loop. The host suite covers 50,000 generated arithmetic functions and 320,000 dynamic writes. A separate local sanitizer check compared 256,000 synthetic lists with an independent walker, including header mutations, truncation and changed payloads. All 15,943,398 accepted writes agreed on final register values and dirty bits. Across 500,000 simulated transfers, 18,938 reused outputs matched fresh pixel copies. These are synthetic checks. Real workload coverage, iOS GPU execution and speed still require a phone.
 
 **[Build #80](https://github.com/TheBillSpence/AzaharFE/actions/runs/49878756779) passed** for [541cf73](https://github.com/TheBillSpence/AzaharFE/commit/541cf7308a83e08b732dd79a3925897fece0ee08). On Linux ARM64, all 26 JIT tests passed including native function parity, flags, ticks, code invalidation and stepping. The normal and instanced shader pairs linked and the instanced SPIR-V passed validation. macOS passed the option, replay, folding, reuse, graphics and packaging checks. Both downloaded archive digests and the IPA checksum matched. The IPA passed ZIP integrity checks and inspection confirmed build 80 and all three keys in both app and core. SHA-256 of the unsigned test IPA is `d12dbd8e432def53fde417a72ce9f1574f76d3acd3de2f1f8ffb66b21ac91c47`. Publisher signing, attestation and official release were skipped for this experimental branch.
+
+## December 16, 2026 — Metal presentation across long frame gaps
+
+On `experiment/channel-reuse`, [ae9b599](https://github.com/TheBillSpence/AzaharFE/commit/ae9b5998337ab0b573b8bea1acf8a2a71a8d68f4) addresses a potential false switch to CPU readback during loading and pipeline creation. The earlier app started its wall timer even when the current call had just presented. The next few video callbacks could use up the entire timeout while the emulation thread was producing no new frames. Once fallback starts, BeginReadbackFallback stops accepting new Metal work for that session. The old log combined a hard error and an expired timeout in the same message, so a prior fallback cannot be attributed conclusively to this bug.
+
+The frontend now clears the timer on queue acceptance, pause, resume and layout suspension. With valid geometry each unconfirmed interval contributes at most 250 ms to the two-second timeout. Fallback still happens immediately for a negative bridge result. Continuous polling at four attempts per second or faster retains the two-second limit. At lower rates fallback can take longer. The frontend rechecks queue acceptance before switching on timeout and logs result, attempts and geometry on fallback. No changes to queue ownership, Metal synchronization, GPU deadlines, JIT, shader compilation, game timing, resolution, saves or experimental settings.
+
+The new C++17 tests run in the Apple input test step. Local optimized and ASan/UBSan builds passed with leak detection disabled for the sanitizer run. A separate host probe enumerated 468,512 five-poll traces with nonnegative results. Of these, 310,464 crossed the old wall-time limit and none triggered early readback under the new policy. Another 100,000 simulated continuous no-progress traces with 1–250 ms intervals fell back at the first poll at or beyond two seconds. These checks model producer timing only.
+
+On device use the same save, scale, settings and starting thermal state. Compare a cold pipeline transition and a warmed pass separately. Look for `METAL27 retaining Metal after video gap` followed by accepted Metal presents and a continuing `presentation=metal_split`. A negative result on fallback indicates a bridge rejection and needs separate investigation. Compare game_fps and speed_pct as well as presentation. A queue acceptance does not measure physical display scanout. Check pause, resume, rotation, both screens, audio, stop and relaunch. A change in resolution from 3× to 4× alone increases the internal pixel count by 78%. The Metal change does not remove that GPU load or the cost of building new pipelines.
+
+[Build #81](https://github.com/TheBillSpence/AzaharFE/actions/runs/49897597142) passed. Verified its ARM64 executables, archive and identity. The unsigned IPA SHA-256 was `22d7429521aea4e92ae790dba9e3f21a6dddac79d7821bd8fb37330509705990`.
+
+## December 17, 2026 — LiveContainer startup and game profiles
+
+[Source changes](https://github.com/TheBillSpence/AzaharFE/commit/b5495e09960695909eee81047a7613a43c14ec01) on `experiment/channel-reuse`. The report is a freeze followed by exit on first game boot in LiveContainer. The available recording from #80 reached a clean stop. It shows heavy shader waits, thermal pressure and no successful transfer reuse that run. It cannot establish the termination reason or evaluate the #81 Metal change. There is no verified on-device speedup or crash resolution yet.
+
+### Low-memory startup
+
+This switch defaults to On, globally and with game overrides. For a fresh combined Fastmem launch the CPU reserves seven 16 MiB leases and one 64 MiB lease in two batches. CPU and native shader reservations total 208 MiB with the 32 MiB shader pool, down from 320 MiB, excluding a small JIT probe. This measures requested virtual capacity. Resident memory and process headroom are logged separately. Smaller caches may cause more clears. Compare JIT27HEALTH and warm frame times when evaluating this tradeoff. Reused leases may remain resident until process exit. No debugger permission changes.
+
+The worker writes an atomic stage marker under AzaharSystem using a digest of the same filename key as game preferences. BOOT27 reports the stage, recovery flag, footprint and process memory headroom. Negative memory samples mean unavailable. A clean worker join or 1,200 active frames after the first video with a Metal submission or delivered CPU image clears the marker. A force-close during this window can also trigger recovery.
+
+If interrupted, reopen the same game. For this session only the app uses 1×, one compiler worker per pool, three outstanding Vulkan submissions and disables the optional graphics and native experiments, profiling, async shaders, specialization, shader precompile and interrupted cache rebuild. Interruption at `jit` also falls back to the interpreter. At `vulkan` it bypasses disk shaders without deleting them. The prior stage appears in BOOT27. Saved preferences are unchanged. Turning off Low-memory startup disables marker recovery and restores the earlier CPU reservation policy. Separate game profiles still apply if enabled.
+
+The compiler now initializes once across workers. Precompilation keeps up to two jobs per worker queued, capped at eight. Completion wakes the waiter instead of requiring a 50 ms sleep for each incomplete batch. A thrown shader compile exception publishes failure and wakes dependents. A failure after successful compilation cannot invalidate an already published shader. Terminal GPU failures retain the existing halt and reopen policy to protect live resources.
+
+### Game performance profiles
+
+The Vulkan loader reports the retail program ID before device creation. PROFILE27 logs the selected plan. These ten demanding test cases use experimental starting values for older devices. Their order does not represent benchmark rankings. The scale ceiling can only reduce an inherited resolution. A per-game resolution wins outside temporary recovery. Disabling profiles restores the original eight-submission cap. Low-memory startup by itself limits normal compilation to two workers per pool. Both settings apply on relaunch.
+
+| Game | Maximum inherited scale | Outstanding submissions | Workers per compiler pool |
+| --- | --- | --- | --- |
+| Metal Gear Solid Snake Eater 3D | 2× | 4 | 2 |
+| Resident Evil Revelations | 2× | 3 | 2 |
+| Monster Hunter 4 Ultimate | 2× | 5 | 2 |
+| Monster Hunter Generations | 2× | 4 | 2 |
+| Xenoblade Chronicles 3D | 1× | 4 | 1 |
+| Hyrule Warriors Legends | 1× | 3 | 2 |
+| Luigi’s Mansion Dark Moon | 2× | 4 | 1 |
+| Super Smash Bros. for Nintendo 3DS | 3× | 3 | 2 |
+| Kid Icarus Uprising | 2× | 3 | 2 |
+| Pokémon Ultra Sun | 3× | 4 | 2 |
+
+The profile table recognizes 35 exact program IDs. Other IDs keep their requested scale. Source data includes the [3dsdb catalog](https://github.com/hax0kartik/3dsdb). Frame reuse and channel analysis now take separate breaks for 512 requests after 128 unsuccessful probes. During the break the renderer executes transfers and requests all color channels so deferred writes are repaired. On a synthetic replay of 13,636 eligible zero-hit transfers, 2,816 probes ran. This counts avoided probes only.
+
+### Verification and next device check
+
+Optimized and ASan/UBSan host runs passed for JIT pool ownership, profile selection, replay, transfer history, feedback snapshots, channel dependencies and fragment inputs. Leak detection was disabled. An additional local pixel comparison exercised 128 cooldown transitions with 65,536 skipped checks. A host simulation with mock workers exercised 96 shader jobs including thrown compiler and cache enqueue errors. No waiter stayed blocked. The Linux ARM64 suite passed all 26 JIT tests.
+
+Start with both new switches on. Check cold launch, stop, same-game relaunch and switching games. If the app exits, preserve the iOS crash or JetsamEvent report matching LiveContainer and the occurrence time, then check the prior BOOT27 stage on relaunch. Export AzaharJITDiagnostics.txt and the matching flight recorder before another session rotates them. Compare warmed 60-second runs with profiles on and off at identical pinned resolution and similar phone temperature. Record game FPS, speed, p95 frame time, Metal fallback, shader waits, cache clears and visual or audio regressions. Compare inherited resolution separately.
+
+[Build #82](https://github.com/TheBillSpence/AzaharFE/actions/runs/50197995750) passed on iOS and Linux ARM64. The download matched both artifact digests and the IPA checksum. The app and core are ARM64. The manifest matched the branch, commit, run and build number. Inspection confirmed all ten profile names, BOOT27 and PROFILE27 diagnostics and both sides of the compiler, GPU depth and compact JIT options. The unsigned test IPA SHA-256 is `954cf8c1720d129e213374511f8ddcb3bfd7c44956b266a9a8d6e080ca2638e1`. No official release was published.
