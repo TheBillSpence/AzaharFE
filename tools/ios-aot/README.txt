@@ -1,41 +1,59 @@
 AzaharFE Native Builder for Windows x64
-=======================================
+======================================
 
-1. Extract the whole ZIP on your PC. Keep the bin folder beside the app.
-2. Run AzaharFE-Native-Builder.exe. Pick the AOT base IPA, then your own
-   decrypted cartridge (.cci, .3ds or .cxi). Choose a new IPA filename.
-3. Leave the window open while it compiles. It may need several GB of
-   temporary space. Nothing is uploaded. Keep the finished IPA private.
-4. Back up your saves before changing apps. Install the new IPA through
-   your usual signing and installation process, including its Frameworks.
-   Open the same cartridge inside AzaharFE. You still need the game file.
+First build
 
-The base IPA alone has no game code. This build targets iOS 16 or later.
-It automatically selects the packaged game by title, then checks the
-executable. Bundled native code is on by default. Switch it off and reopen
-to compare with your regular CPU settings. The older Snake Eater native
-preview is separate and can stay off. A recovery launch skips native code.
+1. Extract the whole ZIP to a folder on your PC. Leave the base IPA, the
+   bin folder and AzaharFE-Native-Builder.exe together.
+2. Open AzaharFE-Native-Builder.exe and choose your own decrypted cartridge
+   (.cci, .3ds or .cxi). You can also drop the game onto the EXE.
+3. Pick a new filename such as Snake-Eater-Native.ipa. The compiler needs
+   temporary disk space and may take a while on older PCs. Leave it open.
+4. Back up your saves. Sign and install the new personal IPA in your usual
+   way. The signing tool needs to include the libraries in Frameworks.
+   Open the same cartridge in AzaharFE. The game file is still required.
 
-Build 89 and later show "ARM64 library verified" after loading and
-"Native ARM64 code ran" after the core reports native work. You can also
-look for AOT27 status=ready and increasing native_ticks in diagnostics.
-A v5 flight report with cpu=native means compiled code ran. An entry count
-alone only shows that the builder found code. Neither counter measures FPS.
+If there is no base IPA in the folder, the app asks you to select one.
+The base alone runs the emulator without a bundled game. A personal IPA
+contains compiled game code. Keep it private. No files are uploaded.
 
-If you're using the base IPA by itself, it checks for debugger permission
-once. With no debugger it starts FastInterp. Turn on Wait for StikDebug
-in advanced settings only if you need time to attach after opening a game.
-A matching native build skips the debugger check. Launching your chosen
-game through the new IPA does not require changing your saved JIT preset.
+Check the result
 
-If the title matches but code has changed or the library cannot load, this
-session uses FastInterp. Other titles retain their usual CPU settings.
-The builder targets the main executable. Relocated modules, uncovered code
-and unsupported instructions use emulation. Azahar handles system calls,
-graphics and sound. This experiment does not change any game's frame cap.
+Look for "Native ARM64 code ran" in the app or cpu=native on the v5
+flight report. "ARM64 library verified" means it loaded. Increasing
+native_ticks in AOT27 diagnostics confirms execution. These are emulated
+timing units. Check the Performance lines separately to compare FPS.
 
-The builder reads a local cartridge you trust. It does not include a ROM,
-game assets, keys, a decryption service or a signing service. Only install
-your own output. The unsigned Windows tools and IPA are experimental.
-The source is in TheBillSpence/AzaharFE on experiment/arm64-aot under
-tools/ios-aot. See the included notices and source for component licenses.
+Optional second build for the same game
+
+1. Play through a slow section in a personal IPA made with build 90 or
+   later. Stop the game normally. Save AzaharJITDiagnostics.txt before
+   playing a different game. Do not use a .bin flight file for this step.
+2. Copy that text file to Windows. Drop the log on the EXE and choose
+   the same game when asked. You can also select both files together.
+3. Save the result under a new name. The builder only uses hints from
+   the matching title and executable. Its final message reports how many
+   logged addresses are in the new entry table. If no targets match,
+   there is no reason to reinstall for this pass.
+4. Compare the same save, scene and resolution. More native targets do
+   not guarantee higher FPS. A repeatable result matters more than a peak.
+
+Troubleshooting
+
+Bundled native code is on by default. Turn it off and reopen the game
+to compare against regular emulation. The separate Snake Eater native
+preview can stay off. A recovery launch skips bundled code for that run.
+
+Matching native launches skip the StikDebug check. The ordinary CPU path
+checks permission once unless Wait for StikDebug is enabled. Other games
+keep their own settings. Changed executable code or a failed library load
+can cause a matching game to run in FastInterp for that session.
+
+The target is iOS 16 or later. This experimental build recompiles the main
+CPU executable. Azahar handles graphics, sound and system calls. Dynamic
+modules and unsupported instructions use emulation. No game's frame limit
+is changed. The unsigned tools include no game, firmware or keys.
+Use your own trusted dump and keep generated IPAs private.
+
+Source is under tools/ios-aot in TheBillSpence/AzaharFE on the
+experiment/arm64-aot branch. License notices are included.
