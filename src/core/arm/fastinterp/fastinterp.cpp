@@ -93,10 +93,13 @@ void ARM_FastInterp::Run() {
 
 #ifdef IOS
         const bool bundled = AOT::session.Active(page_table_.get());
-        if (bundled && !exclusive_.valid) {
+        // Materializing lazy ARM flags is unnecessary for a missing entry.
+        const auto entry = bundled && !exclusive_.valid
+            ? AOT::session.Probe(state_.page_pointers, pc | u32(state_.thumb_mode)) : nullptr;
+        if (entry) {
             u32 flags = GetCPSR();
             const auto available = std::min<s64>(timer->GetDowncount(), 16384);
-            const auto result = AOT::Execute(memory_, state_.page_pointers, state_.regs.data(),
+            const auto result = AOT::ExecuteEntry(entry, memory_, state_.page_pointers, state_.regs.data(),
                 flags, state_.vfp_regs.data(), state_.fpscr, state_.cp15_thread_uro,
                 static_cast<s32>(available));
             if (result.cycles || result.call || result.interpret || state_.PC() != pc) {
@@ -891,7 +894,9 @@ chain:
 
     // Try to chain to the next block instead of returning to Run()
 #ifdef IOS
-    if (AOT::session.Active(page_table_.get()))
+    // Keep ordinary FastInterp chaining in dynamically loaded modules. Return
+    // to the native dispatcher at the first branch back into the executable.
+    if (AOT::session.Active(page_table_.get()) && AOT::session.InText(local_pc))
         goto done;
 #endif
     if (chain_count < MAX_CHAINS) {

@@ -13,7 +13,9 @@
 #ifdef __APPLE__
 #include <pthread.h>
 #endif
+#include <vector>
 #include "abi.h"
+#include "profile.h"
 
 namespace Core::AOT {
 
@@ -42,7 +44,10 @@ class Session {
     const Entry* entries{};
     void* library{};
     uint32_t base{}, size{}, count{};
-    uint64_t fingerprint{};
+    uint64_t fingerprint{}, title_id{};
+    // Bound the binary search to the current 4 KiB region on a cache miss.
+    std::vector<uint32_t> buckets;
+    MissProfile profile;
     std::atomic<bool> dirty{false};
     bool rejected{};
 
@@ -66,6 +71,9 @@ public:
         rejected = false;
         calls = ticks = fallback = misses = services = unsupported = frames = 0;
         cache.fill({});
+        buckets.clear();
+        profile.Reset();
+        title_id = fingerprint = 0;
     }
 
     // Path comes only from the installed app's Frameworks directory. Identity
@@ -92,7 +100,7 @@ public:
             return "incompatible";
         if (*title != id || !id)
             return "wrong-title";
-        if (!text || address != layout[3] || !layout[4] || layout[4] > length ||
+        if (!text || !address || (address & 3) || address != layout[3] || !layout[4] || layout[4] > length ||
             uint64_t(address) + layout[4] > 0x100000000ULL ||
             Fingerprint(text, layout[4]) != *hash)
             return "changed-executable";
@@ -107,6 +115,19 @@ public:
         base = address;
         size = layout[4];
         fingerprint = *hash;
+        title_id = *title;
+        // Fall back to the full sorted table for unusually large layouts.
+        if (size <= 128u * 1024 * 1024) {
+            const uint32_t pages = (size + 4095u) >> 12;
+            buckets.resize(pages + 1);
+            uint32_t index = 0;
+            for (uint32_t p = 0; p <= pages; ++p) {
+                const uint64_t edge = uint64_t(base) + uint64_t(p) * 4096;
+                while (index < count && entries[index].address < edge)
+                    ++index;
+                buckets[p] = index;
+            }
+        }
         dirty.store(true);
         return "ready";
     }
@@ -124,7 +145,8 @@ public:
     bool Current(uint8_t* const* pages) {
         if (rejected)
             return false;
-        if (!dirty.exchange(false, std::memory_order_relaxed))
+        if (!dirty.load(std::memory_order_relaxed) ||
+            !dirty.exchange(false, std::memory_order_relaxed))
             return true;
         uint64_t h = 0xcbf29ce484222325ULL;
         for (uint32_t off = 0; off < size;) {
@@ -142,16 +164,47 @@ public:
         return !rejected;
     }
 
+    bool InText(uint32_t address) const {
+        return (address & ~1u) - base < size;
+    }
+
     Code Find(uint32_t address) {
-        if ((address & ~1u) - base >= size)
+        if (!InText(address))
             return nullptr;
         auto& slot = cache[(address * 0x9e3779b1u) >> 20];
         if (slot.key == address)
             return slot.fn;
-        const auto* it = std::lower_bound(entries, entries + count, address,
+        const auto page = (address - base) >> 12;
+        const auto* first = entries + (buckets.empty() ? 0 : buckets[page]);
+        const auto* end = entries + (buckets.empty() ? count : buckets[page + 1]);
+        const auto* it = std::lower_bound(first, end, address,
             [](const Entry& e, uint32_t key) { return e.address < key; });
-        slot = {address, it != entries + count && it->address == address ? it->code : nullptr};
+        slot = {address, it != end && it->address == address ? it->code : nullptr};
         return slot.fn;
+    }
+
+    Code Probe(uint8_t* const* pages, uint32_t address) {
+        if (!InText(address)) {
+            ++misses;
+            return nullptr;
+        }
+        if (!Current(pages))
+            return nullptr;
+        if (auto fn = Find(address))
+            return fn;
+        ++misses;
+        // Only instruction boundaries actually reached by a core qualify.
+        // A timeout, unsupported opcode or CRO miss must never become a seed.
+        const uint32_t remaining = size - ((address & ~1u) - base);
+        if ((address & 1u) ? remaining >= 2 : (!(address & 3u) && remaining >= 4))
+            profile.Record(address);
+        return nullptr;
+    }
+
+    template <typename Sink>
+    void ReportHints(bool final, Sink emit) {
+        if (HasPack() && !Stale())
+            profile.Report(title_id, fingerprint, final, emit);
     }
 
     void Report(char* buf, size_t capacity) const {
@@ -214,15 +267,10 @@ struct Bridge {
 // Use the same physical register file as FastInterp for floats. Copy the 16
 // integer registers once per slice, including across ordinary function returns.
 template <typename Memory>
-Result Execute(Memory& memory, uint8_t* const* pages, uint32_t* regs, uint32_t& cpsr,
-               uint32_t* vfp, uint32_t& fpscr, uint32_t tls, int32_t budget) {
-    if (budget <= 0 || !session.Current(pages))
+Result ExecuteEntry(Code fn, Memory& memory, uint8_t* const* pages, uint32_t* regs, uint32_t& cpsr,
+                    uint32_t* vfp, uint32_t& fpscr, uint32_t tls, int32_t budget) {
+    if (!fn || budget <= 0)
         return {};
-    Code fn = session.Find(regs[15] | ((cpsr >> 5) & 1));
-    if (!fn) {
-        ++session.misses;
-        return {};
-    }
     Context c{};
     std::memcpy(c.r, regs, sizeof(c.r));
     c.n = cpsr >> 31;
@@ -258,6 +306,13 @@ Result Execute(Memory& memory, uint8_t* const* pages, uint32_t* regs, uint32_t& 
     session.ticks += used;
     session.services += c.exit == EXIT_SVC;
     return {used, c.svc, c.exit == EXIT_SVC, before != session.unsupported};
+}
+
+template <typename Memory>
+Result Execute(Memory& memory, uint8_t* const* pages, uint32_t* regs, uint32_t& cpsr,
+               uint32_t* vfp, uint32_t& fpscr, uint32_t tls, int32_t budget) {
+    auto fn = budget > 0 ? session.Probe(pages, regs[15] | ((cpsr >> 5) & 1)) : nullptr;
+    return ExecuteEntry(fn, memory, pages, regs, cpsr, vfp, fpscr, tls, budget);
 }
 
 } // namespace Core::AOT

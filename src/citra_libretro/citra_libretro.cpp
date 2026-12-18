@@ -259,10 +259,13 @@ static void UpdateSettings() {
 }
 
 #ifdef IOS
-static void ReportAOT() {
+static void ReportAOT(bool final = false) {
     char line[256];
-    Core::AOT::session.Report(line, sizeof(line));
+    auto& native = Core::AOT::session;
+    native.Report(line, sizeof(line));
     LibRetro::DisplayMessage(line);
+    if (final || native.frames == 300 || native.frames % 900 == 0)
+        native.ReportHints(final, [](const char* hints) { LibRetro::DisplayMessage(hints); });
 }
 
 static void ReportNativeMemory() {
@@ -916,7 +919,7 @@ void retro_unload_game() {
     Core::System::GetInstance().Shutdown();
 #ifdef IOS
     if (Core::AOT::session.HasPack())
-        ReportAOT();
+        ReportAOT(true);
     Core::AOT::session.Reset();
 #endif
 }

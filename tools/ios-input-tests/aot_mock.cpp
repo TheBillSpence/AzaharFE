@@ -30,8 +30,9 @@ static uint32_t Slow(Context* c) {
 extern "C" {
 extern const uint32_t recomp_abi = Version;
 extern const uint64_t az_title = 0x00040000abcdef00ULL;
-extern const uint32_t az_layout[] = {1, sizeof(Context), sizeof(Host), 0x1000, 8};
-extern const uint64_t az_text_hash = 0xa8c7f832281a39c5ULL; // eight zero bytes
-extern const uint32_t recomp_entry_count = 3;
-extern const Entry recomp_entries[] = {{0x1000, ARM}, {0x1005, Thumb}, {0x1007, Slow}};
+extern const uint32_t az_layout[] = {1, sizeof(Context), sizeof(Host), 0x1000, 8196};
+extern const uint64_t az_text_hash = 0x203858a2746893f5ULL; // 8196 zero bytes
+extern const uint32_t recomp_entry_count = 5;
+extern const Entry recomp_entries[] = {{0x1000, ARM}, {0x1005, Thumb}, {0x1007, Slow},
+                                      {0x1fff, Thumb}, {0x3000, ARM}};
 }
