@@ -6,6 +6,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+  actions: read
 
 jobs:
   test-and-package:
@@ -42,12 +43,38 @@ jobs:
           gcc -std=gnu11 -O2 -ffp-contract=off -fno-math-errno -fPIC -fvisibility=hidden -shared generated/*.c -lm -o libnative.so
           g++ -std=c++20 -Wall -Wextra -Werror -O2 -Isrc tools/ios-aot/native.cpp -ldl -o native
           ./native ./libnative.so
+          compiler/target/release/emit mixed.cci mixed
+          gcc -std=gnu11 -O2 -ffp-contract=off -fno-math-errno -fPIC -fvisibility=hidden -shared mixed/*.c -lm -o libmixed.so
+          ./native ./libmixed.so mixed
       - name: Cross-compile for iPhone from the portable Windows app
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           ./tools/ios-aot/windows.ps1
           python3 tools/ios-aot/fixture.py "test result.ipa"
+          if ($LASTEXITCODE -ne 0) { throw "basic ARM test failed" }
+          ./portable/AzaharFE-Native-Builder.exe "test base.ipa" mixed.cci mixed.ipa
+          if ($LASTEXITCODE -ne 0) { throw "mixed ARM test failed" }
+          python3 tools/ios-aot/fixture.py mixed.ipa
+      # [check-ipa=RUN_NUMBER_ID] additionally tests a real unsigned base.
+      # Only a generated fixture is used. Never upload the packaged IPA.
+      - name: Download the selected base IPA for a packaging test
+        if: runner.os == 'Windows' && contains(github.event.head_commit.message, '[check-ipa=')
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          if ($env:MESSAGE -notmatch '\[check-ipa=([0-9]+)\]') { throw "Invalid run ID" }
+          gh run download $Matches[1] --repo $env:GITHUB_REPOSITORY --name azahar-super-experimental-display-unsigned --dir selected
+      - name: Test real app packaging and check original files
+        if: runner.os == 'Windows' && contains(github.event.head_commit.message, '[check-ipa=')
+        shell: pwsh
+        run: |
+          $base = (Get-Item selected/azahar-super-experimental-display-unsigned.ipa).FullName
+          ./portable/AzaharFE-Native-Builder.exe $base mixed.cci packed.ipa
+          if ($LASTEXITCODE -ne 0) { throw "Base IPA rejected" }
+          python3 tools/ios-aot/fixture.py packed.ipa $base
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:

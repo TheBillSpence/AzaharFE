@@ -33,15 +33,49 @@ struct.pack_into("<I", cart, 0x120, 32)
 cart += data + code
 Path("test.abi").write_bytes(code)
 Path("test game.cci").write_bytes(cart)
+
+# VFP memory operations, direct BLX from ARM, return through BX from Thumb.
+mixed = struct.pack("<8I",
+    0xED920A00,  # vldr s0, [r2]
+    0xEE300A00,  # vadd.f32 s0, s0, s0
+    0xED820A01,  # vstr s0, [r2, #4]
+    0xE5923004,  # ldr r3, [r2, #4]
+    0xFA000001,  # blx thumb
+    0xEF000028,  # svc 0x28
+    0xEAFFFFFE,  # b .
+    0x47703301,  # thumb: adds r3, #1 / bx lr
+)
+mixed_cart = cart[:-len(code)]
+struct.pack_into("<I", mixed_cart, 0x4000 + 0x218, len(mixed))
+struct.pack_into("<I", mixed_cart, 0x4000 + 0x60C, len(mixed))
+Path("mixed.abi").write_bytes(mixed)
+Path("mixed.cci").write_bytes(mixed_cart + mixed)
 with zipfile.ZipFile("test base.ipa", "w") as ipa:
     ipa.writestr("Payload/AzaharIOS.app/Frameworks/azahar_libretro.dylib", b"AOT27 status=")
     ipa.writestr("Payload/AzaharIOS.app/Info.plist", b"fixture")
 if len(sys.argv) > 1:
     with zipfile.ZipFile(sys.argv[1]) as z:
-        assert z.testzip() is None and len(z.namelist()) == 4
+        assert z.testzip() is None
+        if len(sys.argv) == 2:
+            assert len(z.namelist()) == 4
+        else:
+            with zipfile.ZipFile(sys.argv[2]) as base:
+                assert len(z.namelist()) == len(base.namelist()) + 2
+                for name in base.namelist():
+                    assert z.read(name) == base.read(name), name
+                print("Preserved all", len(base.namelist()), "original app entries")
         assert z.read("Payload/AzaharIOS.app/AZNative.txt") == f"{title:016X}".encode()
         lib = z.read("Payload/AzaharIOS.app/Frameworks/AZNative.dylib")
         assert struct.unpack_from("<4I", lib) == (0xfeedfacf, 0x0100000c, 0, 6)
         assert all(s in lib for s in [b"_az_layout", b"_az_text_hash", b"_az_title", b"_recomp_entries"])
-        assert cart not in lib
+        assert cart not in lib and mixed_cart not in lib
+        pos = 32
+        for _ in range(struct.unpack_from("<I", lib, 16)[0]):
+            cmd, size = struct.unpack_from("<II", lib, pos)
+            if cmd == 0x32:
+                assert struct.unpack_from("<I", lib, pos+8)[0] == 2  # PLATFORM_IOS
+                break
+            pos += size
+        else:
+            raise AssertionError("missing iPhone platform command")
         print("Verified ARM64 iOS game library and title manifest in packed test IPA")
