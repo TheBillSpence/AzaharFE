@@ -1067,3 +1067,31 @@ Optimized and ASan/UBSan host runs passed for JIT pool ownership, profile select
 Start with both new switches on. Check cold launch, stop, same-game relaunch and switching games. If the app exits, preserve the iOS crash or JetsamEvent report matching LiveContainer and the occurrence time, then check the prior BOOT27 stage on relaunch. Export AzaharJITDiagnostics.txt and the matching flight recorder before another session rotates them. Compare warmed 60-second runs with profiles on and off at identical pinned resolution and similar phone temperature. Record game FPS, speed, p95 frame time, Metal fallback, shader waits, cache clears and visual or audio regressions. Compare inherited resolution separately.
 
 [Build #82](https://github.com/TheBillSpence/AzaharFE/actions/runs/50197995750) passed on iOS and Linux ARM64. The download matched both artifact digests and the IPA checksum. The app and core are ARM64. The manifest matched the branch, commit, run and build number. Inspection confirmed all ten profile names, BOOT27 and PROFILE27 diagnostics and both sides of the compiler, GPU depth and compact JIT options. The unsigned test IPA SHA-256 is `954cf8c1720d129e213374511f8ddcb3bfd7c44956b266a9a8d6e080ca2638e1`. No official release was published.
+
+## December 17, 2026 — Same-resolution renderer changes for ten 3DS games
+
+[Commit fbe22ea](https://github.com/TheBillSpence/AzaharFE/commit/fbe22ea0a872a517574bbb030a2b3b9a56f64d0d) supersedes the per-game scale and queue table from #82. All four requested resolutions are now preserved in normal sessions. Low-memory startup and its one-session recovery remain separate. Recovery uses 1× and turns off the new paths. The global or per-game Game performance profiles switch enables the renderer code. The loader and active renderer must both recognize a supported title before any of it runs.
+
+These combinations are hypotheses for device testing. No retail game was run here. Each draw must independently meet the relevant conditions for work to be omitted.
+
+| Title | Fragment stages and lighting | Alpha test | Index data | Fixed attributes |
+| --- | --- | --- | --- | --- |
+| Metal Gear Solid Snake Eater 3D | Yes | Yes | — | Yes |
+| Resident Evil Revelations | Yes | Yes | Yes | — |
+| Monster Hunter 4 Ultimate | Yes | — | Yes | Yes |
+| Monster Hunter Generations | — | Yes | Yes | Yes |
+| Xenoblade Chronicles 3D | Yes | Yes | Yes | Yes |
+| Hyrule Warriors Legends | — | Yes | Yes | Yes |
+| Luigi’s Mansion Dark Moon | Yes | Yes | — | Yes |
+| Super Smash Bros. for Nintendo 3DS | Yes | — | Yes | Yes |
+| Kid Icarus Uprising | Yes | Yes | Yes | — |
+| Pokémon Ultra Sun | Yes | Yes | — | Yes |
+
+* The Vulkan renderer traces six texture-combiner stages backward from the final color and alpha. It retains delayed buffer dependencies, stage-zero source redirects, Dot3_RGBA and any lighting read. It converts overwritten stages to passthrough and omits unused lighting and texture bindings. The 64-entry cache checks the complete stage data and update masks. It falls back for nonstandard texture-zero types, gas fog, nonstandard fragment operation, custom textures and dumping.
+* Alpha tests use the bounds of the final clamped byte or a provable endpoint constant. If all fragments fail, ordinary draws can stop before texture binding and render-pass setup. A proven pass removes the discard. Intermediate constants and variable alpha remain dynamic unless the comparison is already guaranteed by the range.
+* The indexed path substitutes a linear draw only after checking the complete sequence against the base-vertex adjustment. Otherwise it can reuse a byte-identical prior upload in the same submission and ring generation. Format, byte count and contents must all match. Any change reverts to upload. The fixed vertex path compares the packed constant attributes and excludes formats that depend on a trailing binding for overfetch. Upload records are invalidated at a title switch.
+* Look for PROFILE27 and `[rb-perf] azahar draw paths` with Detailed CPU/GPU profiling. Check material_draws (printed as materials), plan_hits, dead_stages, unlit, alpha_removed, rejected, fixed_hits, index_hits, linear_draws and upload_bytes_saved. These are totals per reporting window. They do not establish a frame-rate improvement. A changing mesh or a shader with all stages used may save nothing. Compare on/off with the same resolution, scene, JIT, GPU settings, warm caches and temperature. Check lighting, transparent foliage, shadows, HUD, model changes and both screens. If performance drops or graphics change, disable Game performance profiles for that title and reopen.
+
+Optimized and sanitizer host checks passed, including 35 IDs at four scales, 100,000 generated combiner programs and 524,288 alpha cases. Additional local ASan/UBSan checks compared 280,000 generated fragment programs through stage selection, lighting removal, texture normalization and a separate scalar evaluation. Requested 2D bindings decreased from 749,542 to 589,231 with identical final values. A synthetic 700,000-stream index test checked format changes, mutated data, 1,484 ring wraps and 6,823 submission epochs. It found 194,751 repeat uploads and 51,703 linear draws and avoided 52,626,395 of 149,707,320 upload bytes. These synthetic counts include no estimate of iPhone FPS, CPU overhead or actual GPU execution. Leak detection was disabled for local sanitizer checks.
+
+[Build #83](https://github.com/TheBillSpence/AzaharFE/actions/runs/50204051730) passed. All 26 Linux ARM64 JIT checks passed. The Apple runner passed the renderer, input, save, build and packaging checks. Both artifact digests and the IPA checksum matched. Confirmed ARM64 app and core, branch, run, build, commit, ten title entries, startup markers, draw path selection and the renderer counters in the package. The unsigned test IPA SHA-256 is `7959ea95485c552c71d266de67be13052242cf934f013bcb1a3f9a58570f3d75`. LiveContainer cold launch, device visuals and game speed remain unverified.
