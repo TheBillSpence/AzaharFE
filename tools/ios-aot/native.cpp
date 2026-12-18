@@ -17,12 +17,13 @@ struct Memory {
 int main(int argc, char** argv) {
     using namespace Core::AOT;
     assert(argc == 2 || argc == 3);
-    const bool mixed = argc == 3;
+    const bool mixed = argc == 3 && std::string(argv[2]) == "mixed";
+    const bool indirect = argc == 3 && !mixed;
     std::vector<uint8_t*> pages(1u << 20);
     uint8_t text[4096]{};
-    std::ifstream input(mixed ? "mixed.abi" : "test.abi", std::ios::binary);
+    std::ifstream input(indirect ? "indirect.abi" : mixed ? "mixed.abi" : "test.abi", std::ios::binary);
     input.read(reinterpret_cast<char*>(text), sizeof(text));
-    assert(input.gcount() == (mixed ? 32 : 44));
+    assert(input.gcount() == (indirect ? 36 : mixed ? 32 : 44));
     pages[256] = text;
     auto status = session.Open(argv[1], 0x00040000abcdef00ULL, 0x100000, text, input.gcount());
     std::cout << "loader " << status << std::endl;
@@ -34,6 +35,37 @@ int main(int argc, char** argv) {
     pages[512] = reinterpret_cast<uint8_t*>(buffer);
     regs[2] = 0x200000;
     regs[15] = 0x100000;
+    if (indirect) {
+        const bool rebuilt = std::string(argv[2]) == "after";
+        regs[2] = 0x100021;
+        regs[14] = 0x200000;
+        auto run = [&] { return Execute(memory, pages.data(), regs, flags, vfp, fpscr, 0, 100); };
+        for (int start = 0; start < 2; ++start) {
+            regs[15] = start ? 0x100004 : 0x100000;
+            regs[0] = start ? 3 : 0;
+            flags = 0x10;
+            for (int n = 0; n < 4 && regs[15] != 0x200000; ++n) {
+                if (!run().cycles) break;
+            }
+            std::cout << "start " << start << " end " << std::hex << regs[15] << std::dec
+                      << " R0 " << regs[0] << " misses " << session.misses << std::endl;
+            if (rebuilt) {
+                assert(regs[15] == 0x200000 && regs[0] == 42 && !session.misses && !session.unsupported);
+            } else {
+                assert(regs[15] == (start ? 0x100004u : 0x100020u));
+                assert(session.misses == static_cast<unsigned>(start + 1));
+            }
+        }
+        if (!rebuilt) {
+            std::ofstream report("observed.txt");
+            session.ReportHints(true, [&](const char* row) {
+                std::cout << row << std::endl;
+                report << "0.000 " << row << '\n';
+            });
+        }
+        session.Reset();
+        return 0;
+    }
     for (unsigned i = 0; i < 32; ++i) {
         auto r = Execute(memory, pages.data(), regs, flags, vfp, fpscr, 0, 12);
         std::cout << "pc " << std::hex << regs[15] << std::dec << " r0 " << regs[0]

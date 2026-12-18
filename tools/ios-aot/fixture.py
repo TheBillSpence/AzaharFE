@@ -50,6 +50,22 @@ struct.pack_into("<I", mixed_cart, 0x4000 + 0x218, len(mixed))
 struct.pack_into("<I", mixed_cart, 0x4000 + 0x60C, len(mixed))
 Path("mixed.abi").write_bytes(mixed)
 Path("mixed.cci").write_bytes(mixed_cart + mixed)
+# A computed branch with a destination known only at runtime. The second
+# instruction of the first block is also a valid resumable PC.
+indirect = struct.pack("<9I", 0xE3A00003, 0xE2800002, 0xE12FFF12, 0, 0, 0, 0, 0, 0x47703025)
+image = cart[:-len(code)]
+struct.pack_into("<I", image, 0x4000 + 0x218, len(indirect))
+struct.pack_into("<I", image, 0x4000 + 0x60C, len(indirect))
+Path("indirect.abi").write_bytes(indirect)
+Path("indirect.cci").write_bytes(image + indirect)
+fingerprint = 0xcbf29ce484222325
+for byte in indirect:
+    fingerprint = ((fingerprint ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+header = f"AOT27 hints1={title:016X}.{fingerprint:016X}"
+Path("fixture-log.txt").write_text(
+    f"0.000 {header} 00100021/7 00100004/3 00100021/2 00100002/12 FFF00008/90 bad\n"
+    f"0.100 AOT27 hints1={title+1:016X}.{fingerprint:016X} 00100010/80\n"
+    f"0.200 AOT27 hints1={title:016X}.{fingerprint+1:016X} 00100014/90\n")
 with zipfile.ZipFile("test base.ipa", "w") as ipa:
     ipa.writestr("Payload/AzaharIOS.app/Frameworks/azahar_libretro.dylib", b"AOT27 status=")
     ipa.writestr("Payload/AzaharIOS.app/Info.plist", b"fixture")

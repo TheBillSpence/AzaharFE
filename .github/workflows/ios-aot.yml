@@ -46,6 +46,20 @@ jobs:
           compiler/target/release/emit mixed.cci mixed
           gcc -std=gnu11 -O2 -ffp-contract=off -fno-math-errno -fPIC -fvisibility=hidden -shared mixed/*.c -lm -o libmixed.so
           ./native ./libmixed.so mixed
+          # Run the real host twice. Only its first-run log supplies the new PCs.
+          emit=compiler/target/release/emit
+          "$emit" indirect.cci baseline
+          gcc -std=gnu11 -O2 -ffp-contract=off -fPIC -shared baseline/*.c -lm -o before.so
+          ./native ./before.so before
+          "$emit" indirect.cci guided observed.txt
+          grep -F '2 of 2 logged targets' guided/coverage.txt
+          gcc -std=gnu11 -O2 -ffp-contract=off -fPIC -shared guided/*.c -lm -o after.so
+          ./native ./after.so after
+          "$emit" indirect.cci filtered fixture-log.txt
+          grep -F '2 of 2 logged targets' filtered/coverage.txt
+          "$emit" mixed.cci mismatched observed.txt
+          grep -F '0 of 0 logged targets' mismatched/coverage.txt
+          cmp mixed/entries.c mismatched/entries.c
       - name: Cross-compile for iPhone from the portable Windows app
         if: runner.os == 'Windows'
         shell: pwsh
@@ -56,6 +70,10 @@ jobs:
           ./portable/AzaharFE-Native-Builder.exe "test base.ipa" mixed.cci mixed.ipa
           if ($LASTEXITCODE -ne 0) { throw "mixed ARM test failed" }
           python3 tools/ios-aot/fixture.py mixed.ipa
+          if ($LASTEXITCODE -ne 0) { throw "mixed IPA failed validation" }
+          ./portable/AzaharFE-Native-Builder.exe "test base.ipa" indirect.cci guided.ipa fixture-log.txt
+          if ($LASTEXITCODE -ne 0) { throw "guided build failed" }
+          python3 tools/ios-aot/fixture.py guided.ipa
       # [check-ipa=RUN_NUMBER_ID] additionally tests a real unsigned base.
       # Only a generated fixture is used. Never upload the packaged IPA.
       - name: Download the selected base IPA for a packaging test
@@ -72,7 +90,7 @@ jobs:
         shell: pwsh
         run: |
           $base = (Get-Item selected/azahar-super-experimental-display-unsigned.ipa).FullName
-          ./portable/AzaharFE-Native-Builder.exe $base mixed.cci packed.ipa
+          ./portable/AzaharFE-Native-Builder.exe $base indirect.cci packed.ipa fixture-log.txt
           if ($LASTEXITCODE -ne 0) { throw "Base IPA rejected" }
           python3 tools/ios-aot/fixture.py packed.ipa $base
       - uses: actions/upload-artifact@v4

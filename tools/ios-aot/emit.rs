@@ -7,6 +7,14 @@ fn generate() -> Result<(), String> {
     let mut args = env::args_os().skip(1);
     let input = PathBuf::from(args.next().ok_or("missing cartridge")?);
     let dir = PathBuf::from(args.next().ok_or("missing output directory")?);
+    if let Some(raw) = args.next() {
+        let path = PathBuf::from(raw);
+        let meta = fs::metadata(&path).map_err(|e| e.to_string())?;
+        if !meta.is_file() || meta.len() > 32 * 1024 * 1024 {
+            return Err("choose an AzaharFE diagnostics text file up to 32 MiB".to_string());
+        }
+        recomp3ds::az_profile::LOG.set(path).map_err(|_| "profile already set")?;
+    }
     if dir.exists() || args.next().is_some() {
         return Err("expected a new private output directory".to_owned());
     }
@@ -36,6 +44,9 @@ fn generate() -> Result<(), String> {
         return Err("no executable entry points found".to_string());
     }
     println!("Title {id:016X} has {count} native entry points.");
+    let report = recomp3ds::az_profile::summary(&entries);
+    if !report.is_empty() { println!("{report}"); }
+    fs::write(dir.join("coverage.txt"), report).map_err(|e| e.to_string())?;
     let manifest = format!(r#"#include "recomp.h"
 #if RECOMP_ABI != 8
 #error Unsupported interface

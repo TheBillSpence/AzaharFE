@@ -26,6 +26,27 @@ static class Builder {
         }
     }
 
+    static bool LogFile(string path) {
+        return path.EndsWith(".txt", StringComparison.OrdinalIgnoreCase);
+    }
+
+    static string[] ChooseGame() {
+        using (OpenFileDialog dlg = new OpenFileDialog()) {
+            dlg.Title = "Select your game, optionally with its AzaharJITDiagnostics.txt";
+            dlg.Filter = "3DS game and optional log|*.cci;*.3ds;*.cxi;*.txt";
+            dlg.Multiselect = true;
+            dlg.RestoreDirectory = true;
+            if (dlg.ShowDialog() != DialogResult.OK) throw new OperationCanceledException();
+            return dlg.FileNames;
+        }
+    }
+
+    static string BaseIPA() {
+        var found = Directory.GetFiles(AppDomain.CurrentDomain.BaseDirectory, "AzaharFE-*-AOT-Base.ipa");
+        if (found.Length == 1) return found[0];
+        return Choose("Choose the original AzaharFE base IPA", "AzaharFE base|*.ipa");
+    }
+
     static string Quote(string value) {
         if (value.IndexOfAny(new char[] { '"', '\n', '\r' }) >= 0) throw new IOException("Invalid input path");
         return "\"" + value + "\"";
@@ -107,15 +128,29 @@ static class Builder {
 
     [STAThread]
     static int Main(string[] args) {
-        bool gui = args.Length == 0;
+        bool gui = args.Length <= 2;
         string work = Path.Combine(Path.GetTempPath(), "AZ-" + Guid.NewGuid().ToString("N"));
         try {
             Console.WriteLine("AzaharFE    Native Builder    |    Local, single-game test build");
-            if (!gui && args.Length != 3) throw new IOException("Expected base.ipa, game.cci and a new output.ipa.");
-            string input = gui ? Choose("1 of 3   Choose the AzaharFE AOT base IPA", "AzaharFE base|*.ipa") : Path.GetFullPath(args[0]);
+            if (!gui && args.Length != 3 && args.Length != 4)
+                throw new IOException("Expected base.ipa, game.cci, new.ipa and optional diagnostics.txt.");
+            string input = gui ? BaseIPA() : Path.GetFullPath(args[0]);
             CheckBase(input);
-            string game = gui ? Choose("2 of 3   Choose your own decrypted cartridge",
-                "3DS cartridge|*.cci;*.3ds;*.cxi") : Path.GetFullPath(args[1]);
+            string game, log = null;
+            if (gui) {
+                string[] selected = args.Length > 0 ? args : ChooseGame();
+                if (selected.Length == 1 && LogFile(selected[0])) {
+                    selected = new[] { selected[0], Choose("Select the matching cartridge", "3DS cartridge|*.cci;*.3ds;*.cxi") };
+                }
+                if (selected.Length > 2 || selected.Count(LogFile) != selected.Length - 1)
+                    throw new IOException("Select one cartridge and optionally one diagnostics text file.");
+                game = Path.GetFullPath(selected.First(path => !LogFile(path)));
+                string selectedLog = selected.FirstOrDefault(LogFile);
+                if (selectedLog != null) log = Path.GetFullPath(selectedLog);
+            } else {
+                game = Path.GetFullPath(args[1]);
+                if (args.Length == 4) log = Path.GetFullPath(args[3]);
+            }
             using (var file = new BinaryReader(File.OpenRead(game))) {
                 file.BaseStream.Position = 256;
                 var magic = Encoding.ASCII.GetString(file.ReadBytes(4));
@@ -124,7 +159,7 @@ static class Builder {
             string output;
             if (gui) {
                 using (var save = new SaveFileDialog()) {
-                    save.Title = "3 of 3   Save your personal IPA under a new name";
+                    save.Title = "Save your personal IPA under a new name";
                     save.FileName = "AzaharFE-Native.ipa";
                     save.Filter = "iPhone app|*.ipa";
                     save.OverwritePrompt = false;
@@ -135,11 +170,14 @@ static class Builder {
             if (File.Exists(output)) throw new IOException("Choose a new output name. Your files were left alone.");
             Directory.CreateDirectory(work);
             string dir = Path.Combine(work, "code");
-            Run("emit.exe", work, game, dir);
+            if (log == null) Run("emit.exe", work, game, dir);
+            else Run("emit.exe", work, game, dir, log);
+            string coverage = File.ReadAllText(Path.Combine(dir, "coverage.txt"));
             Compile(dir);
             Pack(input, output, dir);
             Console.WriteLine("Created " + output);
             if (gui) MessageBox.Show("Saved your personal IPA here\n" + output +
+                (coverage.Length == 0 ? "" : "\n\n" + coverage) +
                 "\n\nInstall it with your normal signing method, then open the same cartridge in AzaharFE. Keep the IPA private.",
                 "AzaharFE Native Builder");
             return 0;
