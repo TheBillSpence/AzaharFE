@@ -15,6 +15,11 @@
 #include "common/string_util.h"
 #include "common/swap.h"
 #include "core/core.h"
+#ifdef IOS
+#include <cstdio>
+#include "citra_libretro/environment.h"
+#include "core/arm/ios_native_preview.h"
+#endif
 #include "core/file_sys/ncch_container.h"
 #include "core/file_sys/title_metadata.h"
 #include "core/hle/kernel/kernel.h"
@@ -171,6 +176,21 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
             return patch_result;
 
         codeset->entrypoint = codeset->CodeSegment().addr;
+#ifdef IOS
+        if (Core::NativePreview::Supported(program_id) &&
+            LibRetro::FetchVariable("AzaharNativePreview", "off") == "on") {
+            const std::size_t bytes = codeset->CodeSegment().size;
+            auto prepared = Core::NativePreview::Scan(program_id, codeset->entrypoint,
+                code.data(), bytes <= code.size() ? bytes : 0);
+            char report[160];
+            std::snprintf(report, sizeof(report),
+                          "NATIVE27 Snake Eater targets=%u kernels=%u truncated=%u",
+                          prepared.targets, static_cast<unsigned>(prepared.entries.size()),
+                          static_cast<unsigned>(prepared.truncated));
+            LibRetro::DisplayMessage(report);
+            Core::NativePreview::Publish(std::move(prepared));
+        }
+#endif
         codeset->memory = std::move(code);
 
         process = system.Kernel().CreateProcess(std::move(codeset));

@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 #include "ios_leaf_ir.h"
 #include "ios_leaf_plan.h"
+#include "../ios_native_preview.h"
 
 #include <algorithm>
 #include <cstring>
@@ -24,10 +25,12 @@ unsigned Emit(Dynarmic::A32::IREmitter& ir, Dynarmic::A32::UserCallbacks& callba
     const unsigned count = std::min(MaxWords, (4096 - offset) / 4);
     Word words[MaxWords];
     std::memcpy(words, page + offset, count * sizeof(Word));
-    const Plan plan = Decode(words, count);
+    const auto kernel = NativePreview::Lookup(pc, page);
+    const bool prepared = kernel.plan.words != 0;
+    const Plan plan = prepared ? kernel.plan : Decode(words, count);
     if (!plan.words) return 0;
 
-    U32 result = plan.op == Op::Constant ? ir.Imm32(plan.value) : ir.GetRegister(Reg::R0);
+    U32 result = plan.op == Op::Constant ? ir.Imm32(plan.value) : ir.GetRegister(static_cast<Reg>(kernel.source));
     switch (plan.op) {
     case Op::Add:
         if (plan.value) result = U32{ir.Add(result, ir.Imm32(plan.value))};
@@ -49,6 +52,7 @@ unsigned Emit(Dynarmic::A32::IREmitter& ir, Dynarmic::A32::UserCallbacks& callba
     }
     // The backend uses the end PC for invalidation, including the BX instruction.
     ir.current_location = ir.current_location.AdvancePC(4 * plan.words);
+    if (prepared) NativePreview::jit_hits.fetch_add(1, std::memory_order_relaxed);
     return plan.words;
 }
 } // namespace Core::NativeLeaf

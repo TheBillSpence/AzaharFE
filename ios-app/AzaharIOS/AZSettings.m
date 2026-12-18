@@ -114,7 +114,7 @@ static NSURL *AZSupportURL(BOOL *live) {
         return @[@"AzaharJITPreset", @"AzaharCompactStartup", @"AzaharGameTuning", @"citra_graphics_api", @"citra_resolution_factor",
                  @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
                  @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache", @"AzaharChannelReuse",
-                 @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharFrameReuse"];
+                 @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharFrameReuse"];
     return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
@@ -268,19 +268,20 @@ static NSURL *AZSupportURL(BOOL *live) {
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:AZOptionTitle(key)
         message:[key isEqual:@"AzaharCompactStartup"] ? @"Reserve smaller Fastmem and Hyper caches and limit compiler concurrency. After an interrupted launch the same game retries with lighter settings for one session. Turn off to restore the original startup policy." :
                 [key isEqual:@"AzaharGameTuning"] ? @"Recognized Vulkan games can skip unused shader stages, simplify alpha tests or reuse identical vertex data. Your resolution stays the same. Detailed profiling records the work saved. Reopen the game to apply." :
-                [key isEqual:@"AzaharPresentation"] ? @"Async Metal acquires and presents drawables on a dedicated worker, with GPU-only blits. Direct Metal preserves synchronous presentation. CPU readback is the compatibility mode. Reopen the game to switch." :
+                [key isEqual:@"AzaharPresentation"] ? @"Split Async Metal is the default. After an interrupted graphics startup, Low-memory startup retries once with Direct Metal. CPU readback is the compatibility mode. Reopen the game to switch." :
                 [key isEqual:@"AzaharTouchSize"] ? @"Bottom touchscreen height relative to the main screen in landscape." :
                 [key isEqual:@"AzaharShaderJIT"] ? @"Native ARM64 vertex shader JIT for CPU-executed shaders and TEV/alpha JIT for the software rasterizer. Vulkan uses GPU shaders for accelerated draws. Requires JIT permission; reopen to apply." :
                 [key isEqual:@"AzaharSoftwareRasterizer"] ? @"Optimized uses a dedicated raster workgroup, runs small triangles inline and rejects safe hidden pixels before shading. Reference retains the previous dispatch and pixel path. Reopen the game to apply." :
                 [key isEqual:@"citra_use_disk_shader_cache"] ? @"Vulkan: store and reload encountered shaders and pipeline descriptions. Keep this enabled for faster repeat launches. Software rendering does not use this cache." :
                 [key isEqual:@"AzaharShaderPrecompile"] ? @"On: finish building previously cached Vulkan pipelines before gameplay, with a progress bar. Off: load the shader cache but build pipelines on demand. Requires Vulkan and the shader disk cache. New shaders still compile during gameplay. Reopen the game to apply." :
-                [key isEqual:@"AzaharFrameCompiler"] ? @"Experimental. Compile repeated 3DS graphics commands and draw both screens together in compatible Vulkan layouts. Reopen the game to apply." :
-                [key isEqual:@"AzaharNativeLeaves"] ? @"Experimental. Combine short arithmetic functions into fewer native instructions. Requires active CPU JIT. Reopen the game to apply." :
+                [key isEqual:@"AzaharFrameCompiler"] ? @"On by default. Compile repeated 3DS graphics commands and draw both screens together in compatible Vulkan layouts. Reopen the game to apply." :
+                [key isEqual:@"AzaharNativeLeaves"] ? @"On by default. Combine short arithmetic functions into fewer native instructions when CPU JIT is active. Reopen the game to apply." :
+                [key isEqual:@"AzaharNativePreview"] ? @"Experimental. Scan Snake Eater 3D at launch for small arithmetic routines. FastInterp can use prebuilt native functions. JIT uses the scan with Native game functions on. Other routines run normally. Reopen to apply." :
                 [key isEqual:@"AzaharFrameReuse"] ? @"Experimental. Keep the previous result of unchanged Vulkan texture and screen transfers. Turn off if graphics appear stale. Reopen the game to apply." :
                 [key isEqual:@"AzaharChannelReuse"] ? @"Experimental. Reuse saved colour or transparency when a game reads back part of the image it is drawing. Reopen the game to apply. Turn this off if colours or effects look wrong." :
                 [key isEqual:@"AzaharVulkanReadback"] ? @"Pipelined readback polls three persistent staging buffers instead of blocking each frame. Synchronous preserves the compatibility path. Reopen the game to apply." :
                 [key isEqual:@"AzaharRebuildInterruptedCache"] ? @"If a previous shader cache load was interrupted, rebuild only that title’s Vulkan shader caches on launch. Does not delete saves. Off retains the existing recovery behavior." :
-                 [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"Optional Vulkan GPU shader specialization skips unused TEV operands and enables the existing GLSL-to-SPIR-V optimizer. Does not require StikDebug. May increase shader compilation time; off preserves the existing path. Reopen to apply." :
+                 [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"On by default. Skips unused parts of Vulkan shaders. This can take longer the first time shaders compile. Works without StikDebug. Reopen to apply." :
                  [key isEqual:@"AzaharAsyncShaders"] ? @"Experimental Vulkan-only background shader compilation. It can reduce stalls but may temporarily omit graphics. Off is recommended for stability." :
                 [key isEqual:@"AzaharJITPreset"] ? @"SUPER Automatic combines guarded Fastmem, CPU JIT and both shader JIT paths. FastInterp runs without debugger permission. If CPU JIT is unavailable, FastInterp is used instead. Graphics API remains separately selectable. This branch is highly experimental." :
                 [key isEqual:@"AzaharExperimentalJIT"] ? @"On iOS 27, attach StikDebug with universal.js before launching with JIT." :

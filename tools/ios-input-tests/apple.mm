@@ -8,6 +8,21 @@ int main() {
     TestMetalProgress();
     @autoreleasepool {
         NSURL *game = [NSURL fileURLWithPath:@"/Ocarina.3ds"];
+        AZResetGameOptions(game);
+        [NSUserDefaults.standardUserDefaults removeObjectForKey:@"AzaharPresentation"];
+        for (NSString *key in @[@"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharVulkanShaderOptimize"]) {
+            AZSetValue(key, nil, nil);
+            NSDictionary *base = AZLaunchOptions(game);
+            assert([base[key] isEqual:@"on"]);
+            AZSetValue(key, @"off", nil);
+            assert([AZLaunchOptions(game)[key] isEqual:@"off"]);
+            assert(AZLaunchOptionsRequireRestart(base, AZLaunchOptions(game)));
+            AZSetValue(key, @"on", game);
+            assert([AZLaunchOptions(game)[key] isEqual:@"on"]);
+            assert([AZLaunchOptions(nil)[key] isEqual:@"off"]);
+            AZSetValue(key, nil, game);
+            AZSetValue(key, nil, nil);
+        }
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"citra_graphics_api"];
         assert([AZLaunchOptions(game)[@"citra_graphics_api"] isEqual:@"Vulkan"]);
         AZSetValue(@"citra_graphics_api", @"Software", nil);
@@ -60,7 +75,7 @@ int main() {
         assert([AZLaunchOptions(game)[@"AzaharChannelReuse"] isEqual:@"on"]);
         assert([AZLaunchOptions(nil)[@"AzaharChannelReuse"] isEqual:@"off"]);
         AZSetValue(@"AzaharChannelReuse", nil, game);
-        for (NSString *key in @[@"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharFrameReuse"]) {
+        for (NSString *key in @[@"AzaharNativePreview", @"AzaharFrameReuse"]) {
             [NSUserDefaults.standardUserDefaults removeObjectForKey:key];
             AZSetValue(key, nil, game);
             NSDictionary *baseOptions = AZLaunchOptions(game);
@@ -71,7 +86,7 @@ int main() {
             assert([AZLaunchOptions(nil)[key] isEqual:@"off"]);
             assert(AZLaunchOptionsRequireRestart(baseOptions, AZLaunchOptions(game)));
         }
-        for (NSString *key in @[@"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharFrameReuse"]) {
+        for (NSString *key in @[@"AzaharNativePreview", @"AzaharFrameReuse"]) {
             assert([AZLaunchOptions(game)[key] isEqual:@"on"]);
             AZSetValue(key, nil, game);
         }
@@ -98,7 +113,21 @@ int main() {
         assert([AZLaunchOptions(game)[@"AzaharShaderJIT"] isEqual:@"on"]);
         AZResetGameOptions(game);
         NSDictionary *before = AZLaunchOptions(game);
-        assert([before[@"AzaharPresentation"] isEqual:@"metal"]);
+        assert([before[@"AzaharPresentation"] isEqual:@"metal_split"]);
+        AZSetValue(@"AzaharPresentation", @"metal", nil);
+        assert([AZLaunchOptions(game)[@"AzaharPresentation"] isEqual:@"metal"]);
+        AZSetValue(@"AzaharPresentation", @"readback", game);
+        assert([AZRecoveryOptions(AZLaunchOptions(game), @"vulkan")[@"AzaharPresentation"] isEqual:@"readback"]);
+        AZSetValue(@"AzaharPresentation", nil, game);
+        AZSetValue(@"AzaharPresentation", nil, nil);
+        for (NSString *stage in @[@"vulkan", @"first-frame", @"playing"]) {
+            NSDictionary *safe = AZRecoveryOptions(before, stage);
+            assert([safe[@"AzaharPresentation"] isEqual:@"metal_sync"]);
+            assert([safe[@"AzaharNativeLeaves"] isEqual:@"off"]);
+            assert([safe[@"AzaharVulkanShaderOptimize"] isEqual:@"off"]);
+            assert([safe[@"AzaharNativePreview"] isEqual:@"off"]);
+            assert([AZLaunchOptions(game)[@"AzaharPresentation"] isEqual:@"metal_split"]);
+        }
         assert([AZChoices(@"AzaharPresentation") containsObject:@"metal_sync"]);
         NSMutableDictionary *sync = [before mutableCopy];
         sync[@"AzaharPresentation"] = @"metal_sync";

@@ -451,6 +451,9 @@ enum class Opcode : u16 {
     // constant, so the dispatch loop never has to keep regs[15] current.
     // inst_size and ticks are 0 (the following real instruction carries both).
     PcSetup,
+#ifdef IOS
+    NativeArithmetic,
+#endif
 
     OpcodeCount
 };
@@ -564,6 +567,14 @@ struct DecodedInst {
             u32 branch_target; // Absolute taken-branch target (precomputed at decode)
         } fused;
 
+#ifdef IOS
+        struct {
+            u32 mask;
+            u32 value;
+            u8 kind;
+            u8 source;
+        } native;
+#endif
         // Generic 32-bit immediate
         u32 imm32;
     };

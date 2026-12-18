@@ -8,7 +8,7 @@ on:
         type: boolean
         default: false
   push:
-    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT, experiment/channel-reuse]
+    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT, experiment/channel-reuse, experiment/mgs3d-native]
 
 # Avoid spending scarce macOS runners compiling superseded iPhone builds.
 # Preserve the already queued #8 stability baseline once, then coalesce later builds.
@@ -56,6 +56,8 @@ jobs:
         run: |
           xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/fastinterp_flags.cpp -o "$RUNNER_TEMP/fastinterp-flags"
           "$RUNNER_TEMP/fastinterp-flags"
+          xcrun clang++ -std=c++20 -O2 -DIOS=1 -Isrc tools/ios-input-tests/native_preview.cpp -o "$RUNNER_TEMP/native-preview"
+          "$RUNNER_TEMP/native-preview"
 
       - name: Test save transfer round trip and backup safety
         run: |

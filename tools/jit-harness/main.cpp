@@ -18,6 +18,7 @@
 #include <dynarmic/interface/optimization_flags.h>
 #include "../../src/core/arm/dynarmic/ios_jit_budget.h"
 #include "../../src/core/arm/dynarmic/ios_leaf_ir.h"
+#include "../../src/core/arm/ios_native_preview.h"
 #include "../../src/core/arm/dynarmic/ios_jit_optimizations.h"
 
 namespace {
@@ -307,6 +308,7 @@ void TestNativeLeaf() {
         cpu.InvalidateCacheRange(kCode + 4, 4);
         InitCPU(cpu);
         cpu.Regs()[0] = 0xffffff80;
+        cpu.Regs()[3] = 0x12345678;
         cpu.Regs()[14] = ret;
         cpu.SetCpsr(0xb0000010);
         env.ticks_charged = 0;
@@ -333,6 +335,16 @@ void TestNativeLeaf() {
     check(0xe3a000ff, 0xe3800cff, true);
     check(0xe2200005, 0xe2200007, true);
     check(0xe2900003, 0xe2400001, false); // flag-setting ADD
+    // BL to the following instruction, ADD r0,r3,#3, SUB r0,r0,#1, BX LR
+    const u32 code[] = {0xebffffff, 0xe2830003, 0xe2400001, 0xe12fff1e};
+    Core::NativePreview::Publish(Core::NativePreview::Scan(0x0004000000081e00ULL, kCode - 4,
+        reinterpret_cast<const std::uint8_t*>(code), sizeof(code)));
+    check(0xe2830003, 0xe2400001, true);
+    check(0xe2830003, 0xe2400001, false, true);
+    check(0xe2830003, 0xe2400002, false);
+    Require(Core::NativePreview::jit_hits.load() == 1, "prepared JIT hit count");
+    Core::NativePreview::Reset();
+    check(0xe2830003, 0xe2400001, false);
     std::cout << "PASS native leaf parity, invalidation, flags, stepping and ticks\n";
 }
 

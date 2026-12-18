@@ -41,6 +41,7 @@
 #include <cstdio>
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_frame_health.h"
+#include "core/arm/ios_native_preview.h"
 #include "citra_libretro/ios_perf_profile.h"
 #endif
 
@@ -719,6 +720,9 @@ void retro_reset() {
  * libretro callback; Called when a game is to be loaded.
  */
 bool retro_load_game(const struct retro_game_info* info) {
+#ifdef IOS
+    Core::NativePreview::Reset();
+#endif
     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
 
 #if CITRA_ARCH(x86_64) && CITRA_HAS_SSE42
@@ -861,6 +865,15 @@ bool retro_load_game(const struct retro_game_info* info) {
 }
 
 void retro_unload_game() {
+#ifdef IOS
+    if (Core::NativePreview::active.load()) {
+        char report[128];
+        std::snprintf(report, sizeof(report), "NATIVE27 jit_translations=%u fastinterp_bindings=%u",
+                      Core::NativePreview::jit_hits.load(), Core::NativePreview::interp_hits.load());
+        LibRetro::DisplayMessage(report);
+    }
+    Core::NativePreview::Reset();
+#endif
     LOG_DEBUG(Frontend, "Unloading game...");
     Core::System::GetInstance().Shutdown();
 }

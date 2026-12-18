@@ -6,7 +6,7 @@ NSArray<NSString *> *AZOptionKeys(void) {
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
              @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharChannelReuse",
-             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharFrameReuse",
+             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharFrameReuse",
              @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
@@ -30,6 +30,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharChannelReuse":@"Vulkan channel reuse",
              @"AzaharFrameCompiler":@"Frame compilation",
              @"AzaharNativeLeaves":@"Native game functions",
+             @"AzaharNativePreview":@"Snake Eater native preview",
              @"AzaharFrameReuse":@"Cross-frame reuse",
              @"AzaharVulkanReadback":@"Vulkan framebuffer readback",
              @"AzaharPresentation":@"Vulkan presentation", @"AzaharLandscapeLayout":@"Landscape layout",
@@ -42,12 +43,15 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     if ([key isEqual:@"AzaharExperimentalJIT"]) return @[@"off", @"on"];
     // The first value preserves the speed default for legacy manual configurations.
     if ([key isEqual:@"AzaharJITSpeed"]) return @[@"fast", @"fastmem", @"fastmemfp", @"hyper", @"hyperfp", @"turbo", @"direct", @"linked", @"safe"];
-    if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharVulkanShaderOptimize"] || [key isEqual:@"AzaharRebuildInterruptedCache"]) return @[@"off", @"on"];
+    if ([key isEqual:@"AzaharShaderJIT"] || [key isEqual:@"AzaharDeepProfile"] || [key isEqual:@"AzaharAsyncShaders"] || [key isEqual:@"AzaharRebuildInterruptedCache"]) return @[@"off", @"on"];
     if ([key isEqual:@"citra_use_disk_shader_cache"]) return @[@"enabled", @"disabled"];
-    if ([key isEqual:@"AzaharChannelReuse"] || [key isEqual:@"AzaharFrameCompiler"] ||
-        [key isEqual:@"AzaharNativeLeaves"] || [key isEqual:@"AzaharFrameReuse"]) return @[@"off", @"on"];
-    if ([key isEqual:@"AzaharShaderPrecompile"]) return @[@"on", @"off"];
-    if ([key isEqual:@"AzaharPresentation"]) return @[@"metal", @"metal_split", @"metal_sync", @"readback"];
+    if ([key isEqual:@"AzaharChannelReuse"] || [key isEqual:@"AzaharNativePreview"] ||
+        [key isEqual:@"AzaharFrameReuse"]) return @[@"off", @"on"];
+    // AZValue only uses the first choice when neither scope has a valid preference.
+    if ([key isEqual:@"AzaharShaderPrecompile"] || [key isEqual:@"AzaharFrameCompiler"] ||
+        [key isEqual:@"AzaharNativeLeaves"] || [key isEqual:@"AzaharVulkanShaderOptimize"])
+        return @[@"on", @"off"];
+    if ([key isEqual:@"AzaharPresentation"]) return @[@"metal_split", @"metal", @"metal_sync", @"readback"];
     if ([key isEqual:@"AzaharLandscapeLayout"]) return @[@"corner", @"stacked", @"top_only"];
     if ([key isEqual:@"AzaharTouchSize"]) return @[@"30", @"15", @"20", @"25", @"35", @"40", @"45", @"50", @"55", @"60"];
     if ([key isEqual:@"AzaharDisplayAspect"]) return @[@"native", @"stretch"];
@@ -71,7 +75,7 @@ NSString *AZChoiceTitle(NSString *key, NSString *v) {
         return [NSString stringWithFormat:@"%@ threads", v];
     if ([key isEqual:@"AzaharTouchSize"] || [key isEqual:@"AzaharControlOpacity"])
         return [NSString stringWithFormat:@"%@%%",v];
-    return @{@"metal":@"Async Metal (combined, experimental)", @"metal_split":@"Async Metal (split, experimental)", @"metal_sync":@"Direct Metal (synchronous)", @"readback":@"CPU readback (compatibility)",
+    return @{@"metal":@"Async Metal (combined, experimental)", @"metal_split":@"Async Metal (split, default)", @"metal_sync":@"Direct Metal (synchronous)", @"readback":@"CPU readback (compatibility)",
              @"corner":@"Option B — Corner (default)", @"stacked":@"Option A — Stacked",
              @"top_only":@"Top screen only", @"native":@"Original (no stretch)", @"stretch":@"Stretch to fit",
              @"combined":@"Automatic (SUPER JIT)", @"custom":@"Advanced settings",
@@ -145,9 +149,12 @@ NSDictionary<NSString *, NSString *> *AZRecoveryOptions(
             containsObject:stage ?: @""]) return options;
     NSMutableDictionary *values = [options mutableCopy];
     values[@"citra_resolution_factor"] = @"1";
+    if ([@[@"vulkan", @"first-frame", @"playing"] containsObject:stage] &&
+        [@[@"metal_split", @"metal"] containsObject:options[@"AzaharPresentation"] ?: @""])
+        values[@"AzaharPresentation"] = @"metal_sync";
     for (NSString *key in @[@"AzaharGameTuning", @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
                             @"AzaharChannelReuse", @"AzaharFrameCompiler", @"AzaharFrameReuse",
-                            @"AzaharNativeLeaves", @"AzaharDeepProfile", @"AzaharAsyncShaders",
+                            @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharDeepProfile", @"AzaharAsyncShaders",
                             @"AzaharVulkanShaderOptimize"]) values[key] = @"off";
     if ([stage isEqual:@"vulkan"]) values[@"citra_use_disk_shader_cache"] = @"disabled";
     if ([stage isEqual:@"jit"]) {

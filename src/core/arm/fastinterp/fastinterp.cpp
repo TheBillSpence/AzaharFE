@@ -10,6 +10,9 @@
 #include "common/logging/log.h"
 #include "core/arm/dynarmic/arm_tick_counts.h"
 #include "core/arm/fastinterp/fastinterp.h"
+#ifdef IOS
+#include "core/arm/fastinterp/ios_native_block.h"
+#endif
 #include "core/core.h"
 #include "core/core_timing.h"
 #include "core/hle/kernel/svc.h"
@@ -94,6 +97,12 @@ void ARM_FastInterp::Run() {
         }
         if (!cache_hit) {
             DecodeBlockInto(block, pc);
+#ifdef IOS
+            if (NativePreview::active.load(std::memory_order_relaxed) &&
+                BindNative(*block, state_.page_pointers[pc >> FASTINTERP_PAGE_BITS])) {
+                NativePreview::interp_hits.fetch_add(1, std::memory_order_relaxed);
+            }
+#endif
         }
 
         u64 executed = ExecuteBlock(block);
@@ -527,6 +536,9 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
         // PC-source elimination
         HANDLER(LdrLit),
         HANDLER(PcSetup),
+#ifdef IOS
+        HANDLER(NativeArithmetic),
+#endif
     };
 #undef HANDLER
 
@@ -773,6 +785,12 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
 
     // clang-format off: arm_alu.inc defines ALU_DISPATCH for arm_alu_s.inc,
     // so these are not sortable
+#ifdef IOS
+handle_NativeArithmetic: {
+    state_.regs[0] = EvaluateNative(*inst, state_.regs[inst->native.source]);
+    ADVANCE_AND_DISPATCH();
+}
+#endif
 #include "handlers/special.inc"
 #include "handlers/arm_alu.inc"
 #include "handlers/arm_alu_s.inc"

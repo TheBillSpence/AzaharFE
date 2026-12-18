@@ -18,14 +18,14 @@ struct Plan {
 
 // Only unconditional, non-S A32 operations writing R0, followed by BX LR.
 // No other register, flags, memory access or intermediate exit may be observable.
-inline Plan Decode(const Word* code, unsigned count) {
+inline Plan Decode(const Word* code, unsigned count, bool prepared = false) {
     Plan p;
     for (unsigned i = 0; i < count && i < MaxWords; ++i) {
         const Word w = code[i];
         if (w == 0xe12fff1e) {
-            if (i < 2) return {};
+            if (!i || (!prepared && i < 2)) return {};
             if (p.op == Op::Bits && p.mask == 0) p.op = Op::Constant;
-            if (p.op == Op::Bits && p.mask != ~Word{0} && p.value && i < 3) return {};
+            if (!prepared && p.op == Op::Bits && p.mask != ~Word{0} && p.value && i < 3) return {};
             p.words = i + 1;
             return p;
         }
