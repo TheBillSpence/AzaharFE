@@ -8,7 +8,8 @@ on:
         type: boolean
         default: false
   push:
-    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT, experiment/channel-reuse, experiment/mgs3d-native]
+    paths-ignore: ['tools/ios-aot/**', '.github/workflows/ios-aot.yml']
+    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT, experiment/channel-reuse, experiment/mgs3d-native, experiment/arm64-aot]
 
 # Avoid spending scarce macOS runners compiling superseded iPhone builds.
 # Preserve the already queued #8 stability baseline once, then coalesce later builds.
@@ -58,6 +59,9 @@ jobs:
           "$RUNNER_TEMP/fastinterp-flags"
           xcrun clang++ -std=c++20 -O2 -DIOS=1 -Isrc tools/ios-input-tests/native_preview.cpp -o "$RUNNER_TEMP/native-preview"
           "$RUNNER_TEMP/native-preview"
+          xcrun clang++ -std=c++20 -O2 -Isrc -dynamiclib tools/ios-input-tests/aot_mock.cpp -o "$RUNNER_TEMP/native.dylib"
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/aot.cpp -o "$RUNNER_TEMP/native-test"
+          "$RUNNER_TEMP/native-test" "$RUNNER_TEMP/native.dylib"
 
       - name: Test save transfer round trip and backup safety
         run: |

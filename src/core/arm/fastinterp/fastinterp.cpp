@@ -12,6 +12,7 @@
 #include "core/arm/fastinterp/fastinterp.h"
 #ifdef IOS
 #include "core/arm/fastinterp/ios_native_block.h"
+#include "core/arm/aot/session.h"
 #endif
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -90,6 +91,32 @@ void ARM_FastInterp::Run() {
             break;
         }
 
+#ifdef IOS
+        const bool bundled = AOT::session.Active(page_table_.get());
+        if (bundled && !exclusive_.valid) {
+            u32 flags = GetCPSR();
+            const auto available = std::min<s64>(timer->GetDowncount(), 16384);
+            const auto result = AOT::Execute(memory_, state_.page_pointers, state_.regs.data(),
+                flags, state_.vfp_regs.data(), state_.fpscr, state_.cp15_thread_uro,
+                static_cast<s32>(available));
+            if (result.cycles || result.call || result.interpret || state_.PC() != pc) {
+                SetCPSR(flags);
+                if (result.cycles)
+                    timer->AddTicks(result.cycles);
+                if (result.call) {
+                    svc_context_->CallSVC(result.svc & 0xffu);
+                    continue;
+                }
+                if (!result.interpret || halted_ || timer->GetDowncount() <= 0)
+                    continue;
+                pc = state_.PC();
+                if (!state_.page_pointers[pc >> 12])
+                    continue;
+            }
+            // No entry, an oversized block or an explicit interpret exit.
+            // Execute one decoded block before looking for native code again.
+        }
+#endif
         bool cache_hit;
         BasicBlock* block = cache_.LookupOrAllocate(pc, cache_hit);
         if (cache_hit && block->IsThumb() != state_.thumb_mode) {
@@ -106,6 +133,10 @@ void ARM_FastInterp::Run() {
         }
 
         u64 executed = ExecuteBlock(block);
+#ifdef IOS
+        if (bundled)
+            AOT::session.fallback += executed;
+#endif
 
         if (executed == 0 && !halted_ && state_.PC() == pc &&
             block->instructions[0].opcode == Opcode::Invalid) {
@@ -859,6 +890,10 @@ chain:
     SYNC_PC();
 
     // Try to chain to the next block instead of returning to Run()
+#ifdef IOS
+    if (AOT::session.Active(page_table_.get()))
+        goto done;
+#endif
     if (chain_count < MAX_CHAINS) {
         u32 next_pc = local_pc;
 
@@ -1075,10 +1110,18 @@ u32 ARM_FastInterp::ReadMemory32(u32 addr) {
 // ============================================================================
 
 void ARM_FastInterp::ClearInstructionCache() {
+#ifdef IOS
+    if (AOT::session.Active(page_table_.get()))
+        AOT::session.Invalidate();
+#endif
     cache_.Clear();
 }
 
 void ARM_FastInterp::InvalidateCacheRange(u32 start_address, std::size_t length) {
+#ifdef IOS
+    if (AOT::session.Active(page_table_.get()))
+        AOT::session.Invalidate(start_address, length);
+#endif
     cache_.InvalidateRange(start_address, static_cast<u32>(length));
 }
 

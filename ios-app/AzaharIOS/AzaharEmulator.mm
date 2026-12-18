@@ -751,6 +751,43 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     _bootMarker = nil;
 }
 
+// Run on the game worker. A tiny cartridge-header probe avoids asking for
+// debugger access on native launches. The loader independently checks the
+// actual parsed title and the patched executable against the compiled library.
+- (void)selectBundledCPU:(NSURL *)url {
+    if (![self.launchOptions[@"AzaharAOT"] isEqual:@"on"]) return;
+    NSString *folder = NSBundle.mainBundle.privateFrameworksPath;
+    NSString *library = [folder stringByAppendingPathComponent:@"AZNative.dylib"];
+    if (!library || ![NSFileManager.defaultManager fileExistsAtPath:library]) return;
+    NSString *index = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"AZNative.txt"];
+    NSString *expected = [NSString stringWithContentsOfFile:index encoding:NSUTF8StringEncoding error:NULL];
+    if (expected.length != 16) return;
+    FILE *rom = fopen(url.fileSystemRepresentation, "rb");
+    if (!rom) return;
+    uint8_t header[512]{};
+    bool ok = fread(header, 1, sizeof(header), rom) == sizeof(header);
+    if (ok && !memcmp(header + 0x100, "NCSD", 4)) {
+        uint32_t offset = 0;
+        memcpy(&offset, header + 0x120, sizeof(offset));
+        ok = offset && fseeko(rom, (off_t)offset * 512, SEEK_SET) == 0 &&
+             fread(header, 1, sizeof(header), rom) == sizeof(header);
+    }
+    fclose(rom);
+    if (!ok || memcmp(header + 0x100, "NCCH", 4)) return;
+    uint64_t title = 0;
+    memcpy(&title, header + 0x118, sizeof(title));
+    if (!title || ![expected isEqual:[NSString stringWithFormat:@"%016llX", (unsigned long long)title]]) return;
+    NSMutableDictionary *options = [self.launchOptions mutableCopy];
+    options[@"AzaharExperimentalJIT"] = @"off";
+    options[@"AzaharShaderJIT"] = @"off";
+    options[@"AzaharJITPreset"] = @"off";
+    options[@"AzaharAOTSelected"] = @"on";
+    @synchronized (self) { _gameOptions = [options copy]; }
+    self.experimentalJITEnabled = NO;
+    _jitPending.store(false);
+    [self writeDiagnostic:@"AOT27 matching bundle found, checking executable"];
+}
+
 - (void)prepareBoot:(NSURL *)url {
     // Match the game's preference key without using untrusted paths as filenames.
     NSData *key = [url.lastPathComponent dataUsingEncoding:NSUTF8StringEncoding];
@@ -861,6 +898,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             worker = std::thread([self, url, sessionNumber] {
                 @autoreleasepool {
                     [self prepareBoot:url];
+                    [self selectBundledCPU:url];
                     [self writeDiagnostic:[NSString stringWithFormat:
                         @"LIFECYCLE session %llu launch options=%@", sessionNumber, self.launchOptions]];
                     [self writeDiagnostic:[NSString stringWithFormat:
@@ -1124,7 +1162,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self reportJITStage:@"Universal JIT memory failed; using interpreter (FastInterp)"];
             }
         } else {
-            [self reportJITStage:!self.experimentalJITEnabled ? @"JIT OFF; initializing FastInterp" : @"JIT pool unavailable; using interpreter (FastInterp)"];
+            [self reportJITStage:[self.launchOptions[@"AzaharAOTSelected"] isEqual:@"on"] ?
+                @"Checking native code with FastInterp fallback" : !self.experimentalJITEnabled ? @"JIT OFF; initializing FastInterp" : @"JIT pool unavailable; using interpreter (FastInterp)"];
         }
 
         if (_stopping.load()) return;

@@ -42,6 +42,7 @@
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_frame_health.h"
 #include "core/arm/ios_native_preview.h"
+#include "core/arm/aot/session.h"
 #include "citra_libretro/ios_perf_profile.h"
 #endif
 
@@ -258,6 +259,12 @@ static void UpdateSettings() {
 }
 
 #ifdef IOS
+static void ReportAOT() {
+    char line[256];
+    Core::AOT::session.Report(line, sizeof(line));
+    LibRetro::DisplayMessage(line);
+}
+
 static void ReportNativeMemory() {
     using namespace Core::NativePreview;
     char report[224];
@@ -275,6 +282,9 @@ static void ReportNativeMemory() {
  */
 void retro_run() {
 #ifdef IOS
+    auto& native = Core::AOT::session;
+    if (native.HasPack() && (++native.frames == 2 || native.frames % 300 == 0))
+        ReportAOT();
     if (Core::NativePreview::measure.load(std::memory_order_relaxed) &&
         Core::NativePreview::frames.fetch_add(1, std::memory_order_relaxed) % 300 == 299)
         ReportNativeMemory();
@@ -738,6 +748,7 @@ void retro_reset() {
 bool retro_load_game(const struct retro_game_info* info) {
 #ifdef IOS
     Core::NativePreview::Reset();
+    Core::AOT::session.Reset();
 #endif
     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
 
@@ -893,6 +904,11 @@ void retro_unload_game() {
 #endif
     LOG_DEBUG(Frontend, "Unloading game...");
     Core::System::GetInstance().Shutdown();
+#ifdef IOS
+    if (Core::AOT::session.HasPack())
+        ReportAOT();
+    Core::AOT::session.Reset();
+#endif
 }
 
 unsigned retro_get_region() {

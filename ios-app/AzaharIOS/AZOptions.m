@@ -6,7 +6,7 @@ NSArray<NSString *> *AZOptionKeys(void) {
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
              @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharChannelReuse",
-             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharFrameReuse",
+             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview", @"AzaharFrameReuse",
              @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
@@ -31,6 +31,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharChannelReuse":@"Vulkan channel reuse",
              @"AzaharFrameCompiler":@"Frame compilation",
              @"AzaharNativeLeaves":@"Native game functions",
+             @"AzaharAOT":@"Bundled native code",
              @"AzaharNativePreview":@"Snake Eater native preview",
              @"AzaharFrameReuse":@"Cross-frame reuse",
              @"AzaharVulkanReadback":@"Vulkan framebuffer readback",
@@ -39,7 +40,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharHideControls":@"Hide controls with controller", @"AzaharControlOpacity":@"Control opacity"}[key];
 }
 NSArray<NSString *> *AZChoices(NSString *key) {
-    if ([key isEqual:@"AzaharGameTuning"] || [key isEqual:@"AzaharCompactStartup"]) return @[@"on", @"off"];
+    if ([key isEqual:@"AzaharAOT"] || [key isEqual:@"AzaharGameTuning"] || [key isEqual:@"AzaharCompactStartup"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharJITPreset"]) return @[@"combined", @"off", @"custom"];
     if ([key isEqual:@"AzaharExperimentalJIT"]) return @[@"off", @"on"];
     // The first value preserves the speed default for legacy manual configurations.
@@ -155,7 +156,7 @@ NSDictionary<NSString *, NSString *> *AZRecoveryOptions(
         values[@"AzaharPresentation"] = @"metal_sync";
     for (NSString *key in @[@"AzaharGameTuning", @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
                             @"AzaharChannelReuse", @"AzaharFrameCompiler", @"AzaharFrameReuse",
-                            @"AzaharNativeLeaves", @"AzaharNativePreview", @"AzaharDeepProfile", @"AzaharAsyncShaders",
+                            @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview", @"AzaharDeepProfile", @"AzaharAsyncShaders",
                             @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB"]) values[key] = @"off";
     if ([stage isEqual:@"vulkan"]) values[@"citra_use_disk_shader_cache"] = @"disabled";
     if ([stage isEqual:@"jit"]) {

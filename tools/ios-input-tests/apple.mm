@@ -28,7 +28,7 @@ int main() {
         AZSetValue(@"citra_graphics_api", @"Software", nil);
         assert([AZLaunchOptions(game)[@"citra_graphics_api"] isEqual:@"Software"]);
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"citra_graphics_api"];
-        for (NSString *key in @[@"AzaharGameTuning", @"AzaharCompactStartup"]) {
+        for (NSString *key in @[@"AzaharGameTuning", @"AzaharCompactStartup", @"AzaharAOT"]) {
             assert([AZLaunchOptions(game)[key] isEqual:@"on"]);
             NSDictionary *base = AZLaunchOptions(game);
             AZSetValue(key, @"off", game);
@@ -52,6 +52,7 @@ int main() {
         assert([retry[@"AzaharFrameCompiler"] isEqual:@"off"]);
         assert([retry[@"AzaharHalfRGB"] isEqual:@"off"]);
         assert([retry[@"AzaharNativePreview"] isEqual:@"off"]);
+        assert([retry[@"AzaharAOT"] isEqual:@"off"]);
         assert([normal[@"citra_resolution_factor"] isEqual:@"4"]);
         assert([normal[@"AzaharFrameCompiler"] isEqual:@"on"]);
         retry = AZRecoveryOptions(normal, @"jit");

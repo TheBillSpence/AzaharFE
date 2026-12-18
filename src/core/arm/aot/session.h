@@ -1,0 +1,262 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#pragma once
+
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <dlfcn.h>
+#include <limits>
+#include <string>
+#ifdef __APPLE__
+#include <pthread.h>
+#endif
+#include "abi.h"
+
+namespace Core::AOT {
+
+// The emulation thread owns dispatch, load and unload. Other threads may only
+// request a check of the guest code at the next instruction-cache boundary.
+inline uint64_t Fingerprint(const uint8_t* bytes, size_t len,
+                            uint64_t h = 0xcbf29ce484222325ULL) {
+    for (size_t i = 0; i < len; ++i)
+        h = (h ^ bytes[i]) * 0x100000001b3ULL;
+    return h;
+}
+
+struct Result {
+    uint32_t cycles{};
+    uint32_t svc{};
+    bool call{};
+    bool interpret{};
+};
+
+class Session {
+    struct Slot {
+        uint32_t key{};
+        Code fn{};
+    };
+    std::array<Slot, 4096> cache{};
+    const Entry* entries{};
+    void* library{};
+    uint32_t base{}, size{}, count{};
+    uint64_t fingerprint{};
+    std::atomic<bool> dirty{false};
+    bool rejected{};
+
+    template <typename T>
+    const T* Symbol(const char* name) const {
+        return static_cast<const T*>(dlsym(library, name));
+    }
+
+public:
+    const void* table{};
+    uint64_t calls{}, ticks{}, fallback{}, misses{}, services{}, unsupported{}, frames{};
+
+    void Reset() {
+        table = nullptr;
+        dirty.store(false);
+        if (library)
+            dlclose(library);
+        library = nullptr;
+        entries = nullptr;
+        base = size = count = 0;
+        rejected = false;
+        calls = ticks = fallback = misses = services = unsupported = frames = 0;
+        cache.fill({});
+    }
+
+    // Path comes only from the installed app's Frameworks directory. Identity
+    // and layout checks guard against mismatched builds, not untrusted plugins.
+    const char* Open(const std::string& path, uint64_t id, uint32_t address,
+                     const uint8_t* text, size_t length) {
+        Reset();
+        int flags = RTLD_NOW | RTLD_LOCAL;
+#ifdef __APPLE__
+        flags |= RTLD_FIRST;
+#endif
+        library = dlopen(path.c_str(), flags);
+        if (!library)
+            return "unavailable";
+        const auto* abi = Symbol<uint32_t>("recomp_abi");
+        const auto* layout = Symbol<uint32_t>("az_layout");
+        const auto* title = Symbol<uint64_t>("az_title");
+        const auto* hash = Symbol<uint64_t>("az_text_hash");
+        const auto* n = Symbol<uint32_t>("recomp_entry_count");
+        const auto* list = Symbol<Entry>("recomp_entries");
+        if (!abi || *abi != Version || !layout || layout[0] != 1 ||
+            layout[1] != sizeof(Context) || layout[2] != sizeof(Host) ||
+            !title || !hash || !n || !list)
+            return "incompatible";
+        if (*title != id || !id)
+            return "wrong-title";
+        if (!text || address != layout[3] || !layout[4] || layout[4] > length ||
+            uint64_t(address) + layout[4] > 0x100000000ULL ||
+            Fingerprint(text, layout[4]) != *hash)
+            return "changed-executable";
+        if (!*n || *n > layout[4])
+            return "invalid-count";
+        for (uint32_t i = 0; i < *n; ++i) {
+            if (!list[i].code || (i && list[i - 1].address >= list[i].address))
+                return "invalid-entries";
+        }
+        entries = list;
+        count = *n;
+        base = address;
+        size = layout[4];
+        fingerprint = *hash;
+        dirty.store(true);
+        return "ready";
+    }
+
+    uint32_t Count() const { return count; }
+    bool Active(const void* space) const { return table && space == table && !rejected; }
+    bool HasPack() const { return count != 0; }
+    void Invalidate() { dirty.store(true, std::memory_order_relaxed); }
+    void Invalidate(uint32_t address, size_t length) {
+        if (address < uint64_t(base) + size && (address >= base || length > base - address))
+            Invalidate();
+    }
+
+    bool Current(uint8_t* const* pages) {
+        if (rejected)
+            return false;
+        if (!dirty.exchange(false, std::memory_order_relaxed))
+            return true;
+        uint64_t h = 0xcbf29ce484222325ULL;
+        for (uint32_t off = 0; off < size;) {
+            const uint32_t at = base + off;
+            const auto* page = pages[at >> 12];
+            if (!page) {
+                Invalidate();
+                return false;
+            }
+            const uint32_t len = std::min(size - off, 4096 - (at & 4095u));
+            h = Fingerprint(page + (at & 4095), len, h);
+            off += len;
+        }
+        rejected = h != fingerprint;
+        return !rejected;
+    }
+
+    Code Find(uint32_t address) {
+        if ((address & ~1u) - base >= size)
+            return nullptr;
+        auto& slot = cache[(address * 0x9e3779b1u) >> 20];
+        if (slot.key == address)
+            return slot.fn;
+        const auto* it = std::lower_bound(entries, entries + count, address,
+            [](const Entry& e, uint32_t key) { return e.address < key; });
+        slot = {address, it != entries + count && it->address == address ? it->code : nullptr};
+        return slot.fn;
+    }
+
+    void Report(char* buf, size_t capacity) const {
+        std::snprintf(buf, capacity,
+            "AOT27 entries=%u calls=%llu native_ticks=%llu fallback_ticks=%llu misses=%llu svc=%llu unsupported=%llu stale=%u",
+            count, (unsigned long long)calls, (unsigned long long)ticks,
+            (unsigned long long)fallback, (unsigned long long)misses, (unsigned long long)services,
+            (unsigned long long)unsupported, unsigned(rejected));
+    }
+};
+
+inline Session session;
+
+inline std::string BundledLibrary() {
+    Dl_info info{};
+    if (!dladdr(&session, &info) || !info.dli_fname)
+        return {};
+    std::string location{info.dli_fname};
+    const auto slash = location.rfind('/');
+    if (slash == std::string::npos || location.substr(slash + 1) != "azahar_libretro.dylib")
+        return {};
+    return location.substr(0, slash + 1) + "AZNative.dylib";
+}
+
+inline uintptr_t StackLimit() {
+#ifdef __APPLE__
+    static thread_local const uintptr_t floor = [] {
+        const auto t = pthread_self();
+        return reinterpret_cast<uintptr_t>(pthread_get_stackaddr_np(t)) -
+               pthread_get_stacksize_np(t) + 128 * 1024;
+    }();
+    return floor;
+#else
+    return reinterpret_cast<uintptr_t>(__builtin_frame_address(0)) - 256 * 1024;
+#endif
+}
+
+template <typename Memory>
+struct Bridge {
+    static Memory& Mem(Context* ctx) { return *static_cast<Memory*>(ctx->user); }
+    static inline const Host host{
+        [](Context* c, uint32_t a) -> uint8_t { return Mem(c).Read8(a); },
+        [](Context* c, uint32_t a) -> uint16_t { return Mem(c).Read16(a); },
+        [](Context* c, uint32_t a) -> uint32_t { return Mem(c).Read32(a); },
+        [](Context* c, uint32_t a, uint8_t v) { Mem(c).Write8(a, v); },
+        [](Context* c, uint32_t a, uint16_t v) { Mem(c).Write16(a, v); },
+        [](Context* c, uint32_t a, uint32_t v) { Mem(c).Write32(a, v); },
+        [](Context* c, uint32_t address, uint32_t) {
+            // Unwind before executing the unsupported instruction. The caller
+            // must run a fallback block here, even when this PC has an entry.
+            c->r[15] = address & ~1u;
+            c->exit = EXIT_UNWIND;
+            ++session.unsupported;
+        },
+        [](Context*, uint32_t address) -> Code { return session.Find(address); },
+        [](Context* c, uint32_t number) { c->svc = number; c->exit = EXIT_SVC; },
+    };
+};
+
+// Use the same physical register file as FastInterp for floats. Copy the 16
+// integer registers once per slice, including across ordinary function returns.
+template <typename Memory>
+Result Execute(Memory& memory, uint8_t* const* pages, uint32_t* regs, uint32_t& cpsr,
+               uint32_t* vfp, uint32_t& fpscr, uint32_t tls, int32_t budget) {
+    if (budget <= 0 || !session.Current(pages))
+        return {};
+    Code fn = session.Find(regs[15] | ((cpsr >> 5) & 1));
+    if (!fn) {
+        ++session.misses;
+        return {};
+    }
+    Context c{};
+    std::memcpy(c.r, regs, sizeof(c.r));
+    c.n = cpsr >> 31;
+    c.z = (cpsr >> 30) & 1;
+    c.c = (cpsr >> 29) & 1;
+    c.v = (cpsr >> 28) & 1;
+    c.q = (cpsr >> 27) & 1;
+    c.ge = (cpsr >> 16) & 15;
+    c.thumb = (cpsr >> 5) & 1;
+    c.budget = budget;
+    c.tls = tls;
+    c.vfp = vfp;
+    c.fpscr = &fpscr;
+    c.read_pages = c.write_pages = pages;
+    c.host = &Bridge<Memory>::host;
+    c.user = &memory;
+    c.stack_limit = StackLimit();
+    c.held_floor = c.tick_floor = std::numeric_limits<int32_t>::max();
+    const auto before = session.unsupported;
+    do {
+        const auto left = c.budget;
+        ++session.calls;
+        fn(&c);
+        if (c.exit || c.budget <= 0 || c.budget >= left)
+            break;
+        fn = session.Find(c.r[15] | c.thumb);
+    } while (fn);
+    std::memcpy(regs, c.r, sizeof(c.r));
+    cpsr = (cpsr & ~0xf80f0020u) | (uint32_t(c.n) << 31) | (uint32_t(c.z) << 30) |
+           (uint32_t(c.c) << 29) | (uint32_t(c.v) << 28) | (uint32_t(c.q) << 27) |
+           (uint32_t(c.ge) << 16) | (uint32_t(c.thumb) << 5);
+    const auto used = static_cast<uint32_t>(budget - c.budget);
+    session.ticks += used;
+    session.services += c.exit == EXIT_SVC;
+    return {used, c.svc, c.exit == EXIT_SVC, before != session.unsupported};
+}
+
+} // namespace Core::AOT
