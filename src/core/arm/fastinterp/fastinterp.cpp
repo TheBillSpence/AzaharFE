@@ -538,6 +538,12 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
         HANDLER(PcSetup),
 #ifdef IOS
         HANDLER(NativeArithmetic),
+        HANDLER(Read32Return),
+        HANDLER(Read16Return),
+        HANDLER(Read8Return),
+        HANDLER(Write32Return),
+        HANDLER(Write16Return),
+        HANDLER(Write8Return),
 #endif
     };
 #undef HANDLER
@@ -786,6 +792,51 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
     // clang-format off: arm_alu.inc defines ALU_DISPATCH for arm_alu_s.inc,
     // so these are not sortable
 #ifdef IOS
+handle_Read32Return: {
+    const u32 addr = state_.regs[inst->ls.rn] + inst->ls.offset;
+    if ((addr & 4095) > 4092) state_.regs[inst->rd] = memory_.Read32(addr);
+    else MEM_READ32(addr, state_.regs[inst->rd]);
+    goto native_return;
+}
+handle_Read16Return: {
+    const u32 addr = state_.regs[inst->ls.rn] + inst->ls.offset;
+    u16 val;
+    if ((addr & 4095) == 4095) val = memory_.Read16(addr);
+    else MEM_READ16(addr, val);
+    state_.regs[inst->rd] = val;
+    goto native_return;
+}
+handle_Read8Return: {
+    MEM_READ8(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
+    goto native_return;
+}
+handle_Write32Return: {
+    const u32 addr = state_.regs[inst->ls.rn] + inst->ls.offset;
+    if ((addr & 4095) > 4092) memory_.Write32(addr, state_.regs[inst->rd]);
+    else MEM_WRITE32(addr, state_.regs[inst->rd]);
+    goto native_return;
+}
+handle_Write16Return: {
+    const u32 addr = state_.regs[inst->ls.rn] + inst->ls.offset;
+    if ((addr & 4095) == 4095) memory_.Write16(addr, static_cast<u16>(state_.regs[inst->rd]));
+    else MEM_WRITE16(addr, state_.regs[inst->rd]);
+    goto native_return;
+}
+handle_Write8Return: {
+    MEM_WRITE8(state_.regs[inst->ls.rn] + inst->ls.offset, state_.regs[inst->rd]);
+    goto native_return;
+}
+native_return: {
+    if (NativePreview::measure.load(std::memory_order_relaxed)) {
+        if (inst->ls.flags) NativePreview::CountWrite();
+        else NativePreview::CountRead();
+    }
+    const u32 target = state_.regs[14];
+    state_.thumb_mode = (target & 1) != 0;
+    SET_PC(target & ~1u);
+    executed += inst->ticks;
+    goto chain;
+}
 handle_NativeArithmetic: {
     state_.regs[0] = EvaluateNative(*inst, state_.regs[inst->native.source]);
     ADVANCE_AND_DISPATCH();

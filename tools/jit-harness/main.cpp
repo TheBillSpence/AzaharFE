@@ -7,6 +7,7 @@
 #include <exception>
 #include <iomanip>
 #include <iostream>
+#include <initializer_list>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -346,6 +347,74 @@ void TestNativeLeaf() {
     Core::NativePreview::Reset();
     check(0xe2830003, 0xe2400001, false);
     std::cout << "PASS native leaf parity, invalidation, flags, stepping and ticks\n";
+}
+
+void TestNativeMemory() {
+    namespace Native = Core::NativePreview;
+    Environment reference, experiment;
+    experiment.native_leaf = true;
+    Dynarmic::A32::Jit slow(ConservativeConfig(reference)), fast(ConservativeConfig(experiment));
+    const u32 ret = kCode + 0x100;
+    // r2 points at guest data. Seed both sides independently on every invocation.
+    const auto check = [&](std::initializer_list<u32> body, bool writes, bool measure,
+                           bool changed = false, bool step = false) {
+        std::array<u32, 13> image{};
+        image[0] = 0xebffffff;
+        unsigned n = 0;
+        for (const auto op : body) image[++n] = op;
+        image[++n] = 0xe12fff1e;
+        Native::Reset();
+        auto plan = Native::Scan(0x0004000000081e00ULL, kCode - 4,
+            reinterpret_cast<const u8*>(image.data()), sizeof(image));
+        Require(plan.entries.size() == 1 && plan.reads == unsigned(!writes) &&
+                plan.writes == unsigned(writes), "prepared memory plan");
+        Native::Publish(std::move(plan));
+        Native::measure.store(measure);
+        if (changed) image[1] ^= 4; // change the immediate, keep the access in bounds
+        const auto run = [&](Environment& env, Dynarmic::A32::Jit& cpu, unsigned seed) {
+            InitCPU(cpu);
+            cpu.SetCpsr(0xb0000010);
+            cpu.Regs()[0] = 0x8765fedcu ^ seed;
+            cpu.Regs()[1] = 0x8e7f8000u + seed;
+            cpu.Regs()[2] = kData + 16;
+            cpu.Regs()[14] = ret;
+            for (unsigned i = 0; i < n; ++i) env.memory.Write32(kCode + 4 * i, image[i + 1]);
+            for (unsigned i = 0; i < 12; ++i) env.memory.Write32(kData + 4 * i, 0x807ffeabu ^ (seed + i));
+            env.memory.Write32(ret, 0xeafffffe);
+            env.ticks_charged = 0;
+            env.ticks_left = step ? 1 : n;
+            if (step) cpu.Step();
+            else cpu.Run();
+        };
+        slow.InvalidateCacheRange(kCode, 4);
+        fast.InvalidateCacheRange(kCode, 4);
+        const unsigned iterations = step ? 1 : 40;
+        for (unsigned i = 0; i < iterations; ++i) {
+            run(reference, slow, i);
+            run(experiment, fast, i);
+            Require(fast.Regs() == slow.Regs() && fast.Cpsr() == slow.Cpsr(), "memory register parity");
+            Require(reference.memory.bytes == experiment.memory.bytes, "memory side effects");
+            Require(!experiment.unexpected_exception && !experiment.memory.out_of_bounds &&
+                    experiment.ticks_charged == reference.ticks_charged &&
+                    experiment.ticks_charged == (step ? 1u : n), "memory timing or bounds");
+        }
+        const bool expected = !step && !changed;
+        Require(Native::memory_jit.load() == unsigned(expected), "memory guard or cache reuse");
+        const unsigned hits = expected && measure ? iterations : 0;
+        Require(Native::read_runs.load() == (writes ? 0u : hits) &&
+                Native::write_runs.load() == (writes ? hits : 0u), "dynamic memory counts");
+    };
+    check({0xe5920004}, false, false);
+    check({0xe5920004}, false, true);
+    check({0xe5920004}, false, true, true);
+    check({0xe5920004}, false, true, false, true);
+    check({0xe5820008}, true, true);
+    check({0xe5523001, 0xe5c23007, 0xe5d20007}, true, false);
+    check({0xe1c210b2, 0xe1d230b2, 0xe1d240d3, 0xe1d200f2}, true, true);
+    check({0xe5123004, 0xe2833004, 0xe2433001, 0xe5823004, 0xe5920004}, true, true);
+    check({0xe5923000, 0xe1a04003, 0xe0045001, 0xe3856002, 0xe0267000, 0xe3c7000f}, false, true);
+    Native::Reset();
+    std::cout << "PASS memory preview register, flags, timing, stores, cache, profiling, mutation and step parity\n";
 }
 
 void TestInvalidate() {
@@ -818,6 +887,7 @@ int main(int argc, char** argv) {
         Require(argc == 2, "usage: azahar_jit_harness parity|budget|svc|invalidate|parity_long|budget_stress|step_run|svc_chain|invalidate_stress|exclusive|opt_linked|opt_fast|opt_turbo|opt_direct|microbench");
         const std::string name{argv[1]};
         if (name == "native_leaf") TestNativeLeaf();
+        else if (name == "native_memory") TestNativeMemory();
         else if (name == "parity") TestParity();
         else if (name == "budget") TestBudget();
         else if (name == "svc") TestSVC();

@@ -453,6 +453,12 @@ enum class Opcode : u16 {
     PcSetup,
 #ifdef IOS
     NativeArithmetic,
+    Read32Return,
+    Read16Return,
+    Read8Return,
+    Write32Return,
+    Write16Return,
+    Write8Return,
 #endif
 
     OpcodeCount

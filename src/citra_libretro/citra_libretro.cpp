@@ -257,11 +257,27 @@ static void UpdateSettings() {
     Core::System::GetInstance().ApplySettings();
 }
 
+#ifdef IOS
+static void ReportNativeMemory() {
+    using namespace Core::NativePreview;
+    char report[224];
+    std::snprintf(report, sizeof(report),
+                  "NATIVE27 memory_jit=%u memory_fastinterp=%u profiling=%u read_only_runs=%llu with_store_runs=%llu",
+                  memory_jit.load(), memory_interp.load(), static_cast<unsigned>(measure.load()),
+                  static_cast<unsigned long long>(read_runs.load()),
+                  static_cast<unsigned long long>(write_runs.load()));
+    LibRetro::DisplayMessage(report);
+}
+#endif
+
 /**
  * libretro callback; Called every game tick.
  */
 void retro_run() {
 #ifdef IOS
+    if (Core::NativePreview::measure.load(std::memory_order_relaxed) &&
+        Core::NativePreview::frames.fetch_add(1, std::memory_order_relaxed) % 300 == 299)
+        ReportNativeMemory();
     AZFlight::RoleScope role{AZFlight::Role::Producer};
     AZFlight::Scope flight{AZFlight::CorePhase, 1};
     AZFlight::Mark(AZFlight::CoreSlices, 0);
@@ -867,6 +883,7 @@ bool retro_load_game(const struct retro_game_info* info) {
 void retro_unload_game() {
 #ifdef IOS
     if (Core::NativePreview::active.load()) {
+        ReportNativeMemory();
         char report[128];
         std::snprintf(report, sizeof(report), "NATIVE27 jit_translations=%u fastinterp_bindings=%u",
                       Core::NativePreview::jit_hits.load(), Core::NativePreview::interp_hits.load());

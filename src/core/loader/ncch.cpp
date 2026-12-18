@@ -182,11 +182,13 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
             const std::size_t bytes = codeset->CodeSegment().size;
             auto prepared = Core::NativePreview::Scan(program_id, codeset->entrypoint,
                 code.data(), bytes <= code.size() ? bytes : 0);
-            char report[160];
+            Core::NativePreview::measure.store(
+                LibRetro::FetchVariable("AzaharDeepProfile", "off") == "on");
+            char report[192];
             std::snprintf(report, sizeof(report),
-                          "NATIVE27 Snake Eater targets=%u kernels=%u truncated=%u",
+                          "NATIVE27 Snake Eater targets=%u kernels=%u truncated=%u read_only=%u with_store=%u",
                           prepared.targets, static_cast<unsigned>(prepared.entries.size()),
-                          static_cast<unsigned>(prepared.truncated));
+                          static_cast<unsigned>(prepared.truncated), prepared.reads, prepared.writes);
             LibRetro::DisplayMessage(report);
             Core::NativePreview::Publish(std::move(prepared));
         }

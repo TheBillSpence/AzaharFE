@@ -11,6 +11,7 @@
 #include <utility>
 #include <vector>
 #include "dynarmic/ios_leaf_plan.h"
+#include "ios_memory_plan.h"
 
 // A limited static translator. Bind direct A32 call targets to native arithmetic
 // kernels before guest execution. No executable pages, dynamic libraries or file cache.
@@ -72,19 +73,22 @@ struct Entry {
     Word pc;
     Kernel kernel;
     std::array<Word, MaxWords> original;
+    MemoryPlan memory{};
+    unsigned Words() const { return memory.count ? memory.count + 1 : kernel.plan.words; }
 };
 struct Image {
     std::vector<Entry> entries;
-    unsigned targets{};
+    unsigned targets{}, reads{}, writes{};
     bool truncated{};
 
-    Kernel Match(Word pc, const std::uint8_t* page) const {
+    Kernel Match(Word pc, const std::uint8_t* page, MemoryPlan* memory = nullptr) const {
         if (!page || (pc & 3)) return {};
         const auto it = std::lower_bound(entries.begin(), entries.end(), pc,
             [](const Entry& e, Word addr) { return e.pc < addr; });
         if (it == entries.end() || it->pc != pc ||
-            std::memcmp(page + (pc & 4095), it->original.data(), 4 * it->kernel.plan.words))
+            std::memcmp(page + (pc & 4095), it->original.data(), 4 * it->Words()))
             return {};
+        if (memory) *memory = it->memory;
         return it->kernel;
     }
 };
@@ -113,10 +117,16 @@ inline Image Scan(std::uint64_t id, Word base, const std::uint8_t* text, std::si
         Entry entry{pc, {}, {}};
         std::memcpy(entry.original.data(), text + i, n * 4);
         entry.kernel = Compile(entry.original.data(), n);
-        if (!entry.kernel.plan.words) continue;
+        if (!entry.kernel.plan.words)
+            entry.memory = PrepareMemory(entry.original.data(), n);
+        if (!entry.Words()) continue;
         if (out.entries.size() == Capacity) {
             out.truncated = true;
             break;
+        }
+        if (entry.memory.count) {
+            if (entry.memory.writes) ++out.writes;
+            else ++out.reads;
         }
         out.entries.push_back(entry);
     }
@@ -129,12 +139,23 @@ inline Image image;
 inline std::mutex image_mutex;
 inline std::atomic<bool> active{};
 inline std::atomic<unsigned> jit_hits{}, interp_hits{};
+inline std::atomic<bool> measure{};
+inline std::atomic<unsigned> memory_jit{}, memory_interp{}, frames{};
+inline std::atomic<std::uint64_t> read_runs{}, write_runs{};
+inline void CountRead() { read_runs.fetch_add(1, std::memory_order_relaxed); }
+inline void CountWrite() { write_runs.fetch_add(1, std::memory_order_relaxed); }
 inline void Reset() {
     std::lock_guard lock(image_mutex);
     active.store(false);
     image = {};
     jit_hits.store(0);
     interp_hits.store(0);
+    memory_jit.store(0);
+    memory_interp.store(0);
+    read_runs.store(0);
+    write_runs.store(0);
+    measure.store(false);
+    frames.store(0);
 }
 inline void Publish(Image data) {
     const bool enabled = !data.entries.empty();
@@ -142,9 +163,10 @@ inline void Publish(Image data) {
     image = std::move(data);
     active.store(enabled);
 }
-inline Kernel Lookup(Word pc, const std::uint8_t* page) {
+inline Kernel Lookup(Word pc, const std::uint8_t* page, MemoryPlan* memory = nullptr) {
+    if (memory) memory->count = 0;
     if (!active.load(std::memory_order_relaxed)) return {};
     std::lock_guard lock(image_mutex);
-    return image.Match(pc, page);
+    return image.Match(pc, page, memory);
 }
 } // namespace Core::NativePreview

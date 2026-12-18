@@ -13,7 +13,71 @@ using namespace Core::FastInterp;
 constexpr std::uint64_t USA = 0x0004000000081e00ULL;
 constexpr Word BX = 0xe12fff1e;
 
+static void TestTransfers() {
+    const Word valid[] = {0xe5920004, 0xe5d21004, 0xe1d210b2, 0xe5820004, 0xe5c21004, 0xe1c210b2};
+    const Opcode decoded[] = {Opcode::LdrImm, Opcode::LdrBImm, Opcode::LdrHImm,
+                              Opcode::StrImm, Opcode::StrBImm, Opcode::StrHImm};
+    const Opcode fused[] = {Opcode::Read32Return, Opcode::Read8Return, Opcode::Read16Return,
+                            Opcode::Write32Return, Opcode::Write8Return, Opcode::Write16Return};
+    for (unsigned i = 0; i < 6; ++i) {
+        std::array<Word, 1024> data{0xebffffff, valid[i], BX};
+        auto page = reinterpret_cast<const u8*>(data.data());
+        auto m = Scan(USA, 0x100000, page, sizeof(data));
+        assert(m.entries.size() == 1 && m.reads == (i < 3) && m.writes == (i >= 3));
+        Publish(std::move(m));
+        BasicBlock b{};
+        b.start_pc = 0x100004;
+        b.end_pc = b.start_pc + 8;
+        b.inst_count = 2;
+        auto& op = b.instructions[0];
+        op.opcode = decoded[i];
+        op.cond = 14;
+        op.rd = i % 3 == 0 ? 0 : 1;
+        op.ls.rn = 2;
+        op.ls.offset = i % 3 == 2 ? 2 : 4;
+        op.inst_size = 4;
+        op.ticks = 3;
+        auto& ret = b.instructions[1];
+        ret.opcode = Opcode::Bx;
+        ret.cond = 14;
+        ret.branch.rm = 14;
+        ret.inst_size = 4;
+        ret.ticks = 2;
+        data[1] ^= 1;
+        assert(!BindNative(b, page));
+        data[1] ^= 1;
+        data[2] ^= 1;
+        assert(!BindNative(b, page));
+        data[2] ^= 1;
+        op.ls.rn = 3;
+        assert(!BindNative(b, page));
+        op.ls.rn = 2;
+        assert(BindNative(b, page) && op.opcode == fused[i] && op.ticks == 5);
+        assert(b.inst_count == 2 && b.end_pc == b.start_pc + 8);
+        Reset();
+    }
+    for (Word invalid : {0x05920004u, 0xe592f000u, 0xe59f0000u, 0xe59d0000u, 0xe52d0004u,
+                         0xe4920004u, 0xe5b20004u, 0xe7920001u, 0xe1c200d2u, 0xe1c200f2u,
+                         0xe12fff11u, 0xe2900001u, 0xe8bd8010u, 0xe1a0000fu, 0xef000000u}) {
+        const Word code[] = {0xe5920000, invalid, BX};
+        assert(!PrepareMemory(code, 3).count);
+    }
+    const Word no_return[] = {0xe5920000, 0xe2800001};
+    assert(!PrepareMemory(no_return, 2).count);
+    std::mt19937 rng(418);
+    for (unsigned i = 0; i < 100000; ++i) {
+        const Word d = rng() % 13, n = rng() % 13, off = rng() & 4095;
+        const Word code[] = {(i & 1 ? 0xe5100000u : 0xe5800000u) |
+                             (n << 16) | (d << 12) | off, BX};
+        auto m = PrepareMemory(code, 2);
+        assert(m.count == 1 && m.writes == !(i & 1));
+        assert(m.ops[0].base == n && m.ops[0].dest == d);
+        assert(m.ops[0].value == (i & 1 ? 0u - off : off));
+    }
+}
+
 int main() {
+    TestTransfers();
     static_assert(Supported(USA) && Supported(0x0004000000082400ULL) &&
                   Supported(0x000400000007a000ULL) && !Supported(USA + 1));
     std::mt19937 rng(6381);
@@ -107,5 +171,5 @@ int main() {
     assert(!cache->Lookup(pc) && !b->inst_count);
     Reset();
     assert(!Lookup(pc, page).plan.words);
-    std::puts("PASS native preview: 100000 generated routines, bounds, fallback, ticks, invalidation");
+    std::puts("PASS native preview: 100000 transfers, 100000 generated routines, bounds, fallback, ticks, invalidation");
 }
