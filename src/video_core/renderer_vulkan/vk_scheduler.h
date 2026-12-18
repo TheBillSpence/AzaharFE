@@ -320,6 +320,7 @@ private:
     std::shared_ptr<Prologue> prologue;
     std::vector<std::unique_ptr<CommandChunk>> held_chunks;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+    u64 max_pending_submissions = 8;
     std::timed_mutex execution_mutex;
     std::atomic<std::int64_t> worker_dependency_ns{0};
 #else

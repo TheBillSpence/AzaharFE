@@ -1,5 +1,6 @@
 #import "AzaharEmulator.h"
 #import "AZPreferences.h"
+#import "AZOptions.h"
 #import "AZAudioOutput.h"
 #import <QuartzCore/CAMetalLayer.h>
 #import "AZDisplayGeometry.h"
@@ -10,6 +11,8 @@
 
 #import <Foundation/Foundation.h>
 #import <dlfcn.h>
+#import <CommonCrypto/CommonDigest.h>
+#import <os/proc.h>
 #import <stdarg.h>
 #import <stdio.h>
 
@@ -32,6 +35,7 @@
 #include "AZControllerInput.h"
 #include "AZJITMemoryPool.h"
 #include "../../src/citra_libretro/ios_frame_control.h"
+#include "../../src/citra_libretro/ios_game_profile.h"
 #include "../../src/citra_libretro/ios_frame_health.h"
 #include "../../src/citra_libretro/ios_moltenvk_bridge.h"
 
@@ -262,13 +266,13 @@ static bool AzaharAcquireMapping(size_t size, AZJIT::Mapping& mapping,
 
 // Reserve the worst-case initial and first mapped address spaces before
 // entering retro_init. Same cache-size policy as Dynarmic itself.
-static bool AzaharPrewarmJITMappings(NSString *mode, const std::atomic<bool>& stopping,
+static bool AzaharPrewarmJITMappings(NSString *mode, bool compact, const std::atomic<bool>& stopping,
                                     void (^report)(NSString *)) {
     const std::string_view selected = mode.UTF8String ?: "fast";
     std::array<size_t, 8> sizes{};
     for (unsigned core = 0; core < 4; ++core) {
-        sizes[core] = Core::IOSJitCoreCacheSize(selected, false, core);
-        sizes[core + 4] = Core::IOSJitCoreCacheSize(selected, true, core);
+        sizes[core] = Core::IOSJitCoreCacheSize(selected, false, core, compact);
+        sizes[core + 4] = Core::IOSJitCoreCacheSize(selected, true, core, compact);
     }
     std::sort(sizes.begin(), sizes.end());
     using Result = AZJIT::MemoryPool::ReserveResult;
@@ -349,6 +353,9 @@ static std::atomic<bool> sJITProbeFailed{false};
     AZInput::State _input;
     std::atomic<bool> _jitEnabled;
     NSDictionary<NSString *, NSString *> *_gameOptions;
+    bool _pinnedScale;
+    bool _recoveringBoot;
+    NSURL *_bootMarker;
     std::atomic<bool> _guestRan;
     std::atomic<bool> _jitPending;
     std::atomic<uint64_t> _completedSlices;
@@ -616,6 +623,9 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         [NSNotificationCenter.defaultCenter postNotificationName:@"AzaharSessionStatusChanged" object:nil];
     });
     [self writeDiagnostic:message];
+    // Preserve the trace without queuing hundreds of startup label updates.
+    if (!changed && [message hasPrefix:@"JIT27TRACE "] &&
+        ![message containsString:@"watchdog"]) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         [self.delegate azaharEmulatorDidChangeJITStatus:message];
     });
@@ -718,6 +728,57 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     return YES;
 }
 
+// Only the session worker touches the marker until it has been joined.
+// A process exit leaves the last completed write. A clean stop clears it.
+- (void)markBoot:(NSString *)stage {
+    if (_bootMarker && ![stage writeToURL:_bootMarker atomically:YES
+                                 encoding:NSUTF8StringEncoding error:NULL])
+        [self writeDiagnostic:@"BOOT27 could not persist stage"];
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    const bool measured = task_info(mach_task_self(), TASK_VM_INFO,
+        reinterpret_cast<task_info_t>(&info), &count) == KERN_SUCCESS;
+    const auto available = os_proc_available_memory();
+    [self writeDiagnostic:[NSString stringWithFormat:
+        @"BOOT27 stage=%@ recovery=%d footprintMiB=%lld availableMiB=%lld",
+        stage, (int)_recoveringBoot,
+        measured ? (long long)(info.phys_footprint >> 20) : -1LL,
+        available ? (long long)(available >> 20) : -1LL]];
+}
+
+- (void)finishBoot {
+    if (!_bootMarker) return;
+    [NSFileManager.defaultManager removeItemAtURL:_bootMarker error:NULL];
+    _bootMarker = nil;
+}
+
+- (void)prepareBoot:(NSURL *)url {
+    // Match the game's preference key without using untrusted paths as filenames.
+    NSData *key = [url.lastPathComponent dataUsingEncoding:NSUTF8StringEncoding];
+    unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(key.bytes, (CC_LONG)key.length, digest);
+    NSMutableString *name = [NSMutableString stringWithString:@"boot-"];
+    for (unsigned char byte : digest) [name appendFormat:@"%02x", (unsigned)byte];
+    _bootMarker = [NSURL fileURLWithPath:[_systemDirectory stringByAppendingPathComponent:name]];
+    NSDictionary *options = self.launchOptions;
+    if (![options[@"AzaharCompactStartup"] isEqual:@"on"]) {
+        [self finishBoot];
+    } else {
+        NSString *prior = [NSString stringWithContentsOfURL:_bootMarker
+                                                   encoding:NSUTF8StringEncoding error:NULL];
+        NSDictionary *retry = AZRecoveryOptions(options, prior);
+        if (retry != options) {
+            _recoveringBoot = true;
+            @synchronized (self) { _gameOptions = retry; }
+            self.experimentalJITEnabled = [retry[@"AzaharExperimentalJIT"] isEqual:@"on"];
+            _jitPending.store(self.experimentalJITEnabled);
+            [self reportJITStage:[NSString stringWithFormat:
+                @"BOOT27 Previous launch interrupted at %@. Using lighter settings for this session.", prior]];
+        }
+    }
+    [self markBoot:@"opening"];
+}
+
 - (BOOL)startGameAtURL:(NSURL *)url error:(NSError **)error {
     return [self startGameAtURL:url options:AZLaunchOptions(url) error:error];
 }
@@ -741,6 +802,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _input.Enable(false);
         _guestRan.store(false);
         @synchronized (self) { _gameOptions = [options copy]; }
+        _pinnedScale = AZHasOverride(@"citra_resolution_factor", url);
+        _recoveringBoot = false;
         self.experimentalJITEnabled = [options[@"AzaharExperimentalJIT"] isEqual:@"on"];
         _jitPending.store(self.experimentalJITEnabled);
         _vkRenderCallback = {};
@@ -799,6 +862,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         try {
             worker = std::thread([self, url, sessionNumber] {
                 @autoreleasepool {
+                    [self prepareBoot:url];
                     [self writeDiagnostic:[NSString stringWithFormat:
                         @"LIFECYCLE session %llu launch options=%@", sessionNumber, self.launchOptions]];
                     [self writeDiagnostic:[NSString stringWithFormat:
@@ -839,6 +903,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             });
         }
         if (worker.joinable()) worker.join();
+        [self finishBoot];
         sAllocationFlight.store(nullptr, std::memory_order_relaxed);
         if (_flightCoreRegister) _flightCoreRegister(nullptr);
         if (_flightJitRegister) _flightJitRegister(nullptr);
@@ -1014,6 +1079,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         const bool poolReady = setPool && setPool(AzaharCorePoolAcquire, AzaharCorePoolRelease);
         [self writeDiagnostic:poolReady ? @"JIT27POOL frontend registered" : @"JIT27POOL bridge unavailable"];
         if (self.experimentalJITEnabled && poolReady) {
+            [self markBoot:@"jit"];
             [self reportJITStage:@"1/7 Waiting for StikDebug debugger permission"];
 
             // Wait only on the worker so the UI can still report progress.
@@ -1036,7 +1102,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self reportJITStage:message];
             });
             if (_jitEnabled && !_stopping.load()) {
-                _jitEnabled = AzaharPrewarmJITMappings(self.launchOptions[@"AzaharJITSpeed"], _stopping, ^(NSString *message) {
+                _jitEnabled = AzaharPrewarmJITMappings(self.launchOptions[@"AzaharJITSpeed"],
+                    [self.launchOptions[@"AzaharCompactStartup"] isEqual:@"on"], _stopping, ^(NSString *message) {
                     [self reportJITStage:message];
                 });
             }
@@ -1063,6 +1130,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
 
         if (_stopping.load()) return;
+        [self markBoot:@"core"];
         _startupPhase.store(3);
         _setEnvironment(AzaharEnvironment);
         _vkStart = reinterpret_cast<decltype(_vkStart)>(
@@ -1129,7 +1197,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             _initCore();
             _startupPhase.store(5);
             [self reportJITStage:@"5/7 Core initialized; loading game"];
-            BOOL loaded = _loadGame(&game);
+            BOOL loaded;
+            @autoreleasepool { loaded = _loadGame(&game); }
             // Vulkan load initially only negotiates a context. If Stop was
             // requested, do not create a new device just to tear it down.
             BOOL retrySoftware = _vkRequested &&
@@ -1138,6 +1207,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (!retrySoftware && loaded) {
                 _startupMonitoring.store(false);
                 [self reportJITStage:@"6/7 Game loaded; starting first frame"];
+                [self markBoot:@"first-frame"];
                 [self runLoadedGame];
                 _shutdownPhase.store(1);
                 if (_vkSuspendPresentation) _vkSuspendPresentation(true);
@@ -1296,6 +1366,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     if (!_vkStart || !_vkGetInterface || !_vkReadback || !_vkReadbackFailed ||
         !_vkDrainReadback || !_vkShutdown || !_vkGameLoaded ||
         !_vkNegotiation || !_vkRenderCallback.context_reset) return NO;
+    [self markBoot:@"vulkan"];
     try {
         NSString *presentation = self.launchOptions[@"AzaharPresentation"];
         const bool split = [presentation isEqual:@"metal_split"];
@@ -1326,7 +1397,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 _sharedMetalQueue ? @"shared" : @"separate"]];
         }
         _startupPhase.store(6);
-        _vkRenderCallback.context_reset();
+        @autoreleasepool { _vkRenderCallback.context_reset(); }
         return _vkGameLoaded();
     } catch (const std::exception& ex) {
         [self reportJITStage:[NSString stringWithFormat:@"Vulkan initialization failed: %s", ex.what()]];
@@ -1531,6 +1602,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     auto lastThermalState = NSProcessInfo.processInfo.thermalState;
     [self recordThermalState:@"game-start"];
     unsigned frameCount = 0;
+    unsigned startupFrames = 0;
     auto performanceWindow = nextFrame;
     unsigned emulatedFrames = 0;
     auto previousFrameEnd = nextFrame;
@@ -1633,10 +1705,16 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             std::chrono::duration<double, std::milli>(now - runStarted).count();
         if (firstFrame && _receivedFirstVideo) {
             firstFrame = false;
+            [self markBoot:@"playing"];
             previousFrameEnd = performanceWindow = now;
             previousImages = _deliveredImages.load(std::memory_order_relaxed);
             [self reportJITStage:@"7/7 First video frame received or submitted; measuring emulation FPS"];
         } else if (!firstFrame) {
+            if (_bootMarker && ++startupFrames >= 1200 &&
+                (_metalObserved.load() || _deliveredImages.load())) {
+                [self finishBoot];
+                [self writeDiagnostic:@"BOOT27 startup complete"];
+            }
             ++emulatedFrames;
             coreRunMilliseconds += coreRunMs;
             frameIntervals.push_back(std::chrono::duration<double, std::milli>(now - previousFrameEnd).count());
@@ -1714,6 +1792,24 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 - (BOOL)handleEnvironment:(unsigned)command data:(void *)data {
     switch (command) {
+        case LibRetro::SetGameTitle: {
+            if (!data) return NO;
+            const auto programID = *static_cast<const uint64_t*>(data);
+            NSMutableDictionary *options = [self.launchOptions mutableCopy];
+            const unsigned requested = static_cast<unsigned>([options[@"citra_resolution_factor"] intValue]);
+            const auto plan = LibRetro::IOSGame::Select(programID, requested,
+                [options[@"AzaharGameTuning"] isEqual:@"on"], _pinnedScale,
+                [options[@"AzaharCompactStartup"] isEqual:@"on"], _recoveringBoot);
+            options[@"citra_resolution_factor"] = @(plan.scale).stringValue;
+            options[@"AzaharGpuDepth"] = @(plan.depth).stringValue;
+            options[@"AzaharCompilerLimit"] = @(plan.compilers).stringValue;
+            @synchronized (self) { _gameOptions = [options copy]; }
+            [self writeDiagnostic:[NSString stringWithFormat:
+                @"PROFILE27 game=%s requested=%u scale=%u depth=%u compilerLimit=%u pinned=%d recovery=%d",
+                plan.title ?: "default", requested, plan.scale, plan.depth, plan.compilers,
+                (int)_pinnedScale, (int)_recoveringBoot]];
+            return YES;
+        }
         case LibRetro::EndGameSession: {
             if (!data) return NO;
             const char *error = static_cast<const LibRetro::SessionEnd *>(data)->error;

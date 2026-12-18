@@ -918,7 +918,9 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     const bool hyper_mode = IOSJitHyper(jit_mode);
     // Initial address-space-less cores do not need the full game code cache.
     // Build 69 reserved four 128 MiB caches before mapping the game process.
-    config.code_cache_size = IOSJitCoreCacheSize(jit_mode, current_page_table != nullptr, GetID());
+    const bool compact = LibRetro::FetchVariable("AzaharCompactStartup", "off") == "on";
+    config.code_cache_size =
+        IOSJitCoreCacheSize(jit_mode, current_page_table != nullptr, GetID(), compact);
     config.unsafe_optimizations = IOSJitRelaxedFP(jit_mode);
     // Build #18 confirmed 512 generated guest instructions execute correctly,
     // but full jit->Run() never returns from a tight PC 0x00100034..0x3c loop.

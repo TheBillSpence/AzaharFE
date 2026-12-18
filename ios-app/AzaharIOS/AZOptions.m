@@ -1,7 +1,7 @@
 #import "AZOptions.h"
 
 NSArray<NSString *> *AZOptionKeys(void) {
-    return @[@"AzaharJITPreset", @"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile",
+    return @[@"AzaharGameTuning", @"AzaharCompactStartup", @"AzaharJITPreset", @"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile",
              @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"citra_graphics_api", @"citra_resolution_factor",
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
@@ -11,7 +11,9 @@ NSArray<NSString *> *AZOptionKeys(void) {
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
 NSString *AZOptionTitle(NSString *key) {
-    return @{@"AzaharJITPreset":@"JIT", @"AzaharExperimentalJIT":@"CPU JIT", @"AzaharJITSpeed":@"JIT performance mode",
+    return @{@"AzaharGameTuning":@"Game performance profiles",
+             @"AzaharCompactStartup":@"Low-memory startup",
+             @"AzaharJITPreset":@"JIT", @"AzaharExperimentalJIT":@"CPU JIT", @"AzaharJITSpeed":@"JIT performance mode",
              @"AzaharDeepProfile":@"Detailed CPU/GPU profiling",
              @"AzaharShaderJIT":@"Native shader JIT (CPU paths)",
              @"AzaharSoftwareThreads":@"Software graphics threads",
@@ -35,6 +37,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharHideControls":@"Hide controls with controller", @"AzaharControlOpacity":@"Control opacity"}[key];
 }
 NSArray<NSString *> *AZChoices(NSString *key) {
+    if ([key isEqual:@"AzaharGameTuning"] || [key isEqual:@"AzaharCompactStartup"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharJITPreset"]) return @[@"combined", @"off", @"custom"];
     if ([key isEqual:@"AzaharExperimentalJIT"]) return @[@"off", @"on"];
     // The first value preserves the speed default for legacy manual configurations.
@@ -74,8 +77,8 @@ NSString *AZChoiceTitle(NSString *key, NSString *v) {
              @"combined":@"Automatic (SUPER JIT)", @"custom":@"Advanced settings",
              @"on":@"On", @"off":@"Off", @"enabled":@"Enabled", @"disabled":@"Disabled",
              @"safe":@"Compatibility (fallback)", @"linked":@"Linked blocks (test)",
-             @"fast":@"Fast dispatch", @"fastmem":@"128 MiB + True Fastmem",
-             @"fastmemfp":@"128 MiB + Fastmem + relaxed FP", @"hyper":@"Hyper JIT (page table)",
+             @"fast":@"Fast dispatch", @"fastmem":@"Guarded Fastmem",
+             @"fastmemfp":@"Guarded Fastmem + relaxed FP", @"hyper":@"Hyper JIT (page table)",
              @"hyperfp":@"Hyper JIT + relaxed FP (highest risk)", @"turbo":@"Turbo JIT (experimental)",
              @"direct":@"Turbo + Direct RAM (high risk)",
              @"async":@"Pipelined (3 buffers)", @"sync":@"Synchronous (compatibility)",
@@ -132,6 +135,26 @@ NSDictionary<NSString *, NSString *> *AZLaunchOptions(NSURL *game) {
             values[@"AzaharShaderJIT"] = [universal isEqual:@"combined"] ? @"on" : @"off";
     }
     if (![values[@"AzaharExperimentalJIT"] isEqual:@"on"]) values[@"AzaharShaderJIT"] = @"off";
+    return [values copy];
+}
+// Session-only overrides. Never write them back to game or universal preferences.
+NSDictionary<NSString *, NSString *> *AZRecoveryOptions(
+    NSDictionary<NSString *, NSString *> *options, NSString *stage) {
+    if (![options[@"AzaharCompactStartup"] isEqual:@"on"] ||
+        ![@[@"opening", @"jit", @"core", @"vulkan", @"first-frame", @"playing"]
+            containsObject:stage ?: @""]) return options;
+    NSMutableDictionary *values = [options mutableCopy];
+    values[@"citra_resolution_factor"] = @"1";
+    for (NSString *key in @[@"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
+                            @"AzaharChannelReuse", @"AzaharFrameCompiler", @"AzaharFrameReuse",
+                            @"AzaharNativeLeaves", @"AzaharDeepProfile", @"AzaharAsyncShaders",
+                            @"AzaharVulkanShaderOptimize"]) values[key] = @"off";
+    if ([stage isEqual:@"vulkan"]) values[@"citra_use_disk_shader_cache"] = @"disabled";
+    if ([stage isEqual:@"jit"]) {
+        values[@"AzaharJITPreset"] = @"off";
+        values[@"AzaharExperimentalJIT"] = @"off";
+        values[@"AzaharShaderJIT"] = @"off";
+    }
     return [values copy];
 }
 NSArray<NSString *> *AZDisplayKeys(void) {

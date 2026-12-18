@@ -63,6 +63,10 @@ void UploadVideoFrame(const void* data, unsigned width, unsigned height, size_t 
 }
 
 #ifdef IOS
+bool ReportGameTitle(std::uint64_t id) {
+    return environ_cb && environ_cb(SetGameTitle, &id);
+}
+
 bool EndSession(const char* error) {
     SessionEnd end{error};
     return environ_cb && environ_cb(EndGameSession, &end);

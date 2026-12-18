@@ -13,6 +13,34 @@ int main() {
         AZSetValue(@"citra_graphics_api", @"Software", nil);
         assert([AZLaunchOptions(game)[@"citra_graphics_api"] isEqual:@"Software"]);
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"citra_graphics_api"];
+        for (NSString *key in @[@"AzaharGameTuning", @"AzaharCompactStartup"]) {
+            assert([AZLaunchOptions(game)[key] isEqual:@"on"]);
+            NSDictionary *base = AZLaunchOptions(game);
+            AZSetValue(key, @"off", game);
+            assert([AZLaunchOptions(game)[key] isEqual:@"off"]);
+            assert([AZLaunchOptions(nil)[key] isEqual:@"on"]);
+            assert(AZLaunchOptionsRequireRestart(base, AZLaunchOptions(game)));
+            AZSetValue(key, nil, game);
+        }
+        NSMutableDictionary *normal = [AZLaunchOptions(game) mutableCopy];
+        normal[@"citra_resolution_factor"] = @"4";
+        normal[@"AzaharFrameCompiler"] = @"on";
+        assert(AZRecoveryOptions(normal, nil) == normal);
+        assert(AZRecoveryOptions(normal, @"unknown") == normal);
+        NSDictionary *retry = AZRecoveryOptions(normal, @"vulkan");
+        assert([retry[@"citra_resolution_factor"] isEqual:@"1"]);
+        assert([retry[@"citra_use_disk_shader_cache"] isEqual:@"disabled"]);
+        assert([retry[@"AzaharExperimentalJIT"] isEqual:@"on"]);
+        assert([retry[@"AzaharShaderPrecompile"] isEqual:@"off"]);
+        assert([retry[@"AzaharFrameCompiler"] isEqual:@"off"]);
+        assert([normal[@"citra_resolution_factor"] isEqual:@"4"]);
+        assert([normal[@"AzaharFrameCompiler"] isEqual:@"on"]);
+        retry = AZRecoveryOptions(normal, @"jit");
+        assert([retry[@"AzaharExperimentalJIT"] isEqual:@"off"]);
+        assert([retry[@"AzaharShaderJIT"] isEqual:@"off"]);
+        assert([retry[@"citra_use_disk_shader_cache"] isEqual:@"enabled"]);
+        normal[@"AzaharCompactStartup"] = @"off";
+        assert(AZRecoveryOptions(normal, @"jit") == normal);
         assert([AZLaunchOptions(game)[@"AzaharJITPreset"] isEqual:@"combined"]);
         assert([AZLaunchOptions(game)[@"AzaharJITSpeed"] isEqual:@"fastmem"]);
         assert([AZLaunchOptions(game)[@"AzaharShaderJIT"] isEqual:@"on"]);

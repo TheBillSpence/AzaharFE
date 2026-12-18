@@ -27,6 +27,7 @@ bool GetSoftwareFramebuffer(retro_framebuffer* fb, int width, int height);
 /// @see retro_video_refresh_t
 void UploadVideoFrame(const void* data, unsigned width, unsigned height, size_t pitch);
 #ifdef IOS
+bool ReportGameTitle(std::uint64_t id);
 bool EndSession(const char* error);
 bool HasSubmittedSoftwareFrame();
 void ResetSubmittedSoftwareFrame();

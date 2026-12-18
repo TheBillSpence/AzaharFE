@@ -777,6 +777,12 @@ void TextureRuntime::Transfer(Surface& source, Surface& dest, const VideoCore::T
                s.Aspect() == vk::ImageAspectFlagBits::eColor &&
                s.texture_type != VideoCore::TextureType::CubeMap;
     };
+    if (reuse_transfers && !transfer_gate.Probing()) {
+        transfer_gate.Record(false);
+        dest.transfer_history = {};
+        execute();
+        return;
+    }
     if (!reuse_transfers || !plain(source) || !plain(dest) ||
         source.Image() == dest.Image() || source.Overlaps(dest.addr, dest.size) ||
         shape.src_level || shape.src_layer || dst.right <= dst.left || dst.top <= dst.bottom ||
@@ -795,8 +801,10 @@ void TextureRuntime::Transfer(Surface& source, Surface& dest, const VideoCore::T
     if (!source.transfer_serial) source.transfer_serial = ++next_transfer_serial;
     const TransferHistory::Input key{source.transfer_serial, source.ModificationTick(),
                                      src.left, src.top, src.right, src.bottom, copy != nullptr};
-    if (dest.transfer_history.Matches(key, dest.ModificationTick(), transfer_frame) &&
-        dest.IsRegionValid(dest.GetInterval())) {
+    const bool hit = dest.transfer_history.Matches(key, dest.ModificationTick(), transfer_frame) &&
+                     dest.IsRegionValid(dest.GetInterval());
+    transfer_gate.Record(hit);
+    if (hit) {
         ++RewindBoxPerf::counters.reuse_transfers;
         RewindBoxPerf::counters.reuse_pixels += u64{dst.GetWidth()} * dst.GetHeight();
     } else if (!execute()) {
@@ -1961,6 +1969,7 @@ vk::ImageView Surface::CopyImageView(
         const auto control = feedback_snapshot.RefreshArea(version, full);
         if (channel_reads) {
             copy = feedback_snapshot.Request(version, full, *channel_reads);
+            runtime.channel_gate.Record(copy.Pixels() < FeedbackCopy::Area(control));
         } else {
             copy = FeedbackCopy::Single(control);
         }

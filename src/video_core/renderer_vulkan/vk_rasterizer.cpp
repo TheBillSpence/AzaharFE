@@ -1151,8 +1151,9 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
             // A blend sharing the final sampler must see all destination components.
             // Even fallback draws must repair damage deferred by previous draws.
             reads = 15;
-            if (!blend_destination_required && !Settings::values.custom_textures.GetValue() &&
-                !Settings::values.dump_textures.GetValue()) {
+            // During cooldown request all channels, including any deferred damage.
+            if (runtime.channel_gate.Probing() && !blend_destination_required &&
+                !Settings::values.custom_textures.GetValue() && !Settings::values.dump_textures.GetValue()) {
                 reads = FeedbackReads(regs, texture_index,
                                       pipeline_info.GetFinalColorWriteMask(instance));
             }

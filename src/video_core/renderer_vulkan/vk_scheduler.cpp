@@ -16,6 +16,7 @@
 #endif
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/ios_flight_recorder.h"
+#include "citra_libretro/environment.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_safety.h"
 #endif
@@ -60,6 +61,9 @@ Scheduler::Scheduler(const Instance& instance)
     : master_semaphore{MakeMasterSemaphore(instance)},
       command_pool{instance, master_semaphore.get()}, use_worker_thread{true} {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+    const auto depth = LibRetro::FetchVariable("AzaharGpuDepth", "8");
+    if (depth.size() == 1 && depth[0] >= '3' && depth[0] <= '8')
+        max_pending_submissions = depth[0] - '0';
     InitializeGpuProfile(instance);
 #endif
     AllocateWorkerCommandBuffers();
@@ -529,7 +533,6 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
     // Bound outstanding GPU submissions (not emulated FPS). Normal frames
     // never wait while the GPU keeps up; preserve asynchronous overlap.
     IOSGPU::Check();
-    constexpr u64 max_pending_submissions = 8;
     const u64 tick = master_semaphore->CurrentTick();
     if (tick > max_pending_submissions &&
         !master_semaphore->IsFree(tick - max_pending_submissions)) {

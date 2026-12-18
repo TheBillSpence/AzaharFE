@@ -766,6 +766,20 @@ bool retro_load_game(const struct retro_game_info* info) {
             }
             return false;
         }
+#if defined(IOS) && defined(ENABLE_VULKAN)
+        // Use the validated loader for all supported containers, including
+        // compressed games. No extra ROM reads on the main thread.
+        if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Vulkan) {
+            u64 id{};
+            if (loader->ReadProgramId(id) != Loader::ResultStatus::Success)
+                id = 0;
+            if (LibRetro::ReportGameTitle(id)) {
+                const auto scale = LibRetro::FetchVariable("citra_resolution_factor", "");
+                if (scale.size() == 1 && scale[0] >= '1' && scale[0] <= '4')
+                    Settings::values.resolution_factor = scale[0] - '0';
+            }
+        }
+#endif
         // Stash the loader so System::Load can reuse it instead of re-opening
         Core::System::GetInstance().RegisterAppLoaderEarly(loader);
     }

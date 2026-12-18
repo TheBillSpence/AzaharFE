@@ -104,11 +104,21 @@ constexpr std::array<vk::DescriptorSetLayoutBinding, 2> UTILITY_BINDINGS = {{
      vk::ShaderStageFlagBits::eFragment}, // tex_normal
 }};
 
+static unsigned CompilerThreads() {
+    const unsigned normal = std::max(std::thread::hardware_concurrency(), 2U) / 2;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const auto cap = LibRetro::FetchVariable("AzaharCompilerLimit", "0");
+    if (cap == "1") return 1;
+    if (cap == "2") return std::min(normal, 2U);
+#endif
+    return normal;
+}
+
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       update_queue{update_queue_},
-      num_worker_threads{std::max(std::thread::hardware_concurrency(), 2U) / 2},
+      num_worker_threads{CompilerThreads()},
       pipeline_workers{num_worker_threads, "Pipeline workers"},
       shader_workers{num_worker_threads, "Shader workers"},
       descriptor_heaps{

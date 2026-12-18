@@ -126,6 +126,7 @@ public:
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     bool reuse_transfers{};
+    ReuseGate transfer_gate{}, channel_gate{};
     u64 transfer_frame{};
     void Transfer(Surface& source, Surface& dest, const VideoCore::TextureBlit& shape,
                   const VideoCore::TextureCopy* copy);

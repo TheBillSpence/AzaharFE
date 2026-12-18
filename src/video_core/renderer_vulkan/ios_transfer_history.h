@@ -5,6 +5,25 @@
 #include <cstdint>
 
 namespace Vulkan {
+// Skip speculative work when it has saved nothing for a full window.
+// Keep checking periodically so a change of scene can restore reuse.
+struct ReuseGate {
+    static constexpr unsigned Window = 128, Cooldown = 512;
+    unsigned misses{}, remaining{};
+
+    bool Probing() const { return !remaining; }
+    void Record(bool saved) {
+        if (remaining) {
+            --remaining;
+        } else if (saved) {
+            misses = 0;
+        } else if (++misses == Window) {
+            misses = 0;
+            remaining = Cooldown;
+        }
+    }
+};
+
 // One proof per destination. The destination itself retains the pixels, so
 // the history needs no image copies, GPU resources, or guest memory pointers.
 struct TransferHistory {

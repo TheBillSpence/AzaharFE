@@ -167,7 +167,25 @@ static void TestGraphics() {
     assert(!history.Matches(input, 3, 6));
 }
 
+static void TestReuseGate() {
+    Vulkan::ReuseGate gate;
+    unsigned probes = 0;
+    for (unsigned i = 0; i < 13636; ++i) {
+        probes += gate.Probing();
+        gate.Record(false);
+    }
+    assert(probes == 2816);
+    for (unsigned i = 0; i < Vulkan::ReuseGate::Cooldown; ++i)
+        gate.Record(gate.Probing());
+    assert(gate.Probing());
+    for (unsigned i = 0; i < 2048; ++i) {
+        assert(gate.Probing());
+        gate.Record(i % 100 == 0);
+    }
+}
+
 int main() {
+    TestReuseGate();
     TestLeaves();
     TestCommands();
     TestGraphics();

@@ -2,12 +2,49 @@
 #include <cassert>
 #include <cstdint>
 #include "AZJITMemoryPool.h"
+#include "citra_libretro/ios_game_profile.h"
 #include "core/arm/dynarmic/ios_jit_cache_sizes.h"
 
 static unsigned resolutions = 0;
 static void Resolved() { ++resolutions; }
 
+static void Profiles() {
+    using namespace LibRetro::IOSGame;
+    constexpr std::uint64_t base = 0x0004000000000000ULL;
+    constexpr auto snake = base | 0x081E00;
+    constexpr auto revelations = base | 0x060200;
+    assert(Select(snake, 4, true, false, true, false).scale == 2);
+    assert(Select(revelations, 4, true, false, true, false).depth == 3);
+    assert(Select(snake, 4, true, true, true, false).scale == 4);
+    assert(Select(snake, 4, false, false, false, false).compilers == 0);
+    assert(Select(snake, 4, false, false, true, false).depth == 8);
+    assert(Select(0, 4, true, false, true, false).scale == 4);
+    assert(Select(0, 4, true, false, true, false).compilers == 2);
+    static_assert(!Find(0) && !Find(base) && !Find(base | 0xFFFF00));
+    static_assert(std::size(profiles) == 10);
+    unsigned matches = 0;
+    for (const auto& p : profiles) {
+        for (auto code : p.titles) {
+            if (!code) continue;
+            auto title = base | code;
+            assert(Find(title) == &p);
+            assert(!Find(title | 0x0000000E00000000ULL));
+            assert(!Find(title | 0x0000008C00000000ULL));
+            for (unsigned scale = 1; scale <= 4; ++scale) {
+                auto plan = Select(title, scale, true, false, true, false);
+                assert(plan.scale == std::min(scale, p.scale));
+                assert(plan.depth == p.depth && plan.compilers == p.compilers);
+                auto retry = Select(title, scale, true, true, true, true);
+                assert(retry.scale == 1 && retry.depth == 3 && retry.compilers == 1);
+            }
+            ++matches;
+        }
+    }
+    assert(matches == 35);
+}
+
 int main() {
+    Profiles();
     AZJIT::MemoryPool pool;
     unsigned creates = 0, destroys = 0;
     auto create = [&](std::size_t size) {
@@ -58,6 +95,20 @@ int main() {
             reinterpret_cast<void*>(base + 0x10000000ULL), bytes};
     };
     using Result = AZJIT::MemoryPool::ReserveResult;
+    AZJIT::MemoryPool compact;
+    assert(compact.Reserve(16 * MiB, 7, arena, destroy) == Result::Ready);
+    assert(compact.Reserve(64 * MiB, 1, arena, destroy) == Result::Ready);
+    assert(bulkCalls == 2 && total == 176 * MiB);
+    for (unsigned i = 0; i < 8; ++i) {
+        auto bytes = Core::IOSJitCoreCacheSize("fastmem", i >= 4, i % 4, true);
+        assert(bytes == (i == 4 ? 64 : 16) * MiB);
+        AZJIT::Mapping lease;
+        assert(compact.Acquire(bytes, arena, lease, reused) && reused);
+        assert(lease.capacity == bytes);
+    }
+    assert(bulkCalls == 2 && compact.IdleBytes() == 0);
+    bulkCalls = 0;
+    total = 0;
     assert(bulk.Reserve(16 * MiB, 4, arena, destroy) == Result::Ready);
     assert(bulk.Reserve(32 * MiB, 3, arena, destroy) == Result::Ready);
     assert(bulk.Reserve(128 * MiB, 1, arena, destroy) == Result::Ready);

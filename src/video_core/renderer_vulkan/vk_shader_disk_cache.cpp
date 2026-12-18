@@ -3,7 +3,9 @@
 // Refer to the LICENSE.txt file included.
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+#include <algorithm>
 #include <chrono>
+#include <utility>
 #include <thread>
 #include "citra_libretro/environment.h"
 #endif
@@ -46,6 +48,28 @@ namespace Vulkan {
 
 using namespace Pica::Shader::Generator;
 using namespace Pica::Shader;
+
+// A compiler exception on a background thread must not escape std::thread
+// or strand a pipeline waiting on the shader's completion condition.
+template <typename Job>
+static void QueueShader(Common::ThreadWorker& worker, Shader& shader, Job job) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    worker.QueueWork([&shader, job = std::move(job)]() mutable {
+        try {
+            job();
+        } catch (...) {
+            if (!shader.IsDone()) {
+                IOSGPU::Latch(IOSGPU::Failure::ShaderCompile);
+                shader.MarkDone(false);
+            } else {
+                LOG_WARNING(Render_Vulkan, "Failed to enqueue optional shader cache data");
+            }
+        }
+    });
+#else
+    worker.QueueWork(std::move(job));
+#endif
+}
 
 static bool CacheStopRequested(const std::atomic_bool& stop_loading) {
     if (stop_loading.load()) {
@@ -144,7 +168,7 @@ ShaderDiskCache::UseProgrammableVertexShader(
 
             shader.program = std::move(program);
             const vk::Device device = parent.instance.GetDevice();
-            parent.shader_workers.QueueWork([device, &shader, this, spirv_id] {
+            QueueShader(parent.shader_workers, shader, [device, &shader, this, spirv_id] {
                 auto spirv = CompileGLSL(shader.program, vk::ShaderStageFlagBits::eVertex);
                 shader.program.clear();
                 shader.module = CompileSPV(spirv, device);
@@ -187,7 +211,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
     if (new_shader) {
         LOG_NEW_OBJECT(Render_Vulkan, "New FS config {:016X}", fs_config_hash);
 
-        parent.shader_workers.QueueWork([fs_config, user, this, &shader, fs_config_hash]() {
+        QueueShader(parent.shader_workers, shader, [fs_config, user, this, &shader, fs_config_hash]() {
             std::vector<u32> spirv;
             const bool use_spirv = parent.profile.vk_use_spirv_generator;
             if (use_spirv && !fs_config.UsesSpirvIncompatibleConfig()) {
@@ -242,7 +266,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
         if (new_shader) {
             LOG_NEW_OBJECT(Render_Vulkan, "New GS config {:016X}", gs_config_hash);
 
-            parent.shader_workers.QueueWork([gs_config, this, &shader, gs_config_hash]() {
+            QueueShader(parent.shader_workers, shader, [gs_config, this, &shader, gs_config_hash]() {
                 ExtraFixedGSConfig extra;
                 extra.use_clip_planes = parent.profile.has_clip_planes;
                 extra.separable_shader = true;
@@ -316,7 +340,7 @@ void ShaderDiskCache::PrecompileCachedPipelines(
     }
     // Bound the amount of work queued ahead. Stop can abandon unstarted
     // warmup work, but never destroy a pipeline with a live compiler task.
-    constexpr std::size_t batch_size = 8;
+    const auto batch_size = std::min<std::size_t>(8, parent.num_worker_threads * 2);
     std::vector<GraphicsPipeline*> pending;
     pending.reserve(batch_size);
     std::size_t completed = 0;
@@ -357,7 +381,14 @@ void ShaderDiskCache::PrecompileCachedPipelines(
                 pending.clear();
                 return;
             }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+            // Wake immediately on completion. Keep a finite poll interval
+            // for failure and deadline checks on the other jobs in the batch.
+            for (auto* pipeline : pending) {
+                if (!pipeline->IsDone()) {
+                    pipeline->WaitDoneFor(std::chrono::milliseconds(50));
+                    break;
+                }
+            }
         }
     };
     for (auto& [hash, pipeline] : graphics_pipelines) {
@@ -440,7 +471,7 @@ ShaderDiskCache::CacheEntry ShaderDiskCache::CacheFile::ReadAt(size_t position) 
 
     res.header = ReadAtHeader(position);
 
-    if (res.header.Valid()) {
+    if (res.header.Valid() && position <= file_size && res.header.entry_size <= file_size - position) {
 
         // We have everything validated, read the data.
         u32 payload_size = res.header.entry_size - headers_size;
@@ -483,7 +514,8 @@ size_t ShaderDiskCache::CacheFile::GetTotalEntries() {
 
     CacheEntry::CacheEntryFooter footer{};
 
-    if (file.ReadAtArray(&footer, 1, file_size - sizeof(footer)) == sizeof(footer) &&
+    if (file_size >= sizeof(footer) &&
+        file.ReadAtArray(&footer, 1, file_size - sizeof(footer)) == sizeof(footer) &&
         footer.version == CacheEntry::CacheEntryFooter::ENTRY_VERSION) {
         next_entry_id = footer.entry_id + 1;
     } else {
