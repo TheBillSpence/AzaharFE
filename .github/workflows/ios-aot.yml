@@ -1,0 +1,57 @@
+name: AzaharFE Native Builder
+on:
+  push:
+    branches: [experiment/arm64-aot]
+    paths: ['tools/ios-aot/**', 'src/core/arm/aot/**', '.github/workflows/ios-aot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test-and-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: fearkov/3dsrecomp
+          ref: d143f2c51834bd89f32c0ac79465f1855d7d6f8e
+          path: compiler
+          persist-credentials: false
+      - name: Build offline code generator and original ARM cartridge test
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/ios-aot/prepare.py compiler
+          python3 tools/ios-aot/fixture.py
+          rustc --version
+          cargo build --manifest-path compiler/Cargo.toml --release --offline --bin emit
+      - name: Execute generated machine code through the AzaharFE host on ARM64
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          compiler/target/release/emit "test game.cci" generated
+          gcc -std=gnu11 -O2 -ffp-contract=off -fno-math-errno -fPIC -fvisibility=hidden -shared generated/*.c -lm -o libnative.so
+          g++ -std=c++20 -Wall -Wextra -Werror -O2 -Isrc tools/ios-aot/native.cpp -ldl -o native
+          ./native ./libnative.so
+      - name: Cross-compile for iPhone from the portable Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./tools/ios-aot/windows.ps1
+          python3 tools/ios-aot/fixture.py "test result.ipa"
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: AzaharFE-Native-Builder-Windows-x64
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14
