@@ -163,6 +163,16 @@ static class Builder {
                 game = Path.GetFullPath(args[1]);
                 if (args.Length == 4) log = Path.GetFullPath(args[3]);
             }
+            // A personal kit can carry one data-only profile next to the
+            // builder. Explicitly selected logs have priority. emit.exe still
+            // requires a matching title, executable fingerprint and code range.
+            if (log == null && (gui || args[0] == "--bundled")) {
+                string hints = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "AzaharFE-Hints.txt");
+                if (File.Exists(hints)) {
+                    log = hints;
+                    Console.WriteLine("Checking local AzaharFE-Hints.txt for this executable.");
+                }
+            }
             using (var file = new BinaryReader(File.OpenRead(game))) {
                 file.BaseStream.Position = 256;
                 var magic = Encoding.ASCII.GetString(file.ReadBytes(4));

@@ -24,6 +24,14 @@ flight report. "ARM64 library verified" means it loaded. Increasing
 native_ticks in AOT27 diagnostics confirms execution. These are emulated
 timing units. Check the Performance lines separately to compare FPS.
 
+Optional local profile
+
+If AzaharFE-Hints.txt is beside the builder, opening the EXE and selecting
+the game automatically checks that profile. The builder uses only targets
+matching the exact game and executable. You can move the text file out of
+the folder to disable it, or select your own log to override it. A profile
+does not include the cartridge. Keep your personal kit private.
+
 Optional second build for the same game
 
 1. Play through a slow section in a personal IPA made with build 90 or
