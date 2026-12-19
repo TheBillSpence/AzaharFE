@@ -15,6 +15,7 @@
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "video_core/renderer_vulkan/ios_blend_key.h"
 #include "video_core/renderer_vulkan/ios_shader_safety.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
@@ -104,6 +105,15 @@ VertexInputState MakeVertexInputState(const Instance& instance, const VertexLayo
 u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_program_id) const {
     // Leave the blending state that this device sets dynamically out of the key
     BlendingState static_blending = blending;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // The logic operation only runs when blending is disabled. Do not
+    // canonicalize an active logic op (NoOp affects the final mask).
+    if (static_blending.blend_enable)
+        static_blending.logic_op = Pica::FramebufferRegs::LogicOp::Copy;
+    static_blending.value = IOSPipeline::EquationKey(
+        blending.value, blending.blend_enable, blending.color_write_mask,
+        instance.IsDynamicColorWriteMaskSupported());
+#endif
     if (instance.IsDynamicBlendEquationSupported()) {
         static_blending.value = 0;
     }

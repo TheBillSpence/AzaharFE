@@ -1283,8 +1283,12 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
             }
         }
 #endif
-        const vk::ImageView texture_view =
-            is_feedback_loop ? surface.CopyImageView(std::nullopt, reads) : surface.ImageView();
+        bool stream = false;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        stream = (draw_paths & LibRetro::IOSGame::StreamFeedback) != 0;
+#endif
+        const vk::ImageView texture_view = is_feedback_loop
+            ? surface.CopyImageView(std::nullopt, reads, stream) : surface.ImageView();
         texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         if (is_feedback_loop) {

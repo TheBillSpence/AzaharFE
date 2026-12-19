@@ -208,7 +208,7 @@ static void Programs() {
     }
 }
 
-static void DrawSequences() {
+static void DrawSequences(bool split) {
     constexpr u32 w = 24, h = 12;
     constexpr Rect full{0, h, w, 0};
     History history, control;
@@ -233,7 +233,7 @@ static void DrawSequences() {
         const Rect baseline = control.RefreshArea(version, full);
         assert(history.RefreshArea(version, full) == baseline);
         control.Copied(version);
-        const auto plan = history.Request(version, full, mask);
+        const auto plan = history.Request(version, full, mask, split);
         old_pixels += FeedbackCopy::Area(baseline);
         new_pixels += plan.Pixels();
         old_copies += FeedbackCopy::Area(baseline) != 0;
@@ -342,7 +342,8 @@ static void Workload(const char* label, u32 writes, bool cross, u32 expected) {
 int main() {
     Directed();
     Programs();
-    DrawSequences();
+    DrawSequences(false);
+    DrawSequences(true);
     Workload("RGB writes / alpha reads", 7, true, 2);
     Workload("alpha writes / red reads", 8, true, 2);
     Workload("RGB writes / RGB reads", 7, false, 26);

@@ -52,6 +52,11 @@ __attribute__((visibility("default"))) bool azahar_ios_vk_shader_status(unsigned
                                                                         std::size_t count);
 // Monotonic per-session count of successful queue presents, not physical scanout.
 __attribute__((visibility("default"))) unsigned azahar_ios_vk_presented_count();
+// Per-window counters. A late drawable is not a GPU failure.
+struct AZPresentStats {
+    unsigned busy, no_slot, requested, retries, exhausted, scheduled;
+};
+__attribute__((visibility("default"))) void azahar_ios_vk_take_present_stats(AZPresentStats* out);
 // Actual surface extent in physical pixels, including a rejected extent.
 __attribute__((visibility("default"))) void azahar_ios_vk_present_extent(unsigned* width,
                                                                          unsigned* height);

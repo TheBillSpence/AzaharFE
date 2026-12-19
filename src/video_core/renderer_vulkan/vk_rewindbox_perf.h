@@ -56,6 +56,7 @@ struct Counters {
     u64 retained{};     ///< render targets kept registered across a memory fill of all of them
     u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
     u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
+    u64 fb_general{}, fb_split{}, fb_split_pixels{};
     u64 fb_guest_reused{}; ///< guest snapshots used without a transfer
     u64 channel_requests{};
     u64 channel_subset{}; ///< reads demanding fewer than all four channels

@@ -305,7 +305,7 @@ public:
     // Callers sampling arbitrary coordinates must leave it unset.
     vk::ImageView CopyImageView(
         std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt,
-        std::optional<u32> channel_reads = std::nullopt) noexcept;
+        std::optional<u32> channel_reads = std::nullopt, bool stream_feedback = false) noexcept;
 
     /// Returns the framebuffer view of the surface image
     vk::ImageView FramebufferView() noexcept {

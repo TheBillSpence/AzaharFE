@@ -100,8 +100,7 @@ public:
         }
         tick = after;
         if (FeedbackCopy::Area(bounds)) {
-            current.bounds = FeedbackCopy::Bounds(current.bounds, bounds);
-            current.channels |= writes;
+            current.Include(bounds, writes);
         }
     }
 
@@ -113,7 +112,7 @@ public:
         return current.bounds;
     }
 
-    FeedbackCopy Request(u64 version, Rect full, u32 reads) {
+    FeedbackCopy Request(u64 version, Rect full, u32 reads, bool split = false) {
         if (!Tracking() || tick != version || !Contains(full, current.bounds) ||
             !Contains(full, pending.bounds)) {
             Copied(version);
@@ -140,18 +139,49 @@ public:
             pending = keep_a ? a : b;
             return FeedbackCopy::Single(keep_a ? b.bounds : a.bounds);
         }
-        const Rect copy = need_a ? a.bounds : b.bounds;
-        const Batch other = need_a ? b : a;
-        if (!Contains(copy, other.bounds)) {
-            pending = other;
+        const Batch& needed = need_a ? a : b;
+        const Batch& other = need_a ? b : a;
+        // A hole between regions may still contain deferred channel writes.
+        // Drop those only when an actual copy covers their entire rectangle.
+        const auto copy = split && FeedbackCopy::Area(needed.second)
+                            ? FeedbackCopy::Both(needed.first, needed.second)
+                            : FeedbackCopy::Single(needed.bounds);
+        pending = other;
+        for (u32 i = 0; i < copy.count; ++i) {
+            if (Contains(copy.regions[i], other.bounds)) {
+                pending = {};
+                break;
+            }
         }
-        return FeedbackCopy::Single(copy);
+        return copy;
     }
 
 private:
     struct Batch {
         Rect bounds{};
         u32 channels{};
+        Rect first{}, second{};
+
+        // Keep two clusters of damage. Add a later draw to the cluster
+        // requiring the fewest new pixels. Bounds remains a conservative
+        // fallback for overlapping or channel-deferred batches.
+        void Include(Rect r, u32 writes) {
+            channels |= writes;
+            if (!FeedbackCopy::Area(first)) {
+                first = bounds = FeedbackCopy::Bounds(bounds, r);
+                return;
+            }
+            if (Contains(first, r) || Contains(second, r))
+                return;
+            const auto a = FeedbackCopy::Bounds(first, r);
+            const auto b = FeedbackCopy::Bounds(second, r);
+            if (FeedbackCopy::Area(a) - FeedbackCopy::Area(first) <=
+                FeedbackCopy::Area(b) - FeedbackCopy::Area(second))
+                first = a;
+            else
+                second = b;
+            bounds = FeedbackCopy::Bounds(first, second);
+        }
     };
 
     static bool Contains(Rect outer, Rect inner) {

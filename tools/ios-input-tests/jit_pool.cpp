@@ -3,6 +3,7 @@
 #include <cstdint>
 #include "AZJITMemoryPool.h"
 #include "citra_libretro/ios_game_profile.h"
+#include "video_core/renderer_vulkan/ios_blend_key.h"
 #include "core/arm/dynarmic/ios_jit_cache_sizes.h"
 
 static unsigned resolutions = 0;
@@ -13,13 +14,39 @@ static void Profiles() {
     constexpr std::uint64_t base = 0x0004000000000000ULL;
     constexpr auto snake = base | 0x081E00;
     constexpr auto revelations = base | 0x060200;
-    assert(Select(snake, 4, true, true, false).paths == (PruneStages | FoldAlpha | FixedReuse));
+    assert(Select(snake, 4, true, true, false).paths == (PruneStages | FoldAlpha | FixedReuse | StreamFeedback));
     assert(Select(revelations, 4, true, true, false).paths == (PruneStages | FoldAlpha | IndexReuse));
     assert(!Select(snake, 4, false, false, false).paths);
     assert(!Select(0, 4, true, true, false).paths);
     assert(Select(0, 4, true, true, false).compilers == 2);
     static_assert(!Find(0) && !Find(base) && !Find(base | 0xFFFF00));
     static_assert(std::size(profiles) == 10);
+    static_assert(PresentationDepth(8, true, true, true) == 2);
+    static_assert(PresentationDepth(8, false, true, true) == 8);
+    static_assert(PresentationDepth(8, true, false, true) == 8);
+    static_assert(PresentationDepth(8, true, true, false) == 8);
+    static_assert(PresentationDepth(3, false, true, true) == 3);
+    static_assert(BlitSlots == SplitDepth + 2);
+    unsigned sleep_ms = 0;
+    for (unsigned i = 0; i < 100; ++i)
+        sleep_ms += AcquireRetryMs(i);
+    assert(sleep_ms == 23 && AcquireRetryMs(5) == 0);
+    static_assert(Budget(3, 2, true).pipelines == 3 && Budget(3, 2, true).shaders == 1);
+    static_assert(Budget(3, 1, true).pipelines == 1 && Budget(3, 1, true).shaders == 1);
+    static_assert(Budget(3, 2, false).pipelines == 2 && Budget(3, 2, false).shaders == 2);
+    static_assert(Budget(3, 0, true).pipelines == 3 && Budget(3, 0, true).shaders == 3);
+    static_assert(Budget(2, 2, true).pipelines == 2 && Budget(2, 2, true).shaders == 2);
+    using Vulkan::IOSPipeline::EquationKey;
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        for (unsigned bit = 0; bit < 24; ++bit) {
+            const auto value = 1u << bit;
+            const bool color = bit < 11 || bit == 22;
+            const bool active = (mask & (color ? 7 : 8)) != 0;
+            assert(EquationKey(value, true, mask, false) == (active ? value : 0));
+            assert(EquationKey(value, true, mask, true) == value);
+            assert(!EquationKey(value, false, mask, false));
+        }
+    }
     unsigned matches = 0;
     for (const auto& p : profiles) {
         for (auto code : p.titles) {

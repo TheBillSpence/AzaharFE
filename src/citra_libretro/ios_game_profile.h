@@ -7,10 +7,26 @@
 #include <cstdint>
 
 namespace LibRetro::IOSGame {
+// A split blit shares the render queue on older phones. Leaving eight renders
+// ahead of the layer exhausts drawables before the first blit can retire.
+// Two renders still overlap. Reserve one slot for the just-finished render's
+// blit and one for acquiring the next drawable without reusing a busy fence.
+inline constexpr unsigned SplitDepth = 2;
+inline constexpr unsigned BlitSlots = SplitDepth + 2;
+constexpr unsigned PresentationDepth(unsigned planned, bool tuned, bool shared, bool split) {
+    return tuned && shared && split ? std::min(planned, SplitDepth) : planned;
+}
+
+// On a temporarily empty layer let the worker, rather than the next guest
+// frame, request the drawable again. Never wait on the emulation thread.
+constexpr unsigned AcquireRetryMs(unsigned attempt) {
+    return attempt < 5 ? 1u << std::min(attempt, 3u) : 0u;
+}
+
 // These paths specialize the game's actual draw stream. Each still needs
 // a proof for this draw. A title ID alone never permits a skipped operation.
 enum Path : unsigned {
-    PruneStages = 1, FoldAlpha = 2, IndexReuse = 4, FixedReuse = 8
+    PruneStages = 1, FoldAlpha = 2, IndexReuse = 4, FixedReuse = 8, StreamFeedback = 16
 };
 
 // Retail IDs from 3dsdb US/GB/JP/KR and the AMGE/AMGP retail releases.
@@ -21,7 +37,7 @@ struct Profile {
 };
 
 inline constexpr Profile profiles[] = {
-    {"Metal Gear Solid Snake Eater 3D", PruneStages | FoldAlpha | FixedReuse,
+    {"Metal Gear Solid Snake Eater 3D", PruneStages | FoldAlpha | FixedReuse | StreamFeedback,
      {0x081E00, 0x082400, 0x07A000}},
     {"Resident Evil Revelations", PruneStages | FoldAlpha | IndexReuse,
      {0x060200, 0x05EE00, 0x053B00, 0x09FF00}},
@@ -51,6 +67,20 @@ constexpr const Profile* Find(std::uint64_t id) {
             if (low == static_cast<std::uint32_t>(id))
                 return &p;
     return nullptr;
+}
+
+struct CompilerBudget {
+    unsigned pipelines, shaders;
+};
+
+// During the first heavy Snake Eater scene it is driver pipelines which
+// block progress. Keep compact mode's total of four workers, including a
+// dedicated shader worker so dependent pipelines can never starve shaders.
+constexpr CompilerBudget Budget(unsigned normal, unsigned limit, bool stream) {
+    const auto usual = limit ? std::min(normal, limit) : normal;
+    if (stream && limit == 2 && normal >= 3)
+        return {3, 1};
+    return {usual, usual};
 }
 
 struct Plan {

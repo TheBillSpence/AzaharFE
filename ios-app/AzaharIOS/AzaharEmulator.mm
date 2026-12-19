@@ -419,6 +419,7 @@ static std::atomic<bool> sJITProbeFailed{false};
     decltype(&azahar_ios_vk_present_frame) _vkPresentFrame;
     decltype(&azahar_ios_vk_present_extent) _vkPresentExtent;
     decltype(&azahar_ios_vk_presented_count) _vkPresentedCount;
+    decltype(&azahar_ios_vk_take_present_stats) _vkTakePresentStats;
     unsigned _lastSurfaceWidth, _lastSurfaceHeight;
     CGSize _lastRequestedSurface;
     bool _metalActive;
@@ -1239,6 +1240,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             dlsym(_libraryHandle, "azahar_ios_vk_present_extent"));
         _vkPresentedCount = reinterpret_cast<decltype(_vkPresentedCount)>(
             dlsym(_libraryHandle, "azahar_ios_vk_presented_count"));
+        _vkTakePresentStats = reinterpret_cast<decltype(_vkTakePresentStats)>(
+            dlsym(_libraryHandle, "azahar_ios_vk_take_present_stats"));
         _vkReadbackFailed = reinterpret_cast<decltype(_vkReadbackFailed)>(
             dlsym(_libraryHandle, "azahar_ios_vk_readback_failed"));
         _vkDrainReadback = reinterpret_cast<decltype(_vkDrainReadback)>(
@@ -1476,9 +1479,20 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         [self reportJITStage:@"MoltenVK device ready; initializing Vulkan PICA200"];
         if (_metalActive) {
             _sharedMetalQueue = !(_vkSeparatePresentQueue && _vkSeparatePresentQueue());
-            [self writeDiagnostic:[NSString stringWithFormat:@"METAL27 mode=%@ queue=%@",
+            // The frontend learns the queue configuration after selecting the
+            // game profile and before context_reset constructs the scheduler.
+            NSMutableDictionary *options = [self.launchOptions mutableCopy];
+            const unsigned planned = static_cast<unsigned>([options[@"AzaharGpuDepth"] intValue]);
+            const unsigned depth = LibRetro::IOSGame::PresentationDepth(
+                planned ? planned : 8u, [options[@"AzaharDrawPaths"] intValue] != 0,
+                _sharedMetalQueue, asynchronous && split);
+            if (planned && planned != depth) {
+                options[@"AzaharGpuDepth"] = @(depth).stringValue;
+                @synchronized (self) { _gameOptions = [options copy]; }
+            }
+            [self writeDiagnostic:[NSString stringWithFormat:@"METAL27 mode=%@ queue=%@ effectiveDepth=%u",
                 asynchronous ? (split ? @"async-split" : @"async-combined") : @"sync",
-                _sharedMetalQueue ? @"shared" : @"separate"]];
+                _sharedMetalQueue ? @"shared" : @"separate", depth]];
         }
         _startupPhase.store(6);
         @autoreleasepool { _vkRenderCallback.context_reset(); }
@@ -1833,6 +1847,14 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     [self writeDiagnostic:[NSString stringWithFormat:
                         @"Metal surface: %u attempts, %u accepted queue presents (%.1f/s); not unique game frames or measured display scanout",
                         _metalAttempts, _metalSubmitted, _metalSubmitted / seconds]];
+                    if (_vkTakePresentStats) {
+                        AZPresentStats stats{};
+                        _vkTakePresentStats(&stats);
+                        [self writeDiagnostic:[NSString stringWithFormat:
+                            @"METAL27 scheduled=%u busy=%u noSlot=%u acquireOnly=%u retries=%u exhausted=%u",
+                            stats.scheduled, stats.busy, stats.no_slot, stats.requested,
+                            stats.retries, stats.exhausted]];
+                    }
                 }
                 if (_jitEnabled) [self recordJITStatus];
                 if (_vkRequested) {
@@ -1887,6 +1909,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             options[@"AzaharDrawPaths"] = @(plan.paths).stringValue;
             options[@"AzaharGpuDepth"] = @(plan.depth).stringValue;
             options[@"AzaharCompilerLimit"] = @(plan.compilers).stringValue;
+            options[@"AzaharPipelineBias"] =
+                (plan.paths & LibRetro::IOSGame::StreamFeedback) ? @"on" : @"off";
             @synchronized (self) { _gameOptions = [options copy]; }
             [self writeDiagnostic:[NSString stringWithFormat:
                 @"PROFILE27 game=%s requested=%u scale=%u depth=%u compilerLimit=%u paths=%u recovery=%d",

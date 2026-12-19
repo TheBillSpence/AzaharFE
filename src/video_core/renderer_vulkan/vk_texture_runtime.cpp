@@ -1929,7 +1929,8 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
 }
 
 vk::ImageView Surface::CopyImageView(
-    std::optional<Common::Rectangle<u32>> blend_rect, std::optional<u32> channel_reads) noexcept {
+    std::optional<Common::Rectangle<u32>> blend_rect, std::optional<u32> channel_reads,
+    bool stream_feedback) noexcept {
     auto& copy_handle = handles[Type::Copy];
     vk::ImageLayout copy_layout = vk::ImageLayout::eGeneral;
     if (!copy_handle) {
@@ -1958,6 +1959,7 @@ vk::ImageView Surface::CopyImageView(
     const u32 height = GetScaledHeight();
     const FeedbackCopy::Rect full{0, height, width, 0};
     auto copy = FeedbackCopy::Single(full);
+    bool keep_general = false;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     const bool track_guest_snapshot = !blend_rect && instance.GetVendorID() == 0x106B &&
                                       levels == 1 && sample_count == 1 && !IsCustom() &&
@@ -1967,11 +1969,27 @@ vk::ImageView Surface::CopyImageView(
     if (track_guest_snapshot) {
         const auto version = ModificationTick();
         const auto control = feedback_snapshot.RefreshArea(version, full);
-        if (channel_reads) {
-            copy = feedback_snapshot.Request(version, full, *channel_reads);
-            runtime.channel_gate.Record(copy.Pixels() < FeedbackCopy::Area(control));
+        // Snake Eater repeatedly samples a just-rendered color target.
+        // Its persistent copy can stay GENERAL after the first transfer.
+        // Split damage is independent of channel reuse (all channels if off).
+        keep_general = stream_feedback && copy_layout == vk::ImageLayout::eGeneral;
+        if (channel_reads || stream_feedback) {
+            copy = feedback_snapshot.Request(version, full, channel_reads.value_or(15), stream_feedback);
+            if (channel_reads)
+                runtime.channel_gate.Record(copy.Pixels() < FeedbackCopy::Area(control));
         } else {
             copy = FeedbackCopy::Single(control);
+        }
+        if (stream_feedback && RewindBoxPerf::Enabled()) {
+            auto& c = RewindBoxPerf::counters;
+            c.fb_general += keep_general && copy.count;
+            c.fb_split += copy.count > 1;
+            if (copy.count > 1) {
+                FeedbackCopy::Rect box{};
+                for (u32 i = 0; i < copy.count; ++i)
+                    box = FeedbackCopy::Bounds(box, copy.regions[i]);
+                c.fb_split_pixels += FeedbackCopy::Area(box) - copy.Pixels();
+            }
         }
         if (channel_reads && RewindBoxPerf::Enabled()) {
             auto& c = RewindBoxPerf::counters;
@@ -2008,6 +2026,7 @@ vk::ImageView Surface::CopyImageView(
 #else
     (void)blend_rect;
     (void)channel_reads;
+    (void)stream_feedback;
 #endif
     auto& counters = RewindBoxPerf::counters;
     counters.fb_copies++;
@@ -2027,7 +2046,7 @@ vk::ImageView Surface::CopyImageView(
     runtime.renderpass_cache.EndRendering();
     runtime.ResolveClears({this});
     scheduler.RecordIndependent([params, copy_layout, levels = this->levels,
-                                 copy](vk::CommandBuffer cmdbuf) {
+                                 copy, keep_general](vk::CommandBuffer cmdbuf) {
         std::array pre_barriers = {
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
@@ -2100,11 +2119,23 @@ vk::ImageView Surface::CopyImageView(
             });
         }
 
+        if (keep_general) {
+            // Both images are already in GENERAL, which permits copies. Keep
+            // image-scoped hazards, including transfer writes from clears,
+            // shader reads of the old snapshot, and destination blending.
+            for (auto& barrier : pre_barriers)
+                barrier.newLayout = vk::ImageLayout::eGeneral;
+            for (auto& barrier : post_barriers)
+                barrier.oldLayout = vk::ImageLayout::eGeneral;
+            pre_barriers[0].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
+            pre_barriers[1].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
+            post_barriers[0].dstAccessMask |= vk::AccessFlagBits::eColorAttachmentRead;
+        }
         cmdbuf.pipelineBarrier(params.pipeline_flags, vk::PipelineStageFlagBits::eTransfer,
                                vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
 
-        cmdbuf.copyImage(params.src_image, vk::ImageLayout::eTransferSrcOptimal, params.dst_image,
-                         vk::ImageLayout::eTransferDstOptimal, image_copies);
+        cmdbuf.copyImage(params.src_image, pre_barriers[0].newLayout, params.dst_image,
+                         pre_barriers[1].newLayout, image_copies);
 
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);

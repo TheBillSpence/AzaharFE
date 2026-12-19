@@ -48,6 +48,19 @@ int main() {
     snapshot.fill(77);
     assert(refresh() == full);
 
+    // Two separated draws before one read, with an older deferred
+    // alpha write in the gap. Both strips fit in one copy command.
+    Vulkan::FeedbackSnapshot sparse;
+    sparse.Copied(1);
+    const Rect middle{12, h, 18, 0};
+    sparse.AfterDraw(1, 2, middle, 8);
+    assert(!sparse.Request(2, full, 7, true).count);
+    sparse.AfterDraw(2, 3, {0, h, 3, 0}, 7);
+    sparse.AfterDraw(3, 4, {w - 3, h, w, 0}, 7);
+    const auto strips = sparse.Request(4, full, 7, true);
+    assert(strips.count == 2 && strips.Pixels() == 6 * h);
+    assert(sparse.Request(4, full, 8, true).regions[0] == middle);
+    assert(sparse.Request(5, full, 15, true).regions[0] == full);
     std::mt19937 rng{37};
     for (unsigned i = 0; i < 10000; ++i) {
         if (rng() % 31 == 0) {

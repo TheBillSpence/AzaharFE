@@ -62,7 +62,7 @@ Scheduler::Scheduler(const Instance& instance)
       command_pool{instance, master_semaphore.get()}, use_worker_thread{true} {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     const auto depth = LibRetro::FetchVariable("AzaharGpuDepth", "8");
-    if (depth.size() == 1 && depth[0] >= '3' && depth[0] <= '8')
+    if (depth.size() == 1 && depth[0] >= '2' && depth[0] <= '8')
         max_pending_submissions = depth[0] - '0';
     InitializeGpuProfile(instance);
 #endif

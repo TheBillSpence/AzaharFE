@@ -14,6 +14,7 @@
 #include "common/settings.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/environment.h"
+#include "citra_libretro/ios_game_profile.h"
 #endif
 #include "core/core.h"
 #include "core/loader/loader.h"
@@ -104,23 +105,31 @@ constexpr std::array<vk::DescriptorSetLayoutBinding, 2> UTILITY_BINDINGS = {{
      vk::ShaderStageFlagBits::eFragment}, // tex_normal
 }};
 
-static unsigned CompilerThreads() {
+static unsigned CompilerThreads(bool pipeline) {
     const unsigned normal = std::max(std::thread::hardware_concurrency(), 2U) / 2;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     const auto cap = LibRetro::FetchVariable("AzaharCompilerLimit", "0");
-    if (cap == "1") return 1;
-    if (cap == "2") return std::min(normal, 2U);
-#endif
+    const auto budget = LibRetro::IOSGame::Budget(
+        normal, cap == "1" ? 1u : cap == "2" ? 2u : 0u,
+        LibRetro::FetchVariable("AzaharPipelineBias", "off") == "on");
+    if (pipeline) {
+        LOG_INFO(Render_Vulkan, "[rb-perf] compiler pipelines={} shaders={}",
+                 budget.pipelines, budget.shaders);
+    }
+    return pipeline ? budget.pipelines : budget.shaders;
+#else
+    (void)pipeline;
     return normal;
+#endif
 }
 
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       update_queue{update_queue_},
-      num_worker_threads{CompilerThreads()},
+      num_worker_threads{CompilerThreads(true)},
       pipeline_workers{num_worker_threads, "Pipeline workers"},
-      shader_workers{num_worker_threads, "Shader workers"},
+      shader_workers{CompilerThreads(false), "Shader workers"},
       descriptor_heaps{
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), BUFFER_BINDINGS, 32},
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), TEXTURE_BINDINGS<1>},
