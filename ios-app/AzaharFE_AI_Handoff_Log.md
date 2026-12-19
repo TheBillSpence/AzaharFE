@@ -1,3 +1,6 @@
+> **Current handoff · December 19, 2026**
+> [Build 92 and Flight v6](https://github.com/TheBillSpence/AzaharFE/blob/SUPER-EXPERIMENTAL-DISPLAY/ios-app/AzaharFE_AI_Handoff_Log.md#build-92) passed the iPhone build and all 27 ARM64 tests. The latest phone run was Build 91. Continue the [canonical handoff](https://github.com/TheBillSpence/AzaharFE/blob/SUPER-EXPERIMENTAL-DISPLAY/ios-app/AzaharFE_AI_Handoff_Log.md) on SUPER-EXPERIMENTAL-DISPLAY for future work. The branch notes below are historical.
+
 # AzaharFE — error, failure and AI handoff log
 
 **Snapshot:** 2026-11-24, through iOS IPA workflow build #76 (in progress at last check).  
