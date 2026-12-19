@@ -95,3 +95,46 @@ if len(sys.argv) > 1:
         else:
             raise AssertionError("missing iPhone platform command")
         print("Verified ARM64 iOS game library and title manifest in packed test IPA")
+
+# Run on the selected real workflow IPA. Both the native library and the
+# title below originate from the synthetic ARM programs above.
+if len(sys.argv) == 3 and sys.platform == "win32":
+    import subprocess
+    import tempfile
+
+    builder = Path("portable/AzaharFE-Native-Builder.exe").resolve()
+    app = "Payload/AzaharIOS.app/"
+    code_name = app + "Frameworks/AZNative.dylib"
+    tag_name = app + "AZNative.txt"
+    with tempfile.TemporaryDirectory() as work:
+        out = Path(work) / "updated app.ipa"
+        old = Path(work) / "previous app.ipa"
+        def make_previous(tag, code):
+            with zipfile.ZipFile(old, "w", compression=zipfile.ZIP_DEFLATED) as p:
+                p.writestr(tag_name, tag)
+                p.writestr(code_name, code)
+                p.writestr(app + "Info.plist", b"old metadata")
+                p.writestr(app + "Other.txt", b"must not be carried forward")
+        def run_update(good):
+            before = old.read_bytes()
+            result = subprocess.run([str(builder), "--bundled", str(old), str(out)],
+                                    cwd=work, timeout=120)
+            assert (result.returncode == 0) == good, result.returncode
+            assert out.exists() == good and before == old.read_bytes()
+        tag = f"{title:016X}".encode()
+        make_previous(tag, lib)
+        run_update(True)
+        with zipfile.ZipFile(out) as updated, zipfile.ZipFile(sys.argv[2]) as original:
+            assert updated.testzip() is None
+            assert len(updated.namelist()) == len(original.namelist()) + 2
+            assert updated.read(code_name) == lib
+            assert updated.read(tag_name) == tag
+            assert updated.getinfo(code_name).external_attr >> 16 == 0o100755
+            for filename in original.namelist():
+                assert original.read(filename) == updated.read(filename), filename
+        out.unlink()
+        make_previous(f"{title+1:016X}".encode(), lib)
+        run_update(False)
+        make_previous(tag, lib[:48])
+        run_update(False)
+        print("Native update preserved the real base and matched library, rejected wrong title and truncated input")

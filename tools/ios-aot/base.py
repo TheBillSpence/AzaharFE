@@ -26,4 +26,16 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert b"AOT27 status=" in core
     if int(number) >= 90:
         assert b"AOT27 hints1=" in core
+    if int(number) == 91:
+        frontend = z.read(app + info["CFBundleExecutable"])
+        assert manifest["commit"] == "d49fe40efa94e58fb6067aed0a7b2d1d87860711"
+        for marker in (b"METAL27 scheduled=", b"effectiveDepth=", b"Native ARM64 code ran"):
+            assert marker in frontend, marker
+        for marker in (b"gap_mpx=", b"compiler pipelines=", b"AZNative.dylib"):
+            assert marker in core, marker
+        for marker in (b"azahar_ios_vk_take_present_stats", b"AzaharPipelineBias"):
+            assert marker in frontend and marker in core, marker
+        import hashlib
+        with open(sys.argv[1], "rb") as file:
+            print("Verified base SHA256", hashlib.sha256(file.read()).hexdigest(), file=sys.stderr)
     print(number)

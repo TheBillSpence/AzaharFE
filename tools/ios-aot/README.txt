@@ -1,6 +1,18 @@
 AzaharFE Native Builder for Windows x64
 ======================================
 
+Quick update from your personal native IPA
+
+1. Extract this ZIP into a new folder.
+2. Drop your own previously built AzaharFE-Native.ipa onto
+   AzaharFE-Native-Builder.exe. Only use an IPA you built and trust.
+3. Save the updated IPA with a new name. Back up your saves and sign and
+   install it as usual. Open the same game in AzaharFE.
+
+This copies only the native library and title into the new base. It works
+offline and skips recompiling. Your original IPA is unchanged. Rebuilding
+from the cartridge is required to add new targets from a log.
+
 First build
 
 1. Extract the whole ZIP to a folder on your PC. Leave the base IPA, the
