@@ -1,3 +1,6 @@
+> **Current handoff · December 19, 2026**
+> [Build 92 and Flight v6](#build-92) passed the iPhone build and 27 ARM64 tests. The latest phone run was Build 91. Read the final entry before changing the renderer. The snapshot below and its original branch labels are historical.
+
 # AzaharFE — error, failure and AI handoff log
 
 **Snapshot:** 2026-11-24, through iOS IPA workflow build #76 (in progress at last check).  
@@ -984,3 +987,217 @@ Also test global legacy fallback, per-game inheritance and reset, invalid saved 
 - Test against #76 after warming the shader cache. Repeat the same save, camera, settings and starting temperature for at least a minute. Compare game_fps, speed_pct, p95, stream_ms, uniform_waits, uniform_ms, copies, copied_mpx, unused_textures and pipeline_wait_ms. Check fog, lighting, shadows, transparency, both screens, audio, stop and warm relaunch. If corruption appears, compare with Vulkan Shader Optimize off. IPA and JIT CI requested on push.
 - [Build #77](https://github.com/TheBillSpence/AzaharFE/actions/runs/49715302129) started from [862a0f2](https://github.com/TheBillSpence/AzaharFE/commit/862a0f229c67e9b8ca586e4a20d6bbf42a7bdcfc). All 25 ARM64 JIT tests and [MoltenVK bridge #49](https://github.com/TheBillSpence/AzaharFE/actions/runs/49715302070) passed. Mac IPA job still running at this entry. The separate [format job](https://github.com/TheBillSpence/AzaharFE/actions/runs/49715302033) flagged 33 source files, all also flagged on #76, including alignment around the new counters.
 - Additional local checks passed with Clang for the new tests. SwiftShader rendered 8 directed and 256 seeded randomized 64×64 FP32 cases against the earlier generator with identical RGBA8 output for all 1,081,344 pixels. The randomized cases also passed Vulkan 1.1 SPIR-V validation with FP16 and FP32 before and after. FP16 was not pixel-tested. Local synchronous and pipelined Vulkan readback passed two sessions, resize and drain. Synthetic x86-64 shader generation alone showed no consistent speedup across 31 alternating rounds of 2,048 modules, median CPU time 48.16 to 48.45 microseconds per module. Neither this benchmark nor the pixel comparisons measure A13 game speed. In the app the setting is labeled Vulkan GPU shader specialization.
+
+### December 15, 2026 — Vulkan channel reuse experiment
+
+The isolated `experiment/channel-reuse` branch starts at DISPLAY `be814edf`. It leaves the existing branches and release process alone. **Vulkan channel reuse** defaults to Off in universal and per-game settings. Reopen the game after changing the option. The Apple GPU path can run independently of JIT, asynchronous shaders and shader specialization.
+
+The old guest snapshot updates every changed region before a feedback texture read. The experiment traces the four output components through the six PICA texture combiner stages, including the delayed combiner buffer, component selection, DOT3, alpha testing, source alpha blending and direct constant-zero modulation. It compares the result with the actual Vulkan colour write mask. For example, a draw can reuse alpha while the framebuffer's RGB changes. A future RGB read repairs those pixels. It never samples the active attachment directly. Lighting inputs, blend sharing and unsupported paths keep conservative coverage. Unknown versions and external writes still force refreshes.
+
+One deferred rectangle and one current rectangle are enough to bound the copy traffic. A merge is allowed when its area fits their combined areas. Two distant rectangles or intersecting strips can share a single Vulkan copy command with up to three disjoint regions. A request can pay for work postponed earlier. Compare cumulative counts across a complete scene. Per-command GPU cost and overall speed can still regress.
+
+With detailed profiling enabled the `[rb-perf] azahar channels` line reports per-frame eligible requests, strict channel subsets, estimated old control_copies and control_mpx, plus actual_copies and actual_mpx for the same requests. This control counts transfers and pixels only. Compare real game_fps, speed_pct and p95 in separate warmed Off and On runs at fixed scale and similar thermal state. Check transparency, lighting, menus, both screens, stop and relaunch. No savings are expected when the next read needs all changed channels. The build 76 diagnostics did not record these masks.
+
+Local GCC 14 tests passed in optimized and ASan/UBSan configurations with leak detection disabled. The new test changes omitted input channels in 100,000 random combiner programs and checks the resulting values using a separate scalar evaluator. It also exercises 100,000 randomized surface steps against an RGBA image, including invalidations and late reads. In synthetic 26-request sequences with first and final complete refreshes, RGB writes with alpha reads and alpha writes with red reads took two copies each. RGB-to-RGB and RGBA-to-RGBA both took all 26. These tests do not measure iPhone FPS. Existing feedback_snapshot and fragment_inputs tests passed. Device accuracy and speed remain unverified.
+
+**Build #78 passed on December 16, 2026.** [GitHub Actions](https://github.com/TheBillSpence/AzaharFE/actions/runs/49719691987) built [97753a8](https://github.com/TheBillSpence/AzaharFE/commit/97753a8582abbfd3202c333932d54be826333aba) on this branch. The Mac runner passed the app option tests, framebuffer channel and region tests, Vulkan texture dependency tests, iPhone compilation, core link, bridge export checks and packaging. Publisher signing, official release, attestation and the separate ARM64 JIT regression job were skipped. A separate host check enumerated all 1,679,616 ordered pairs of nonempty rectangles on an 8×8 grid. Every repair covered both input rectangles with disjoint output regions and at most their combined pixel count.
+
+Downloaded and verified both artifact archive digests, the IPA against its sidecar SHA-256, and the IPA ZIP integrity. The package contains AzaharFE SUPER 1.2.0 build 78 with the option in the app and the corresponding option and counters in the core. The unsigned IPA SHA-256 is `8e34dd3297b933f0f291d8852e31bf03b3b074e7937f6404ccc9ec2c37005072`. Hardware results are still open. Start with Vulkan channel reuse Off, warm the same scene, then relaunch with only that option On.
+
+## 2026-12-16 • Three opt-in performance experiments
+
+This work stays on `experiment/channel-reuse`. The three switches default to Off and support per-game overrides. Reopen the game after changes. Keep the older Vulkan channel reuse setting constant while comparing builds.
+
+* **Frame compilation** (`AzaharFrameCompiler`) builds a bounded cache of ordinary PICA register packets. Recurring packet shapes use cached byte masks and offsets with fresh values. All headers must match before any write. Special registers, jumps, draws, repeated stream data and debugging retain their existing handling. A Vulkan shader also draws two opaque, disjoint mono screens in one instanced draw. Stereo, overlapping layouts, extra screens and translucent layouts keep separate draws. Only the final screen composition is fused. Scene draws still execute individually.
+* **Native game functions** (`AzaharNativeLeaves`) needs active Dynarmic JIT. At translation it recognizes selected short A32 functions returning through BX LR. These produce a constant, combine immediate adds and subtracts, simplify masks, or extend a byte or halfword. The emitter keeps the full instruction range for invalidation and charges guest ticks for every instruction. Unmatched code, Thumb, single stepping, page crossings, flag updates and memory operations use the ordinary translator. The log reports per-core translation milestones at powers of two. These count translations, not executions. A game can have zero matches.
+* **Cross-frame reuse** (`AzaharFrameReuse`) retains an unchanged full-destination Vulkan texture copy or display transfer in place. The proof includes the source identity, both content revisions, source rectangle and direction, operation, and frame. The guest still receives the same cache invalidation. Partial destinations, aliasing, clears waiting for execution, storage images, custom textures, scaling and multisampling stay on existing paths. A redrawn object with a changed revision is always processed again.
+
+In Detailed CPU/GPU profiling, `[rb-perf] azahar experiments` reports totals over each active window. Compare `replayed_writes`, `paired_frames`, `transfer_candidates`, `reused_transfers` and `reused_pixels` against `frames`. Check for `native leaves core=` separately. For a device test, use the same warm scene, resolution, CPU mode, camera route and similar phone temperature. Start with all three Off, run each alone, then all three together. Compare game_fps, speed_pct and long frame times. Test both screens, changed camera angles, moving overlays and returning to the title screen. Look for stale graphics, colour changes and audio interruptions. No iPhone gameplay result or FPS estimate is established here.
+
+Build #79 exposed an existing difference in the vertex and fragment push constant declarations. The follow-up aligns the declarations, adds a second-use admission check and a dense packet loop. The host suite covers 50,000 generated arithmetic functions and 320,000 dynamic writes. A separate local sanitizer check compared 256,000 synthetic lists with an independent walker, including header mutations, truncation and changed payloads. All 15,943,398 accepted writes agreed on final register values and dirty bits. Across 500,000 simulated transfers, 18,938 reused outputs matched fresh pixel copies. These are synthetic checks. Real workload coverage, iOS GPU execution and speed still require a phone.
+
+**[Build #80](https://github.com/TheBillSpence/AzaharFE/actions/runs/49878756779) passed** for [541cf73](https://github.com/TheBillSpence/AzaharFE/commit/541cf7308a83e08b732dd79a3925897fece0ee08). On Linux ARM64, all 26 JIT tests passed including native function parity, flags, ticks, code invalidation and stepping. The normal and instanced shader pairs linked and the instanced SPIR-V passed validation. macOS passed the option, replay, folding, reuse, graphics and packaging checks. Both downloaded archive digests and the IPA checksum matched. The IPA passed ZIP integrity checks and inspection confirmed build 80 and all three keys in both app and core. SHA-256 of the unsigned test IPA is `d12dbd8e432def53fde417a72ce9f1574f76d3acd3de2f1f8ffb66b21ac91c47`. Publisher signing, attestation and official release were skipped for this experimental branch.
+
+## December 16, 2026 — Metal presentation across long frame gaps
+
+On `experiment/channel-reuse`, [ae9b599](https://github.com/TheBillSpence/AzaharFE/commit/ae9b5998337ab0b573b8bea1acf8a2a71a8d68f4) addresses a potential false switch to CPU readback during loading and pipeline creation. The earlier app started its wall timer even when the current call had just presented. The next few video callbacks could use up the entire timeout while the emulation thread was producing no new frames. Once fallback starts, BeginReadbackFallback stops accepting new Metal work for that session. The old log combined a hard error and an expired timeout in the same message, so a prior fallback cannot be attributed conclusively to this bug.
+
+The frontend now clears the timer on queue acceptance, pause, resume and layout suspension. With valid geometry each unconfirmed interval contributes at most 250 ms to the two-second timeout. Fallback still happens immediately for a negative bridge result. Continuous polling at four attempts per second or faster retains the two-second limit. At lower rates fallback can take longer. The frontend rechecks queue acceptance before switching on timeout and logs result, attempts and geometry on fallback. No changes to queue ownership, Metal synchronization, GPU deadlines, JIT, shader compilation, game timing, resolution, saves or experimental settings.
+
+The new C++17 tests run in the Apple input test step. Local optimized and ASan/UBSan builds passed with leak detection disabled for the sanitizer run. A separate host probe enumerated 468,512 five-poll traces with nonnegative results. Of these, 310,464 crossed the old wall-time limit and none triggered early readback under the new policy. Another 100,000 simulated continuous no-progress traces with 1–250 ms intervals fell back at the first poll at or beyond two seconds. These checks model producer timing only.
+
+On device use the same save, scale, settings and starting thermal state. Compare a cold pipeline transition and a warmed pass separately. Look for `METAL27 retaining Metal after video gap` followed by accepted Metal presents and a continuing `presentation=metal_split`. A negative result on fallback indicates a bridge rejection and needs separate investigation. Compare game_fps and speed_pct as well as presentation. A queue acceptance does not measure physical display scanout. Check pause, resume, rotation, both screens, audio, stop and relaunch. A change in resolution from 3× to 4× alone increases the internal pixel count by 78%. The Metal change does not remove that GPU load or the cost of building new pipelines.
+
+[Build #81](https://github.com/TheBillSpence/AzaharFE/actions/runs/49897597142) passed. Verified its ARM64 executables, archive and identity. The unsigned IPA SHA-256 was `22d7429521aea4e92ae790dba9e3f21a6dddac79d7821bd8fb37330509705990`.
+
+## December 17, 2026 — LiveContainer startup and game profiles
+
+[Source changes](https://github.com/TheBillSpence/AzaharFE/commit/b5495e09960695909eee81047a7613a43c14ec01) on `experiment/channel-reuse`. The report is a freeze followed by exit on first game boot in LiveContainer. The available recording from #80 reached a clean stop. It shows heavy shader waits, thermal pressure and no successful transfer reuse that run. It cannot establish the termination reason or evaluate the #81 Metal change. There is no verified on-device speedup or crash resolution yet.
+
+### Low-memory startup
+
+This switch defaults to On, globally and with game overrides. For a fresh combined Fastmem launch the CPU reserves seven 16 MiB leases and one 64 MiB lease in two batches. CPU and native shader reservations total 208 MiB with the 32 MiB shader pool, down from 320 MiB, excluding a small JIT probe. This measures requested virtual capacity. Resident memory and process headroom are logged separately. Smaller caches may cause more clears. Compare JIT27HEALTH and warm frame times when evaluating this tradeoff. Reused leases may remain resident until process exit. No debugger permission changes.
+
+The worker writes an atomic stage marker under AzaharSystem using a digest of the same filename key as game preferences. BOOT27 reports the stage, recovery flag, footprint and process memory headroom. Negative memory samples mean unavailable. A clean worker join or 1,200 active frames after the first video with a Metal submission or delivered CPU image clears the marker. A force-close during this window can also trigger recovery.
+
+If interrupted, reopen the same game. For this session only the app uses 1×, one compiler worker per pool, three outstanding Vulkan submissions and disables the optional graphics and native experiments, profiling, async shaders, specialization, shader precompile and interrupted cache rebuild. Interruption at `jit` also falls back to the interpreter. At `vulkan` it bypasses disk shaders without deleting them. The prior stage appears in BOOT27. Saved preferences are unchanged. Turning off Low-memory startup disables marker recovery and restores the earlier CPU reservation policy. Separate game profiles still apply if enabled.
+
+The compiler now initializes once across workers. Precompilation keeps up to two jobs per worker queued, capped at eight. Completion wakes the waiter instead of requiring a 50 ms sleep for each incomplete batch. A thrown shader compile exception publishes failure and wakes dependents. A failure after successful compilation cannot invalidate an already published shader. Terminal GPU failures retain the existing halt and reopen policy to protect live resources.
+
+### Game performance profiles
+
+The Vulkan loader reports the retail program ID before device creation. PROFILE27 logs the selected plan. These ten demanding test cases use experimental starting values for older devices. Their order does not represent benchmark rankings. The scale ceiling can only reduce an inherited resolution. A per-game resolution wins outside temporary recovery. Disabling profiles restores the original eight-submission cap. Low-memory startup by itself limits normal compilation to two workers per pool. Both settings apply on relaunch.
+
+| Game | Maximum inherited scale | Outstanding submissions | Workers per compiler pool |
+| --- | --- | --- | --- |
+| Metal Gear Solid Snake Eater 3D | 2× | 4 | 2 |
+| Resident Evil Revelations | 2× | 3 | 2 |
+| Monster Hunter 4 Ultimate | 2× | 5 | 2 |
+| Monster Hunter Generations | 2× | 4 | 2 |
+| Xenoblade Chronicles 3D | 1× | 4 | 1 |
+| Hyrule Warriors Legends | 1× | 3 | 2 |
+| Luigi’s Mansion Dark Moon | 2× | 4 | 1 |
+| Super Smash Bros. for Nintendo 3DS | 3× | 3 | 2 |
+| Kid Icarus Uprising | 2× | 3 | 2 |
+| Pokémon Ultra Sun | 3× | 4 | 2 |
+
+The profile table recognizes 35 exact program IDs. Other IDs keep their requested scale. Source data includes the [3dsdb catalog](https://github.com/hax0kartik/3dsdb). Frame reuse and channel analysis now take separate breaks for 512 requests after 128 unsuccessful probes. During the break the renderer executes transfers and requests all color channels so deferred writes are repaired. On a synthetic replay of 13,636 eligible zero-hit transfers, 2,816 probes ran. This counts avoided probes only.
+
+### Verification and next device check
+
+Optimized and ASan/UBSan host runs passed for JIT pool ownership, profile selection, replay, transfer history, feedback snapshots, channel dependencies and fragment inputs. Leak detection was disabled. An additional local pixel comparison exercised 128 cooldown transitions with 65,536 skipped checks. A host simulation with mock workers exercised 96 shader jobs including thrown compiler and cache enqueue errors. No waiter stayed blocked. The Linux ARM64 suite passed all 26 JIT tests.
+
+Start with both new switches on. Check cold launch, stop, same-game relaunch and switching games. If the app exits, preserve the iOS crash or JetsamEvent report matching LiveContainer and the occurrence time, then check the prior BOOT27 stage on relaunch. Export AzaharJITDiagnostics.txt and the matching flight recorder before another session rotates them. Compare warmed 60-second runs with profiles on and off at identical pinned resolution and similar phone temperature. Record game FPS, speed, p95 frame time, Metal fallback, shader waits, cache clears and visual or audio regressions. Compare inherited resolution separately.
+
+[Build #82](https://github.com/TheBillSpence/AzaharFE/actions/runs/50197995750) passed on iOS and Linux ARM64. The download matched both artifact digests and the IPA checksum. The app and core are ARM64. The manifest matched the branch, commit, run and build number. Inspection confirmed all ten profile names, BOOT27 and PROFILE27 diagnostics and both sides of the compiler, GPU depth and compact JIT options. The unsigned test IPA SHA-256 is `954cf8c1720d129e213374511f8ddcb3bfd7c44956b266a9a8d6e080ca2638e1`. No official release was published.
+
+## December 17, 2026 — Same-resolution renderer changes for ten 3DS games
+
+[Commit fbe22ea](https://github.com/TheBillSpence/AzaharFE/commit/fbe22ea0a872a517574bbb030a2b3b9a56f64d0d) supersedes the per-game scale and queue table from #82. All four requested resolutions are now preserved in normal sessions. Low-memory startup and its one-session recovery remain separate. Recovery uses 1× and turns off the new paths. The global or per-game Game performance profiles switch enables the renderer code. The loader and active renderer must both recognize a supported title before any of it runs.
+
+These combinations are hypotheses for device testing. No retail game was run here. Each draw must independently meet the relevant conditions for work to be omitted.
+
+| Title | Fragment stages and lighting | Alpha test | Index data | Fixed attributes |
+| --- | --- | --- | --- | --- |
+| Metal Gear Solid Snake Eater 3D | Yes | Yes | — | Yes |
+| Resident Evil Revelations | Yes | Yes | Yes | — |
+| Monster Hunter 4 Ultimate | Yes | — | Yes | Yes |
+| Monster Hunter Generations | — | Yes | Yes | Yes |
+| Xenoblade Chronicles 3D | Yes | Yes | Yes | Yes |
+| Hyrule Warriors Legends | — | Yes | Yes | Yes |
+| Luigi’s Mansion Dark Moon | Yes | Yes | — | Yes |
+| Super Smash Bros. for Nintendo 3DS | Yes | — | Yes | Yes |
+| Kid Icarus Uprising | Yes | Yes | Yes | — |
+| Pokémon Ultra Sun | Yes | Yes | — | Yes |
+
+* The Vulkan renderer traces six texture-combiner stages backward from the final color and alpha. It retains delayed buffer dependencies, stage-zero source redirects, Dot3_RGBA and any lighting read. It converts overwritten stages to passthrough and omits unused lighting and texture bindings. The 64-entry cache checks the complete stage data and update masks. It falls back for nonstandard texture-zero types, gas fog, nonstandard fragment operation, custom textures and dumping.
+* Alpha tests use the bounds of the final clamped byte or a provable endpoint constant. If all fragments fail, ordinary draws can stop before texture binding and render-pass setup. A proven pass removes the discard. Intermediate constants and variable alpha remain dynamic unless the comparison is already guaranteed by the range.
+* The indexed path substitutes a linear draw only after checking the complete sequence against the base-vertex adjustment. Otherwise it can reuse a byte-identical prior upload in the same submission and ring generation. Format, byte count and contents must all match. Any change reverts to upload. The fixed vertex path compares the packed constant attributes and excludes formats that depend on a trailing binding for overfetch. Upload records are invalidated at a title switch.
+* Look for PROFILE27 and `[rb-perf] azahar draw paths` with Detailed CPU/GPU profiling. Check material_draws (printed as materials), plan_hits, dead_stages, unlit, alpha_removed, rejected, fixed_hits, index_hits, linear_draws and upload_bytes_saved. These are totals per reporting window. They do not establish a frame-rate improvement. A changing mesh or a shader with all stages used may save nothing. Compare on/off with the same resolution, scene, JIT, GPU settings, warm caches and temperature. Check lighting, transparent foliage, shadows, HUD, model changes and both screens. If performance drops or graphics change, disable Game performance profiles for that title and reopen.
+
+Optimized and sanitizer host checks passed, including 35 IDs at four scales, 100,000 generated combiner programs and 524,288 alpha cases. Additional local ASan/UBSan checks compared 280,000 generated fragment programs through stage selection, lighting removal, texture normalization and a separate scalar evaluation. Requested 2D bindings decreased from 749,542 to 589,231 with identical final values. A synthetic 700,000-stream index test checked format changes, mutated data, 1,484 ring wraps and 6,823 submission epochs. It found 194,751 repeat uploads and 51,703 linear draws and avoided 52,626,395 of 149,707,320 upload bytes. These synthetic counts include no estimate of iPhone FPS, CPU overhead or actual GPU execution. Leak detection was disabled for local sanitizer checks.
+
+[Build #83](https://github.com/TheBillSpence/AzaharFE/actions/runs/50204051730) passed. All 26 Linux ARM64 JIT checks passed. The Apple runner passed the renderer, input, save, build and packaging checks. Both artifact digests and the IPA checksum matched. Confirmed ARM64 app and core, branch, run, build, commit, ten title entries, startup markers, draw path selection and the renderer counters in the package. The unsigned test IPA SHA-256 is `7959ea95485c552c71d266de67be13052242cf934f013bcb1a3f9a58570f3d75`. LiveContainer cold launch, device visuals and game speed remain unverified.
+
+## December 18, 2026 — Split presentation and Snake Eater native preview
+
+Branch `experiment/mgs3d-native` starts at the documented build 83 source. For new or unset preferences, use split async Metal, Vulkan shader specialization, frame compilation and the existing JIT arithmetic shortcut. Keep the existing game profiles and compact startup. Explicit per-title and global selections still take precedence. If the last boot stopped during Vulkan initialization, first frame or early gameplay, compact recovery temporarily changes either asynchronous Metal mode to synchronous Metal. It preserves CPU readback and resets the experimental paths for that session. The change targets a possible failure mode. A device trace is still needed to establish the first-launch exit's cause.
+
+The initial #84 build coupled specialization to FP16. A follow-up separates half-precision RGB into its own opt-in control. Previous users of specialization can enable this separately on supported devices. Channel reuse and cross-frame reuse remained off by default because the available device run showed no reduction in copies or transfers. Leave async shaders, detailed profiling and cache rebuild opt-in.
+
+### Snake Eater native preview
+
+The separate preview defaults to off. Enable it in the game's settings, then reopen. The USA, European and Japanese title IDs are supported for scanning. After code patches and before the game starts, walk direct A32 BL targets in the text segment, including backward calls. Limit the scan to 32 MiB of text and 4,096 prepared entries. Only unconditional, flag-preserving integer functions ending in BX LR qualify. Every use at block decode or translation requires the same address and exact instruction bytes on a single ordinary page. Changed code falls back to the existing decoder. No extra executable pages or game files are written.
+
+FastInterp can replace a matched arithmetic body with one precompiled C++ handler, keeping the original BX, timing and invalidation range. Dynarmic with Native game functions enabled takes the prepared expression through its normal ARM64 compiler. Other instructions stay with the selected CPU backend. This is partial static analysis and native arithmetic dispatch. Whole-game ahead-of-time compilation and full source recovery remain out of scope for this build.
+
+Check the NATIVE27 line at startup for targets, kernels and truncation. After a clean stop, jit_translations and fastinterp_bindings count prepared blocks translated or bound, not dynamic calls. Compare off/on using the same save, scene, resolution, CPU backend and thermal state. Check cold boot under LiveContainer, relaunch, audio, both screens, menus and stop. No commercial game was included in the tests. No device performance improvement is established.
+
+## December 18, 2026 — Snake Eater memory routines
+
+The supplied US revision 0 aggregate reported 13,052 A32 direct targets. The offline tool identified 5 prior formulas and 1,111 additional C++ sketches. Of those, 499 were read-only and 571 included stores. They accounted for 8,364 static call sites. These are counts from the file, not a runtime profile. The in-app subset is deliberately narrower. No game bytes, C++ sketches from a game or guest addresses are bundled.
+
+The opt-in Snake Eater native preview prepares same-page unconditional routines with scalar offset loads and stores, simple register operations and a BX LR return. It rejects writeback, flags, SP/LR/PC operands, branches and other unsupported forms. Dynarmic with Native game functions enabled emits its normal memory IR directly from the verified plan. FastInterp can fuse a final immediate transfer and BX LR into one handler while retaining step, original ticks and invalidation coverage. Earlier operations in the block remain interpreted. The extra scan and table can add overhead. Neither throughput nor hardware stability has been measured here.
+
+To measure coverage on the phone, enable the preview and Detailed CPU/GPU profiling before launch. Compare the NATIVE27 read_only and with_store candidates at load with cumulative read_only_runs and with_store_runs every 300 frontend calls and on stop. The run counters count routine visits, not individual loads or stores. Both stay zero with profiling off, which avoids injecting JIT host counters. Check memory_jit and memory_fastinterp for translations or bindings. For a speed comparison, disable detailed profiling, keep resolution, save, camera, JIT mode and temperature similar and compare two warm runs with the preview off and on. Use the existing startup recovery or disable the preview if the device shows problems.
+
+## December 18, 2026 — ARM64 code from a local cartridge
+
+The separate experiment/arm64-aot branch starts from build 87. Build 88 added an iOS host for the 3dsrecomp ABI 8 main executable. The Windows app in tools/ios-aot generates C from one local, decrypted cartridge, compiles it for iOS ARM64 and puts AZNative.dylib in a new unsigned IPA. The base IPA contains no game. Keep the generated IPA private. The app still needs the cartridge for data. This is CPU recompilation with Azahar services, audio and graphics. Relocatable modules and unsupported blocks use FastInterp. A title match selects a JIT-free launch on the worker. The loader checks the executable fingerprint after patches and verifies the active address space. A mismatch or load error keeps FastInterp. The separate short-function preview is unnecessary for this path.
+
+The ARM64 Linux test used an original 11-instruction program with a loop, call and system call. The first run returned 15 in R0 and reported 24 native ticks, zero fallback ticks and one SVC. The Windows job emitted an iOS ARM64 library and packaged a test IPA. No Snake Eater performance, full coverage, LiveContainer compatibility or device stability has been established. In particular, compare native and fallback costs using the same save and resolution. Neither tick count is equivalent to wall time or FPS. Instruction timing estimates, exclusive reservations across fallback boundaries and dynamic code changes still need device testing.
+
+Build 87 diagnostics showed launch with a custom CPU preset at 3x and no recovery. A pause occurred after 9.6 seconds of waiting for debugger permission. All guest, allocation and video counters were zero. That trace ended before any game work. The follow-up changes make the permission wait opt-in even with a custom CPU mode. A permission check alone no longer marks a risky JIT operation. JIT setup and renderer recovery are still guarded. The new flight record preserves all earlier offsets and reads v1 through v4. The v5 line reports CPU choice, actual wait time, native entries, calls, tick counts, misses and stale state. Check the in-app status and AOT27 lines to distinguish selection, verified library load and actual execution. No frame limit or resolution policy was changed.
+
+## December 18, 2026 — Recompile from observed execution
+
+AOT now indexes the sorted entry table in 4 KiB regions. FastInterp keeps chaining in relocated code, checking for a return to the main executable. A lookup miss avoids materializing guest flags. The main loop checks the dirty flag before the atomic exchange and revalidates the code fingerprint after invalidation.
+
+The per-session miss table holds at most 4,096 address counters. Diagnostics include AOT27 hints1 lines for the same title and executable fingerprint, with Thumb marked in bit 0. Only missing, aligned main-executable entry points are eligible. Instruction bytes, memory contents, budget exits and unsupported instructions are excluded. At 300 frontend calls and every 900 thereafter the hottest repeated misses are sampled. Clean shutdown exports up to 128 targets. A stale executable suppresses new samples. The Windows builder can use that log when recompiling the same local dump. Missing entries may be internal labels, already covered by the compiler, or unsuitable for translation. Check the actual added entry count and compare the same section on the phone before inferring a speedup.
+
+The previous host and Windows tests exercised ARM loops, the scheduler budget, a service call, VFP loads, arithmetic and stores, a Thumb call and return, and packaging against a real AzaharFE IPA. The new host tests cover page boundaries, sparse lookup, Thumb tagging, invalidation, stale code, missing mappings and bounded address reports.
+
+## December 18, 2026 — Shared queue presentation and Snake Eater feedback
+
+The experimental ARM64 branch now sets the shared split Metal queue limit after device negotiation. A tuned game may have two renders in flight. Four command slots cover the render queue, a retiring blit and the next acquisition. This does not allocate a fourth swapchain image. The split worker retries a temporarily unavailable drawable for up to 23 ms of requested sleep. Shutdown interrupts the wait. The producer never waits for the retry. The existing queue ownership, GPU failure latch, readback fallback, resolution, native ABI and save paths are unchanged.
+
+Compare METAL27 effectiveDepth with the earlier PROFILE27 plan. Check scheduled, busy, noSlot, acquireOnly, retries and exhausted alongside accepted presents, GPU timestamps, speed_pct and game_fps. Counters can span adjacent sampling windows. Queue acceptance does not measure scanout. Recheck the same scene at 4x from a cold start and a warm start, including rotation, pause, resume, stop and relaunch. Disabling game tuning restores the planned depth.
+
+The Snake Eater profile adds path bit 16. Eligible single-level Apple color copies keep both images in GENERAL after initialization with explicit access barriers. Separated changes can be sent as disjoint regions in one copy. A pending write between the regions remains dirty. Check general, split and gap_mpx in the feedback line. Full-screen writes still require full refresh of the affected region. Compact mode can use three pipeline workers and one shader worker on six-core or larger hosts. Recovery retains one worker per pool. The iOS pipeline lookup folds inactive blend equations while preserving dynamic write masks and disk records. Required pipelines still wait for completion.
+
+Host tests cover queue selection, retry limits, compiler budgets, blend key bits, dirty regions, channel masks and gaps. Measure on device before drawing performance conclusions. Existing ABI 8 native packs can be reused with their matching executable. New target discovery still needs the same local game and its own matching hints.
+
+## Build 92
+
+December 19, 2026 · [Code](https://github.com/TheBillSpence/AzaharFE/commit/0db4d6bfd213cdf50e085553923d1448c9b14097) · [IPA workflow](https://github.com/TheBillSpence/AzaharFE/actions/runs/50470798305) · Development branch `experiment/arm64-aot`
+
+The newest phone evidence is [Build 91](https://github.com/TheBillSpence/AzaharFE/actions/runs/50415327938). Build 92 preserves the selected resolution, split Metal presentation, CPU selection, saves and native ABI 8. The renderer changes live on the experimental branch. The canonical DISPLAY branch receives documentation only. Treat the earlier snapshot at the top of the historical record as background.
+
+### What the two phone runs establish
+
+Both [Build 90](https://github.com/TheBillSpence/AzaharFE/actions/runs/50389603134) and 91 selected 4× Vulkan, shared split Metal and the native library for Metal Gear Solid Snake Eater 3D, USA revision 0. Neither needed debugger permission. Both recorded a clean stop and no terminal GPU failure. The presentation queue accepted much more work in 91. The game's emulated clock remained well below full speed.
+
+| Same duration after the shader transition, approximately 75 seconds | Build 90 | Build 91 |
+| --- | ---: | ---: |
+| Emulated FPS | 39.19 | 37.82 |
+| Emulation speed | 65.50% | 63.21% |
+| Accepted queue presents / attempts | 882 / 2,945 | 2,825 / 2,847 |
+| Accepted percentage | 29.95% | 99.23% |
+
+The scene and thermal state were uncontrolled. Frame reuse was off in 90 and on in 91. The phone reported serious thermal pressure about 101 seconds after game start in 90 and 59 seconds in 91. These are observations from separate runs. Acceptance measures queue handoff. It cannot establish screen scanout or a count of unique game frames.
+
+- In 91 the app reached playing about 3.62 seconds after opening. Startup precompile showed 0 of 0. A transition later had a 4.193-second frame, 31 pipeline builds and 4,121.7 ms of pipeline waiting across the window. Cache availability and timing must be checked separately on first and subsequent boots.
+- Windows 9–21 in 91 cover 2,418 frames in about 65.16 seconds. They averaged 37.11 emulated FPS and 62.03% speed. Wall time was about 26.95 ms per frame. GPU timestamp spans averaged about 26.50 ms per submission in the corresponding samples. The GPU series has its own clock. About 17.94 ms of backpressure already falls within about 18.01 ms of present time. Avoid adding those measurements. Pipeline, uniform and stream waits were zero in these steady windows.
+- About 53 managed passes, 10 standalone bounded clears, seven render blits and one screen composition suggest roughly 71 logical pass starts per frame in that scene. About 26 feedback copies moved 41.06 million of 54.53 million possible pixels per frame. Channel control and actual pixel counts matched. The spatial split saved zero gap pixels there. None of the 4,992 transfer candidates in the session was reused.
+- The final 91 report counted 3,685,353 native calls, 8,442,453,208 native ticks and 5,778,771 fallback ticks. The native share is 99.93% of these counted ticks. It says nothing about the percentage of GPU or wall time saved. The v5 binary lagged by 123 calls. The final native counters are now written again at unload, before the session resets.
+- The 91 recorder ended at 4,470 completed frames and 4,469 video callbacks. A pending Vulkan copy at stop drained in about 31 ms, followed by completed teardown. The older Build 87 trace stopped during the debugger permission check before frame zero. Keep it separate from the native sessions.
+
+### Code changes
+
+- Snake Eater draw path bit 16 tracks damage by component when channel reuse is enabled. Identity destination blends and absent native RGB565 alpha do not dirty those lanes. A subset read can leave another bounded region for later only within the area budget and after an earlier merge saved a copy. The existing spatial split, invalidation and full-copy fallbacks remain. Compare the control and actual channel counts over the entire run.
+- Eligible bounded Apple attachment clears can join the start of the next compatible rendering pass using explicit rectangles. A matching single-sample image, dimensions, aspect and whole framebuffer area are required. Custom textures, storage, cube maps, D24S8 and virtual stencil have conservative exclusions. When trimming, include the entire clear and draw extents. Other image uses still resolve held clears. A bounded clear cannot propagate as a uniform fill.
+- Cached pipeline warmup refills free slots with a bounded queue, honors Stop and drains submitted work. Existing deadline and failed-build handling remain. The live and cached device keys ignore inactive geometry IDs and share dynamically selected triangle list/strip pipelines where supported. The portable descriptors keep the original guest state. No requested shader is skipped. Empty caches still require cold compilation.
+
+### Reading Flight v6
+
+The binary is 608 bytes, little-endian, with 76 unsigned 64-bit fields. v1–v5 retain their offsets and require exact sizes of 112, 136, 224, 320 or 384 bytes respectively. The diagnostics screen decodes current and previous recordings independently. The following offsets are zero-based 64-bit indices in `src/citra_libretro/ios_flight_recorder.h`.
+
+| Slots | How to read them |
+| --- | --- |
+| 48–53 | Last pressure target tick, stage, steady-clock start in ns, latest and peak elapsed µs, last sampled GPU span in µs. Stage 0 is idle, 1 waits for worker submission and 2 waits for completion. A retained tick on its own is normal. |
+| 54–59 | Required pipeline wait start in steady-clock ns, latest and peak µs, warmup ready and total, cache rebuild request mask. The mask uses 1 vertex, 2 fragment, 4 geometry and 8 pipeline. An empty or new cache can also require creation. |
+| 60–67 | Latest completed profile window, with frames, duration in µs, resolution factor, managed passes, separate clear passes, render blits, screen passes and folded partial clears. Add the four pass categories. Folded clears already belong to a pass. |
+| 68–75 | Feedback copies and pixels, channel control and actual pixels, pipeline builds, pipeline wait µs, submission wait µs and completion wait µs. Divide totals by window frames for per-frame values. |
+
+Live pressure and pipeline markers work with profiling off. A start value of zero means idle. Use the matching failure context for a parked worker. Window totals and GPU timestamps require detailed profiling. Zero window frames means no complete window is available. Individual slots are atomic. A snapshot taken during an update can straddle adjacent events.
+
+The text log adds `[rb-perf] azahar disk_cache`, `warmup` and `workload`. In workload, submission_ms and completion_ms partition backpressure_ms. Pipeline waits can overlap these waits. The draws line reports pipeline_wait_ms across a window. The workload line reports pipeline_ms per frame spent waiting. The draws line's pipeline_ms sums compiler work. Keep all three distinct. The feedback line's partial count describes copies. The frames line's partial count describes standalone clears.
+
+### Checks and next phone run
+
+- GitHub Actions built the iPhone shell and ARM64 Vulkan core. The iOS workflow tests passed, including the v6 recorder, input, save transfer, native mocks, shader dependencies and feedback. All 27 Linux ARM64 regression tests passed. Experimental builds skip publisher signing, attestation and official publication.
+- Both GitHub artifact archive digests matched. The unsigned base matched its sidecar SHA-256 `5b8a74e6fccbe47af6be2b2158dd4e4b6bcfd5891769c7da6717ef7a8026268e`. Package checks covered identity, run, version, ARM64 binaries, ZIP integrity, execution permissions and new diagnostic strings. The private test package reused the existing matching ABI 8 library without changing its bytes. No cartridge image, library, address hints or personal package was committed.
+- Local optimized and ASan/UBSan checks covered feedback, fragment inputs, draw replay, native leaf folding, recorder persistence and the split worker. Additional local stress runs checked four million feedback steps including repeated reads and mode changes. A simulated command buffer checked 50,000 attachment-clear cases, including 20,068 trimmed passes. A mock compiler exercised rolling refill, Stop with work pending, failures, timeout, synchronous completion, empty cache and minimum queue depth. These simulated checks do not exercise a physical Apple GPU.
+- An offline viewer was provided separately for flight versions 1–6 and diagnostics. Its parser and controls were exercised with real 90/91 text, a real v5 binary and generated fixtures. The v6 sample is synthetic. The viewer and the IPA still need on-device checks.
+
+For the next on-device comparison, use the same supported game revision, save position, camera route, game profile, 4× resolution, split Metal, thermal starting state and Deep Profile setting. Compare a cold launch and a second launch after a clean stop. Save the diagnostics and matching flight file after each run. Compare game speed, frame p95, largest frame, GPU span, pass starts, partial_held versus partial_folded, channel control versus actual pixels, submission versus completion, and pipeline stalls. Check for stale colors, alpha trails, HUD corruption, missing depth clears, stutter and failed restart. Use the same scene before attributing any change to this patch. No new on-device FPS result has yet been supplied for Build 92.
