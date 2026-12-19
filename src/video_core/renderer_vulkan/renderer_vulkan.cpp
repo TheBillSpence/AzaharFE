@@ -21,6 +21,7 @@
 #include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/ios_frame_pair.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/environment.h"
 #endif
 #include "video_core/renderer_vulkan/vk_memory_util.h"
@@ -219,6 +220,7 @@ void RendererVulkan::PrepareRendertarget() {
 }
 
 void RendererVulkan::PrepareDraw(Frame* frame, const Layout::FramebufferLayout& layout) {
+    ++RewindBoxPerf::counters.screen_passes;
     const auto sampler = present_samplers[!Settings::values.filter_mode.GetValue()];
     const auto present_set = present_heap.Commit();
     for (u32 index = 0; index < screen_infos.size(); index++) {
@@ -1351,6 +1353,37 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
     const u64 pipelines = RewindBoxPerf::pipeline_builds.exchange(0, relaxed);
     const u64 pipeline_ns = RewindBoxPerf::pipeline_build_ns.exchange(0, relaxed);
     const u64 pipeline_wait = RewindBoxPerf::pipeline_wait_ns.exchange(0, relaxed);
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Totals, not per-frame rates. Invalidate the frame count during publication.
+    const auto completion_ns = c.backpressure_ns - c.gate_wait_ns;
+    AZFlight::Mark(AZFlight::WindowFrames, 0);
+    AZFlight::Mark(AZFlight::WindowUs, (now - rb_perf_start_ns) / 1000);
+    AZFlight::Mark(AZFlight::Scale, rb_perf_scale);
+    AZFlight::Mark(AZFlight::ManagedPasses, c.passes);
+    AZFlight::Mark(AZFlight::ClearPasses, c.partial);
+    AZFlight::Mark(AZFlight::BlitPasses, c.rp_blits);
+    AZFlight::Mark(AZFlight::ScreenPasses, c.screen_passes);
+    AZFlight::Mark(AZFlight::PartialFolded, c.partial_folded);
+    AZFlight::Mark(AZFlight::FeedbackCopies, c.fb_copies);
+    AZFlight::Mark(AZFlight::FeedbackPixels, c.fb_copy_pixels);
+    AZFlight::Mark(AZFlight::ControlPixels, c.channel_control_pixels);
+    AZFlight::Mark(AZFlight::ActualPixels, c.channel_actual_pixels);
+    AZFlight::Mark(AZFlight::PipelinesBuilt, pipelines);
+    AZFlight::Mark(AZFlight::PipelineWaitUs, pipeline_wait / 1000);
+    AZFlight::Mark(AZFlight::SubmissionWaitUs, c.gate_wait_ns / 1000);
+    AZFlight::Mark(AZFlight::CompletionWaitUs, completion_ns / 1000);
+    AZFlight::Mark(AZFlight::WindowFrames, rb_perf_frames);
+    LOG_INFO(Render_Vulkan,
+             "[rb-perf] azahar workload frames={} scale={} window_ms={:.2f} per_frame "
+             "pass_begins={:.2f} managed={:.2f} clears={:.2f} blit={:.2f} screen={:.2f} "
+             "partial_held={:.2f} partial_folded={:.2f} submission_ms={:.3f} completion_ms={:.3f} pipeline_ms={:.3f}",
+             rb_perf_frames, rb_perf_scale, seconds * 1000.0,
+             per_frame(c.passes + c.partial + c.rp_blits + c.screen_passes),
+             per_frame(c.passes), per_frame(c.partial), per_frame(c.rp_blits),
+             per_frame(c.screen_passes), per_frame(c.partial_held), per_frame(c.partial_folded),
+             ms_per_frame(c.gate_wait_ns),
+             ms_per_frame(completion_ns), ms_per_frame(pipeline_wait));
+#endif
     // Two lines: the frontend's log callback formats into 1024 bytes and cut the single line of the
     // seventh series after trim_mpx. The first line keeps its fields and their order.
     LOG_INFO(Render_Vulkan,

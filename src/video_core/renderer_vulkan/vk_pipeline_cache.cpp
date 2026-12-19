@@ -15,6 +15,7 @@
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/environment.h"
 #include "citra_libretro/ios_game_profile.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #endif
 #include "core/core.h"
 #include "core/loader/loader.h"
@@ -652,6 +653,8 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                 IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineWait};
                 const auto deadline = pipeline->BuildDeadline();
 #if defined(HAVE_LIBRETRO)
+                const auto pipeline_start = AZFlight::ClockNs();
+                AZFlight::Mark(AZFlight::PipelineStartNs, pipeline_start);
                 scheduler.SetWorkerDependency(deadline);
 #endif
                 const bool done = deadline == std::chrono::steady_clock::time_point{}
@@ -662,6 +665,8 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                 }
 #if defined(HAVE_LIBRETRO)
                 scheduler.SetWorkerDependency({});
+                AZFlight::FinishWait(AZFlight::PipelineStartNs, AZFlight::PipelineLastUs,
+                                     AZFlight::PipelineMaxUs, AZFlight::ClockNs() - pipeline_start);
 #endif
 #else
                 pipeline->WaitDone();

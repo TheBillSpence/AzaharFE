@@ -216,6 +216,7 @@ void RasterizerVulkan::ConfigureDrawPaths(u64 program_id) {
         game && LibRetro::FetchVariable("AzaharDrawPaths", "0") == std::to_string(game->paths)) {
         draw_paths = game->paths;
     }
+    runtime.fold_partial = (draw_paths & LibRetro::IOSGame::StreamFeedback) != 0;
     fixed_upload.size = 0;
     for (auto& entry : index_uploads) entry.size = 0;
 }
@@ -1138,7 +1139,24 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             const u64 before = color.ModificationTick();
             fb_helper.InvalidateSurfaces();
             auto& updated = res_cache.GetSurface(id);
-            const u32 writes = channel_reuse ? pipeline_info.GetFinalColorWriteMask(instance) : 15;
+            u32 writes = channel_reuse ? pipeline_info.GetFinalColorWriteMask(instance) : 15;
+            if (channel_reuse && (draw_paths & LibRetro::IOSGame::StreamFeedback)) {
+                // The destination survives an ADD with ZERO source and ONE
+                // destination. Emulated blends instead output the shader color.
+                using Factor = Pica::FramebufferRegs::BlendFactor;
+                using Equation = Pica::FramebufferRegs::BlendEquation;
+                const auto& b = pipeline_info.state.blending;
+                if (b.blend_enable && !b.rgb_blend_emulation && b.color_blend_eq == Equation::Add &&
+                    b.src_color_blend_factor == Factor::Zero && b.dst_color_blend_factor == Factor::One)
+                    writes &= ~7u;
+                if (b.blend_enable && !b.alpha_blend_emulation && b.alpha_blend_eq == Equation::Add &&
+                    b.src_alpha_blend_factor == Factor::Zero && b.dst_alpha_blend_factor == Factor::One)
+                    writes &= ~8u;
+                if (updated.pixel_format == VideoCore::PixelFormat::RGB565 &&
+                    instance.GetTraits(VideoCore::PixelFormat::RGB565).native ==
+                        vk::Format::eR5G6B5UnormPack16)
+                    writes &= 7;
+            }
             updated.feedback_snapshot.AfterDraw(before, updated.ModificationTick(), scissor, writes);
         }
     }
@@ -1275,8 +1293,9 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
             // A blend sharing the final sampler must see all destination components.
             // Even fallback draws must repair damage deferred by previous draws.
             reads = 15;
-            // During cooldown request all channels, including any deferred damage.
-            if (runtime.channel_gate.Probing() && !blend_destination_required &&
+            // A sustained feedback stream can change channel use between adjacent draws.
+            if (((draw_paths & LibRetro::IOSGame::StreamFeedback) || runtime.channel_gate.Probing()) &&
+                !blend_destination_required &&
                 !Settings::values.custom_textures.GetValue() && !Settings::values.dump_textures.GetValue()) {
                 reads = FeedbackReads(regs, texture_index,
                                       pipeline_info.GetFinalColorWriteMask(instance));

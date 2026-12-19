@@ -462,6 +462,7 @@ void Scheduler::BeginGpuProfile() {
             ++gpu_profile_missed;
             continue;
         }
+        AZFlight::Mark(AZFlight::GpuSampleUs, static_cast<u64>(elapsed / 1000.0));
         ++gpu_profile_samples;
         gpu_profile_span_ns += elapsed;
         gpu_profile_max_ns = std::max(gpu_profile_max_ns, elapsed);
@@ -537,16 +538,23 @@ void Scheduler::SubmitExecution(vk::Semaphore signal_semaphore, vk::Semaphore wa
     if (tick > max_pending_submissions &&
         !master_semaphore->IsFree(tick - max_pending_submissions)) {
         const u64 target = tick - max_pending_submissions;
-        const u64 wait_start = RewindBoxPerf::NowNs();
+        const u64 wait_start = AZFlight::ClockNs();
+        AZFlight::Mark(AZFlight::PressureTick, target);
+        AZFlight::Mark(AZFlight::PressureStartNs, wait_start);
+        AZFlight::Mark(AZFlight::PressureStage, 1);
         static_cast<MasterSemaphoreLibRetro*>(master_semaphore.get())
             ->WaitForSubmission(target, worker_dependency_ns);
+        const u64 submitted = AZFlight::ClockNs();
+        AZFlight::Mark(AZFlight::PressureStage, 2);
         master_semaphore->Wait(target);
-        if (wait_start) {
-            const u64 wait_end = RewindBoxPerf::NowNs();
-            if (wait_end >= wait_start) {
-                ++RewindBoxPerf::counters.backpressure_calls;
-                RewindBoxPerf::counters.backpressure_ns += wait_end - wait_start;
-            }
+        const u64 elapsed = AZFlight::ClockNs() - wait_start;
+        AZFlight::FinishWait(AZFlight::PressureStartNs, AZFlight::PressureLastUs,
+                             AZFlight::PressureMaxUs, elapsed);
+        AZFlight::Mark(AZFlight::PressureStage, 0);
+        if (RewindBoxPerf::Enabled()) {
+            ++RewindBoxPerf::counters.backpressure_calls;
+            RewindBoxPerf::counters.backpressure_ns += elapsed;
+            RewindBoxPerf::counters.gate_wait_ns += submitted - wait_start;
         }
     }
 #endif

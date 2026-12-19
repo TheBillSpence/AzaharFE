@@ -126,8 +126,15 @@ u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_progr
                                        ? 0
                                        : Common::ComputeStructHash64(vertex_layout);
 
+    u64 geometry_id = shader_ids[2];
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Match the stages actually passed to GraphicsPipeline on both live
+    // builds and reload. Keep the original GS ID in the portable disk key.
+    if (!instance.UseGeometryShaders() || instance.IsFragmentShaderBarycentricSupported())
+        geometry_id = 0;
+#endif
     u64 info_hash = Common::HashCombine(
-        vertex_program_id, shader_ids[1], shader_ids[2], vertex_layout_hash,
+        vertex_program_id, shader_ids[1], geometry_id, vertex_layout_hash,
         Common::ComputeStructHash64(attachments), Common::ComputeStructHash64(static_blending));
 
     if (!instance.IsExtendedDynamicStateSupported()) {
@@ -135,7 +142,16 @@ u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_progr
                                         Common::ComputeStructHash64(depth_stencil));
     } else {
         // Dynamic topology may be restricted to the original topology class.
-        info_hash = Common::HashCombine(info_hash, static_cast<u8>(rasterization.topology.Value()));
+        auto key = static_cast<u8>(rasterization.topology.Value());
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        // BindPipeline sets the actual topology dynamically. Restrict sharing
+        // to triangle list/strip, including after switching pipelines.
+        const auto topology = PicaToVK::PrimitiveTopology(rasterization.topology);
+        if (topology == vk::PrimitiveTopology::eTriangleList ||
+            topology == vk::PrimitiveTopology::eTriangleStrip)
+            key = 0xff;
+#endif
+        info_hash = Common::HashCombine(info_hash, key);
     }
 
     return info_hash;

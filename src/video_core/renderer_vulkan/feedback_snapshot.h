@@ -88,6 +88,8 @@ public:
 
     void Copied(u64 version) {
         tick = version;
+        lanes = {};
+        spare_copy = false;
         current = {};
         pending = {};
     }
@@ -101,6 +103,11 @@ public:
         tick = after;
         if (FeedbackCopy::Area(bounds)) {
             current.Include(bounds, writes);
+            if (track_lanes) {
+                for (u32 i = 0; i < lanes.size(); ++i)
+                    if (writes & (1u << i))
+                        lanes[i] = FeedbackCopy::Bounds(lanes[i], bounds);
+            }
         }
     }
 
@@ -116,15 +123,48 @@ public:
         if (!Tracking() || tick != version || !Contains(full, current.bounds) ||
             !Contains(full, pending.bounds)) {
             Copied(version);
+            track_lanes = split;
             return FeedbackCopy::Single(full);
         }
+        const auto channels = lanes;
+        const bool precise = split && track_lanes;
+        lanes = {};
+        track_lanes = split;
         const Batch a = pending;
-        const Batch b = current.channels ? current : Batch{};
+        Batch b = current.channels ? current : Batch{};
+        // The control rectangle also counts draws whose blend preserves all
+        // lanes. Exclude those draws when forming the stream copy.
+        if (precise && b.channels) {
+            Rect changed{};
+            for (const auto& dirty : channels)
+                changed = FeedbackCopy::Bounds(changed, dirty);
+            if (FeedbackCopy::Area(changed) &&
+                FeedbackCopy::Area(changed) < FeedbackCopy::Both(b.first, b.second).Pixels())
+                b = {changed, b.channels, changed, {}};
+        }
         pending = {};
         current = {};
         const bool need_a = (a.channels & reads) != 0;
         const bool need_b = (b.channels & reads) != 0;
+        // Stream mode: a large RGB draw and a small alpha update can share
+        // one interval. Only defer a second rectangle when an earlier skip
+        // paid for its command and both rectangles fit in the pixel budget.
+        if (precise && need_b && !a.channels && (b.channels & ~reads) && spare_copy) {
+            Rect requested{}, other{};
+            for (u32 i = 0; i < channels.size(); ++i) {
+                auto& region = (reads & (1u << i)) ? requested : other;
+                region = FeedbackCopy::Bounds(region, channels[i]);
+            }
+            const auto spatial = FeedbackCopy::Both(b.first, b.second);
+            if (FeedbackCopy::Area(requested) &&
+                FeedbackCopy::Area(requested) + FeedbackCopy::Area(other) <= spatial.Pixels()) {
+                pending = {other, b.channels & ~reads};
+                spare_copy = false;
+                return FeedbackCopy::Single(requested);
+            }
+        }
         if (need_a && need_b) {
+            spare_copy |= split;
             return FeedbackCopy::Both(a.bounds, b.bounds);
         }
         if (!need_a && !need_b) {
@@ -132,6 +172,8 @@ public:
             const u64 separate = FeedbackCopy::Area(a.bounds) + FeedbackCopy::Area(b.bounds);
             if (FeedbackCopy::Area(box) <= separate) {
                 pending = {box, a.channels | b.channels};
+                // An empty request (e.g. another sampler of this draw) earns no credit.
+                spare_copy |= split && a.channels && b.channels;
                 return {};
             }
             // Two distant patches. Retain the larger and repair the smaller.
@@ -149,6 +191,7 @@ public:
         pending = other;
         for (u32 i = 0; i < copy.count; ++i) {
             if (Contains(copy.regions[i], other.bounds)) {
+                spare_copy |= split && other.channels;
                 pending = {};
                 break;
             }
@@ -193,6 +236,9 @@ private:
     u64 tick{};
     Batch current{};
     Batch pending{};
+    std::array<Rect, 4> lanes{};
+    bool track_lanes{};
+    bool spare_copy{};
 };
 
 } // namespace Vulkan

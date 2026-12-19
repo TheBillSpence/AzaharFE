@@ -259,7 +259,21 @@ static void UpdateSettings() {
 }
 
 #ifdef IOS
+static void SnapshotAOT() {
+    auto& native = Core::AOT::session;
+    AZFlight::Mark(AZFlight::AotEntries, native.Count());
+    AZFlight::Mark(AZFlight::AotCalls, native.calls);
+    AZFlight::Mark(AZFlight::AotTicks, native.ticks);
+    AZFlight::Mark(AZFlight::AotFallbackTicks, native.fallback);
+    AZFlight::Mark(AZFlight::AotMisses, native.misses);
+    AZFlight::Mark(AZFlight::AotStale, native.Stale());
+    AZFlight::Mark(AZFlight::CpuStart, native.Stale() ? AZFlight::BundleRejected :
+                    native.ticks ? AZFlight::BundleRunning : AZFlight::BundleReady);
+}
+
 static void ReportAOT(bool final = false) {
+    if (final)
+        SnapshotAOT();
     char line[256];
     auto& native = Core::AOT::session;
     native.Report(line, sizeof(line));
@@ -287,14 +301,7 @@ void retro_run() {
 #ifdef IOS
     auto& native = Core::AOT::session;
     if (native.HasPack()) {
-        AZFlight::Mark(AZFlight::AotEntries, native.Count());
-        AZFlight::Mark(AZFlight::AotCalls, native.calls);
-        AZFlight::Mark(AZFlight::AotTicks, native.ticks);
-        AZFlight::Mark(AZFlight::AotFallbackTicks, native.fallback);
-        AZFlight::Mark(AZFlight::AotMisses, native.misses);
-        AZFlight::Mark(AZFlight::AotStale, native.Stale());
-        AZFlight::Mark(AZFlight::CpuStart, native.Stale() ? AZFlight::BundleRejected :
-                        native.ticks ? AZFlight::BundleRunning : AZFlight::BundleReady);
+        SnapshotAOT();
         if (++native.frames == 2 || native.frames % 300 == 0)
             ReportAOT();
     }

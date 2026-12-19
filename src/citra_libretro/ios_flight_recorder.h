@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version.
 #pragma once
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 namespace AZFlight {
@@ -54,13 +55,44 @@ enum Slot : unsigned {
     AotFallbackTicks,
     AotMisses,
     AotStale,
+    // v6. Live waits, warmup and the latest complete renderer profile window.
+    PressureTick,
+    PressureStage,
+    PressureStartNs,
+    PressureLastUs,
+    PressureMaxUs,
+    GpuSampleUs,
+    PipelineStartNs,
+    PipelineLastUs,
+    PipelineMaxUs,
+    WarmReady,
+    WarmTotal,
+    CacheRebuiltMask,
+    WindowFrames,
+    WindowUs,
+    Scale,
+    ManagedPasses,
+    ClearPasses,
+    BlitPasses,
+    ScreenPasses,
+    PartialFolded,
+    FeedbackCopies,
+    FeedbackPixels,
+    ControlPixels,
+    ActualPixels,
+    PipelinesBuilt,
+    PipelineWaitUs,
+    SubmissionWaitUs,
+    CompletionWaitUs,
     Count
 };
 constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
 constexpr std::uint64_t AllocationVersion = 0x415a464c00000002ULL;
 constexpr std::uint64_t CoreVersion = 0x415a464c00000003ULL;
 constexpr std::uint64_t GpuVersion = 0x415a464c00000004ULL;
-constexpr std::uint64_t Version = 0x415a464c00000005ULL;
+constexpr std::uint64_t NativeVersion = 0x415a464c00000005ULL;
+constexpr std::uint64_t Version = 0x415a464c00000006ULL;
+constexpr std::size_t NativeBytesV5 = PressureTick * sizeof(std::uint64_t);
 constexpr std::size_t GpuBytesV4 = CpuStart * sizeof(std::uint64_t);
 enum CpuChoice : unsigned {
     Opening, CheckDebugger, WaitDebugger, ProbeMappings, JitReady,
@@ -78,6 +110,14 @@ constexpr std::size_t LegacyBytes = AllocationBytes * sizeof(std::uint64_t);
 struct Record {
     alignas(8) std::uint64_t slots[Count];
 };
+constexpr bool ValidRecord(std::uint64_t version, std::size_t bytes) {
+    return (version == Version && bytes == sizeof(Record)) ||
+           (version == NativeVersion && bytes == NativeBytesV5) ||
+           (version == GpuVersion && bytes == GpuBytesV4) ||
+           (version == CoreVersion && bytes == CoreBytesV3) ||
+           (version == AllocationVersion && bytes == AllocationBytesV2) ||
+           (version == LegacyVersion && bytes == LegacyBytes);
+}
 static_assert(__atomic_always_lock_free(sizeof(std::uint64_t), nullptr));
 inline void Put(Record* r, Slot slot, std::uint64_t value) {
     if (r)
@@ -107,6 +147,20 @@ inline void RegisterCore(Record* record) {
 }
 inline void Mark(Slot slot, std::uint64_t value) {
     Put(core_record.load(std::memory_order_relaxed), slot, value);
+}
+
+inline std::uint64_t ClockNs() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(
+        std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+// One writer per wait type. Leave the start time intact on a parked worker.
+inline void FinishWait(Slot start, Slot last, Slot peak, std::uint64_t elapsed_ns) {
+    auto* r = core_record.load(std::memory_order_relaxed);
+    const auto us = elapsed_ns / 1000;
+    Put(r, last, us);
+    if (us > Get(r, peak))
+        Put(r, peak, us);
+    Put(r, start, 0);
 }
 
 // Scope restores its caller's stage, including nested scheduler calls. Each

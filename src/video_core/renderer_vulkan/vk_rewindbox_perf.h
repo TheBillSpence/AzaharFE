@@ -21,6 +21,10 @@ namespace Vulkan::RewindBoxPerf {
 /// frontend copies the lines carrying "[rb-perf]" into its session journal, so a device test
 /// shows where the time of a frame goes at a high internal resolution.
 struct Counters {
+    u64 gate_wait_ns{};   ///< portion of submission backpressure before the worker submits
+    u64 screen_passes{};  ///< composition passes, including unpaired screens
+    u64 partial_held{};   ///< bounded clears eligible to join the next pass
+    u64 partial_folded{}; ///< partial attachment clears folded into an existing guest pass
     u64 compiled_runs{};
     u64 replayed_writes{};
     u64 screen_pairs{};

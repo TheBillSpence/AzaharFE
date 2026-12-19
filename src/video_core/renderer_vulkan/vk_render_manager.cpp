@@ -103,7 +103,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
     pass_first_right = draw_right;
     pass_first_top = draw_top;
     if (!deferred_clears.empty() && BeginRenderingWithClears(framebuffer, new_pass, stencil)) {
-        RewindBoxPerf::NoteRenderArea(render_area.extent.width, render_area.extent.height);
+        RewindBoxPerf::NoteRenderArea(trim_width ? trim_width : render_area.extent.width,
+                                      trim_width ? trim_height : render_area.extent.height);
         return;
     }
     // RewindBox: begin on the extent the draws of this framebuffer and rectangle reached before.
@@ -290,6 +291,9 @@ bool RenderManager::BeginRenderingWithClears(const Framebuffer* framebuffer,
     vk::PipelineStageFlags dst_stages{};
     u32 clear_mask = 0;
     u32 num_barriers = 0;
+    std::array<vk::ClearAttachment, 2> partial{};
+    std::array<vk::ClearRect, 2> rects{};
+    u32 num_partial = 0;
     u32 attachment = 0;
     for (u32 i = 0; i < 2; i++) {
         if (!images[i]) {
@@ -297,14 +301,25 @@ bool RenderManager::BeginRenderingWithClears(const Framebuffer* framebuffer,
         }
         const auto it = std::find_if(deferred_clears.begin(), deferred_clears.end(),
                                      [&](const DeferredClear& clear) {
-                                         return clear.image == images[i] &&
+                                         return (!clear.partial_command || !stencil.virtual_plane) &&
+                                                clear.image == images[i] &&
                                                 clear.aspect == aspects[i] &&
                                                 clear.width == width && clear.height == height;
                                      });
         if (it != deferred_clears.end()) {
             const bool is_color = i == 0;
-            clear_mask |= 1u << i;
-            clears[attachment] = it->value;
+            if (it->partial_command) {
+                // Load the original attachment, preserving every pixel outside this rect.
+                partial[num_partial] = vk::ClearAttachment{
+                    .aspectMask = it->aspect, .colorAttachment = 0, .clearValue = it->value,
+                };
+                rects[num_partial++] = vk::ClearRect{
+                    .rect = it->rect, .baseArrayLayer = 0, .layerCount = 1,
+                };
+            } else {
+                clear_mask |= 1u << i;
+                clears[attachment] = it->value;
+            }
             // What the clear's own barrier did, towards the attachment instead of a transfer.
             barriers[num_barriers++] = vk::ImageMemoryBarrier{
                 .srcAccessMask = it->src_access,
@@ -333,7 +348,7 @@ bool RenderManager::BeginRenderingWithClears(const Framebuffer* framebuffer,
         }
         attachment++;
     }
-    if (clear_mask == 0) {
+    if (clear_mask == 0 && num_partial == 0) {
         return false;
     }
     if (deferred_clears.empty()) {
@@ -355,11 +370,39 @@ bool RenderManager::BeginRenderingWithClears(const Framebuffer* framebuffer,
             : GetRenderpassWithClears(framebuffer->Format(VideoCore::SurfaceType::Color),
                                       framebuffer->Format(VideoCore::SurfaceType::DepthStencil),
                                       clear_mask);
+    // Preserve the existing trimmed pass optimization on repeated partial
+    // clears. The attachment clear itself must also fit the selected extent.
+    RenderPass begin = new_pass;
+    if (num_partial && !clear_mask && pass_first_right && pass_first_top) {
+        for (const auto& entry : trim_history) {
+            if (entry.framebuffer != new_pass.framebuffer || entry.area != new_pass.render_area ||
+                entry.first_right != pass_first_right || entry.first_top != pass_first_top)
+                continue;
+            u32 w = std::max(entry.width, pass_first_right);
+            u32 h = std::max(entry.height, pass_first_top);
+            for (u32 i = 0; i < num_partial; ++i) {
+                const auto& rect = rects[i].rect;
+                w = std::max(w, static_cast<u32>(rect.offset.x) + rect.extent.width);
+                h = std::max(h, static_cast<u32>(rect.offset.y) + rect.extent.height);
+            }
+            if (w <= width && h <= height && (w < width || h < height)) {
+                if (const auto trimmed = framebuffer->Trimmed(w, h)) {
+                    begin.framebuffer = trimmed;
+                    begin.render_area.extent = vk::Extent2D{w, h};
+                    trim_width = w;
+                    trim_height = h;
+                    ++RewindBoxPerf::counters.trimmed;
+                    RewindBoxPerf::counters.trim_pixels += u64{width} * height - u64{w} * h;
+                }
+            }
+            break;
+        }
+    }
     // Clears left for other images are recorded first, by the before-record callback (from the
     // prologue's Record, so they stay ahead of it).
     RecordPrologue();
-    scheduler.Record([render_pass, info = new_pass, clears, barriers, num_barriers, src_stages,
-                      dst_stages](vk::CommandBuffer cmdbuf) {
+    scheduler.Record([render_pass, info = begin, clears, barriers, num_barriers, src_stages,
+                      dst_stages, partial, rects, num_partial](vk::CommandBuffer cmdbuf) {
         cmdbuf.pipelineBarrier(src_stages, dst_stages, vk::DependencyFlagBits::eByRegion, 0,
                                nullptr, 0, nullptr, num_barriers, barriers.data());
         const vk::RenderPassBeginInfo renderpass_begin_info = {
@@ -370,7 +413,10 @@ bool RenderManager::BeginRenderingWithClears(const Framebuffer* framebuffer,
             .pClearValues = clears.data(),
         };
         cmdbuf.beginRenderPass(renderpass_begin_info, vk::SubpassContents::eInline);
+        for (u32 i = 0; i < num_partial; ++i)
+            cmdbuf.clearAttachments(1, &partial[i], 1, &rects[i]);
     });
+    RewindBoxPerf::counters.partial_folded += num_partial;
 
     // Later draws continue it as the framebuffer's own render pass (compatible: only the load
     // operations differ).
@@ -425,6 +471,13 @@ void RenderManager::DeferClear(const DeferredClear& clear) {
 }
 
 void RenderManager::RecordDeferredClear(const DeferredClear& clear) {
+    if (clear.partial_command) {
+        ++RewindBoxPerf::counters.partial;
+        scheduler.RecordIndependent([command = clear.partial_command](vk::CommandBuffer cmdbuf) {
+            command(cmdbuf);
+        });
+        return;
+    }
     // As TextureRuntime::ClearTexture recorded it before. No render pass is open while clears
     // are held back, and this is the first command touching the image since the clear was asked.
     scheduler.RecordIndependent([clear](vk::CommandBuffer cmdbuf) {

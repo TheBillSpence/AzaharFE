@@ -463,7 +463,6 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
 
 void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
                                                 const VideoCore::TextureClear& clear) {
-    RewindBoxPerf::counters.partial++;
     const bool is_color = surface.type != VideoCore::SurfaceType::Depth &&
                           surface.type != VideoCore::SurfaceType::DepthStencil;
 
@@ -486,8 +485,7 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
     // RewindBox: the render pass begins and ends in this command; held clears of other images
     // keep waiting.
     ResolveClears({&surface});
-    scheduler.RecordIndependent([params, is_color, clear, render_pass,
-                                 framebuffer](vk::CommandBuffer cmdbuf) {
+    auto record_clear = [params, is_color, clear, render_pass, framebuffer](vk::CommandBuffer cmdbuf) {
         const vk::AccessFlags access_flag =
             is_color ? vk::AccessFlagBits::eColorAttachmentRead |
                            vk::AccessFlagBits::eColorAttachmentWrite
@@ -551,7 +549,39 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
 
         cmdbuf.pipelineBarrier(pipeline_flags, params.pipeline_flags,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
-    });
+    };
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Run a bounded clear at the start of the next compatible pass. ResolveClears
+    // above drains any earlier writes to this image. A nonmatching use still
+    // executes the original independent command, including both barriers.
+    const auto& r = clear.texture_rect;
+    if (fold_partial && instance.GetVendorID() == 0x106B && surface.GetSampleCount() == 1 &&
+        !surface.IsCustom() && !surface.is_storage && surface.levels == 1 &&
+        surface.texture_type != VideoCore::TextureType::CubeMap &&
+        surface.pixel_format != PixelFormat::D24S8 && !surface.stencil_virtual &&
+        clear.texture_level == 0 && clear.texture_layer == 0 &&
+        r.left < r.right && r.bottom < r.top && r.right <= surface.GetScaledWidth() &&
+        r.top <= surface.GetScaledHeight()) {
+        renderpass_cache.DeferClear(DeferredClear{
+            .image = params.src_image,
+            .aspect = params.aspect,
+            .pipeline_flags = params.pipeline_flags,
+            .src_access = params.src_access,
+            .value = MakeClearValue(clear.value),
+            .width = surface.GetScaledWidth(),
+            .height = surface.GetScaledHeight(),
+            .rect = vk::Rect2D{
+                .offset = {static_cast<s32>(r.left), static_cast<s32>(r.bottom)},
+                .extent = {r.GetWidth(), r.GetHeight()},
+            },
+            .partial_command = std::move(record_clear),
+        });
+        ++RewindBoxPerf::counters.partial_held;
+        return;
+    }
+#endif
+    ++RewindBoxPerf::counters.partial;
+    scheduler.RecordIndependent(std::move(record_clear));
 }
 
 void TextureRuntime::NoteTransferSplit(const Surface& source) {
@@ -1157,7 +1187,7 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     // still holds only the clear value. The same Vulkan format encodes that value as the same
     // bits in the destination, which a copy or a nearest blit of it would write there.
     const DeferredClear* const held = renderpass_cache.FindDeferredClear(source.Image());
-    if (held == nullptr || held->aspect != vk::ImageAspectFlagBits::eColor ||
+    if (held == nullptr || held->partial_command || held->aspect != vk::ImageAspectFlagBits::eColor ||
         held->width != source.GetScaledWidth() || held->height != source.GetScaledHeight()) {
         return false;
     }
