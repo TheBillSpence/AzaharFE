@@ -12,7 +12,7 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert len(set(z.namelist())) == len(z.namelist())
     for name in z.namelist():
         assert name.startswith("Payload/") and ".." not in name.split("/")
-        assert "AZNative." not in name and not name.lower().endswith((".cci", ".3ds", ".cxi"))
+        assert "AZNative." not in name and "AZNative-" not in name and not name.lower().endswith((".cci", ".3ds", ".cxi"))
     manifest = json.loads(z.read(app + "AZBuildIdentity.json"))
     info = plistlib.loads(z.read(app + "Info.plist"))
     number = manifest["build"]
@@ -26,6 +26,11 @@ with zipfile.ZipFile(sys.argv[1]) as z:
     assert b"AOT27 status=" in core
     if int(number) >= 90:
         assert b"AOT27 hints1=" in core
+    if int(number) >= 95:
+        frontend = z.read(app + info["CFBundleExecutable"])
+        for marker in (b"azahar_ios_jit_promote", b"AzaharAOTIndexed", b"AZNative-"):
+            assert marker in frontend and marker in core, marker
+        assert b"FLIGHT27 v8 gameID=" in frontend
     if int(number) == 91:
         frontend = z.read(app + info["CFBundleExecutable"])
         assert manifest["commit"] == "d49fe40efa94e58fb6067aed0a7b2d1d87860711"

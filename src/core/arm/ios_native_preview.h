@@ -10,7 +10,7 @@
 #include <mutex>
 #include <utility>
 #include <vector>
-#include "citra_libretro/ios_game_profile.h"
+#include "../../citra_libretro/ios_game_profile.h"
 #include "dynarmic/ios_leaf_plan.h"
 #include "ios_memory_plan.h"
 

@@ -77,6 +77,8 @@ jobs:
           ./portable/AzaharFE-Native-Builder.exe "test base.ipa" indirect.cci guided.ipa fixture-log.txt
           if ($LASTEXITCODE -ne 0) { throw "guided build failed" }
           python3 tools/ios-aot/fixture.py guided.ipa
+          if ($LASTEXITCODE -ne 0) { throw "Guided package check failed" }
+          python3 tools/ios-aot/multi.py "test base.ipa"
       # [check-ipa=RUN_NUMBER_ID] additionally tests a real unsigned base.
       # Only a generated fixture is used. Never upload the packaged IPA.
       - name: Download the selected base IPA for a packaging test
@@ -105,6 +107,8 @@ jobs:
           ./portable/AzaharFE-Native-Builder.exe --bundled mixed.cci first.ipa
           if ($LASTEXITCODE -ne 0) { throw "First build failed" }
           python3 tools/ios-aot/fixture.py first.ipa $base
+          if ($LASTEXITCODE -ne 0) { throw "Legacy update check failed" }
+          if ([int]$revision -ge 95) { python3 tools/ios-aot/multi.py $base }
       - uses: actions/upload-artifact@v4
         if: runner.os == 'Windows'
         with:

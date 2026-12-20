@@ -67,7 +67,7 @@ Path("fixture-log.txt").write_text(
     f"0.100 AOT27 hints1={title+1:016X}.{fingerprint:016X} 00100010/80\n"
     f"0.200 AOT27 hints1={title:016X}.{fingerprint+1:016X} 00100014/90\n")
 with zipfile.ZipFile("test base.ipa", "w") as ipa:
-    ipa.writestr("Payload/AzaharIOS.app/Frameworks/azahar_libretro.dylib", bytes(65534) + b"AOT27 status=")
+    ipa.writestr("Payload/AzaharIOS.app/Frameworks/azahar_libretro.dylib", bytes(65534) + b"AOT27 status= AzaharAOTIndexed")
     ipa.writestr("Payload/AzaharIOS.app/Info.plist", b"fixture")
 if len(sys.argv) > 1:
     with zipfile.ZipFile(sys.argv[1]) as z:
