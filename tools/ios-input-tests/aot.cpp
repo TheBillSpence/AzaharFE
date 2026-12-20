@@ -18,7 +18,8 @@ int main(int argc, char** argv) {
     assert(argc == 2);
     Memory memory;
     uint8_t text[8196]{};
-    uint8_t* pages[] = {nullptr, text, text + 4096, text + 8192};
+    uint8_t ram[4096]{};
+    uint8_t* pages[] = {nullptr, text, text + 4096, text + 8192, nullptr, ram};
     constexpr uint64_t title = 0x00040000abcdef00ULL;
     assert(!strcmp(session.Open(argv[1], title + 1, 4096, text, sizeof(text)), "wrong-title"));
     assert(!session.HasPack());
@@ -32,6 +33,31 @@ int main(int argc, char** argv) {
     assert(session.Find(0x3000) == session.Find(0x1000) && !session.Find(0x3004));
     assert(session.Active(pages) && !session.Active(text));
     uint32_t regs[16]{}, vfp[64]{}, fpscr = 0xf00, flags = 0xb80a0010;
+    struct Timer {
+        uint64_t now = 0xfffffffe;
+        void AddTicks(uint32_t delta) { now += delta; }
+        uint64_t GetTicks() { return now; }
+    } timer;
+    assert(!session.ReadClock(0x28, timer, regs));
+    session.accelerated = true;
+    assert(!session.ReadClock(0x128, timer, regs));
+    assert(session.ReadClock(0x28, timer, regs));
+    assert(regs[0] == 338 && regs[1] == 1 && session.clock_calls == 1);
+    Context c{};
+    c.user = &memory;
+    c.read_pages = c.write_pages = pages;
+    auto& host = Bridge<Memory>::host;
+    host.write32(&c, 0x5ffc, 0x44332211);
+    assert(host.read32(&c, 0x5ffc) == 0x44332211);
+    assert(host.read16(&c, 0x5ffe) == 0x4433 && host.read8(&c, 0x5fff) == 0x44);
+    host.write32(&c, 0x5fff, 42);
+    assert(host.read32(&c, 0x5fff) == 42 && host.read8(&c, 0x4000) == 42);
+    host.write16(&c, 0x1000, 15);
+    assert(text[0] == 0 && memory.value == 15);
+    pages[5] = nullptr;
+    assert(host.read32(&c, 0x5ffc) == 15);
+    assert(session.direct_reads == 3 && session.direct_writes == 1);
+    memory.value = regs[0] = regs[1] = 0;
     regs[15] = 4096;
     auto run = [&](int b) {
         return Execute(memory, pages, regs, flags, vfp, fpscr, 41, b);
@@ -73,7 +99,9 @@ int main(int argc, char** argv) {
     assert(!run(20).cycles && !session.Active(pages));
     session.ReportHints(true, collect);
     assert(hints.empty());
+    assert(!session.ReadClock(0x28, timer, regs));
     session.Reset();
+    assert(!session.accelerated && !session.clock_calls && !session.direct_reads);
     session.ReportHints(true, collect);
     assert(hints.empty());
 

@@ -114,7 +114,7 @@ static NSURL *AZSupportURL(BOOL *live) {
         return @[@"AzaharJITPreset", @"AzaharCompactStartup", @"AzaharGameTuning", @"citra_graphics_api", @"citra_resolution_factor",
                  @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
                  @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache", @"AzaharChannelReuse",
-                 @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview", @"AzaharFrameReuse"];
+                 @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativeMode", @"AzaharNativePreview", @"AzaharFrameReuse"];
     return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharWaitForJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharVulkanReadback", @"AzaharPresentation"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
@@ -277,6 +277,7 @@ static NSURL *AZSupportURL(BOOL *live) {
                 [key isEqual:@"AzaharShaderPrecompile"] ? @"On: finish building previously cached Vulkan pipelines before gameplay, with a progress bar. Off: load the shader cache but build pipelines on demand. Requires Vulkan and the shader disk cache. New shaders still compile during gameplay. Reopen the game to apply." :
                 [key isEqual:@"AzaharFrameCompiler"] ? @"On by default. Compile repeated 3DS graphics commands and draw both screens together in compatible Vulkan layouts. Reopen the game to apply." :
                 [key isEqual:@"AzaharNativeLeaves"] ? @"On by default. Combine short arithmetic functions into fewer native instructions when CPU JIT is active. Reopen the game to apply." :
+                [key isEqual:@"AzaharNativeMode"] ? @"Automatic speeds up mapped memory, dispatch and clock reads with a matching library. For Snake Eater, the two Metal tests also need game profiles and split async Metal. Smoothing blends frames and can add blur or latency. Compatibility uses the previous bundled CPU path. Reopen to apply." :
                 [key isEqual:@"AzaharAOT"] ? @"Uses the matching ARM64 game library built into your IPA. Other titles keep their CPU settings. Turn off and reopen to compare performance." :
                 [key isEqual:@"AzaharNativePreview"] ? @"Experimental. Scan Snake Eater 3D for short arithmetic and memory routines. Keep Native game functions on for JIT. Detailed profiling counts memory routine executions and adds overhead. Reopen to apply." :
                 [key isEqual:@"AzaharFrameReuse"] ? @"Experimental. Keep the previous result of unchanged Vulkan texture and screen transfers. Turn off if graphics appear stale. Reopen the game to apply." :

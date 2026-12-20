@@ -9,6 +9,12 @@ int main() {
     @autoreleasepool {
         NSURL *game = [NSURL fileURLWithPath:@"/Ocarina.3ds"];
         AZResetGameOptions(game);
+        AZSetValue(@"AzaharNativeMode", nil, nil);
+        assert([AZLaunchOptions(game)[@"AzaharNativeMode"] isEqual:@"auto"]);
+        AZSetValue(@"AzaharNativeMode", @"smooth", game);
+        assert([AZLaunchOptions(game)[@"AzaharNativeMode"] isEqual:@"smooth"]);
+        assert([AZLaunchOptions(nil)[@"AzaharNativeMode"] isEqual:@"auto"]);
+        AZSetValue(@"AzaharNativeMode", nil, game);
         [NSUserDefaults.standardUserDefaults removeObjectForKey:@"AzaharPresentation"];
         for (NSString *key in @[@"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharVulkanShaderOptimize"]) {
             AZSetValue(key, nil, nil);
@@ -56,6 +62,7 @@ int main() {
         assert([retry[@"AzaharHalfRGB"] isEqual:@"off"]);
         assert([retry[@"AzaharNativePreview"] isEqual:@"off"]);
         assert([retry[@"AzaharAOT"] isEqual:@"off"]);
+        assert([retry[@"AzaharNativeMode"] isEqual:@"compat"]);
         assert([retry[@"AzaharWaitForJIT"] isEqual:@"off"]);
         assert([normal[@"citra_resolution_factor"] isEqual:@"4"]);
         assert([normal[@"AzaharFrameCompiler"] isEqual:@"on"]);

@@ -84,6 +84,23 @@ enum Slot : unsigned {
     PipelineWaitUs,
     SubmissionWaitUs,
     CompletionWaitUs,
+    // v7. Guest work and display-only frames have separate counters.
+    NativeAcceleration,
+    NativeClock,
+    NativeReads,
+    NativeWrites,
+    NativeRescues,
+    CompositeMode,
+    CompositeStage,
+    CompositeReal,
+    CompositeExtra,
+    CompositeDropped,
+    CompositeFallback,
+    CompositeShader,
+    CompositeWaitUs,
+    CompositeDrawUs,
+    CompositePeakUs,
+    CompositeLeases,
     Count
 };
 constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
@@ -91,7 +108,9 @@ constexpr std::uint64_t AllocationVersion = 0x415a464c00000002ULL;
 constexpr std::uint64_t CoreVersion = 0x415a464c00000003ULL;
 constexpr std::uint64_t GpuVersion = 0x415a464c00000004ULL;
 constexpr std::uint64_t NativeVersion = 0x415a464c00000005ULL;
-constexpr std::uint64_t Version = 0x415a464c00000006ULL;
+constexpr std::uint64_t RendererVersion = 0x415a464c00000006ULL;
+constexpr std::uint64_t Version = 0x415a464c00000007ULL;
+constexpr std::size_t RendererBytesV6 = NativeAcceleration * sizeof(std::uint64_t);
 constexpr std::size_t NativeBytesV5 = PressureTick * sizeof(std::uint64_t);
 constexpr std::size_t GpuBytesV4 = CpuStart * sizeof(std::uint64_t);
 enum CpuChoice : unsigned {
@@ -112,6 +131,7 @@ struct Record {
 };
 constexpr bool ValidRecord(std::uint64_t version, std::size_t bytes) {
     return (version == Version && bytes == sizeof(Record)) ||
+           (version == RendererVersion && bytes == RendererBytesV6) ||
            (version == NativeVersion && bytes == NativeBytesV5) ||
            (version == GpuVersion && bytes == GpuBytesV4) ||
            (version == CoreVersion && bytes == CoreBytesV3) ||

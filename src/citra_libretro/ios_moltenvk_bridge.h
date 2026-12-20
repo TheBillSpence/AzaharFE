@@ -18,6 +18,11 @@ __attribute__((visibility("default"))) void azahar_ios_vk_set_metal_layer(void* 
 __attribute__((visibility("default"))) void azahar_ios_vk_set_async_present(bool enabled);
 // Select separate ordered render/blit submits before device initialization.
 __attribute__((visibility("default"))) void azahar_ios_vk_set_split_present(bool enabled);
+// Mode 1 uses native Metal. Mode 2 adds temporal midpoints.
+__attribute__((visibility("default"))) void azahar_ios_vk_native_mode(unsigned mode);
+unsigned azahar_ios_vk_output_count();
+bool azahar_ios_vk_can_export();
+void azahar_ios_vk_drain_compositor();
 // Lifecycle-only atomic flag; do not acquire new drawables while suspended.
 __attribute__((visibility("default"))) void azahar_ios_vk_set_presentation_suspended(
     bool suspended);

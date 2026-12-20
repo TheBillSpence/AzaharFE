@@ -30,6 +30,9 @@
 #endif
 
 #include <vk_mem_alloc.h>
+#if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+#include <vulkan/vulkan_metal.h>
+#endif
 
 #if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
 extern "C" bool azahar_ios_vk_gpu_status(std::uint64_t* values, std::size_t count) {
@@ -86,6 +89,12 @@ static const struct retro_hw_render_interface_vulkan* vulkan_intf;
 static VkDevice negotiated_device = VK_NULL_HANDLE;
 static std::vector<std::string> negotiated_extensions;
 static bool negotiated_float16 = false;
+#if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+extern "C" bool azahar_ios_vk_can_export() {
+    return std::find(negotiated_extensions.begin(), negotiated_extensions.end(),
+                     VK_EXT_METAL_OBJECTS_EXTENSION_NAME) != negotiated_extensions.end();
+}
+#endif
 
 namespace LibRetro {
 
@@ -159,6 +168,9 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     if (surface &&
         !AddExtensionIfAvailable(enabled_exts, available_exts, VK_KHR_SWAPCHAIN_EXTENSION_NAME))
         return false;
+#if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    AddExtensionIfAvailable(enabled_exts, available_exts, VK_EXT_METAL_OBJECTS_EXTENSION_NAME);
+#endif
     AddExtensionIfAvailable(enabled_exts, available_exts, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
     AddExtensionIfAvailable(enabled_exts, available_exts,
                             VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME);
@@ -359,6 +371,7 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     negotiated_extensions.clear();
     for (const char* name : enabled_exts) {
         if (!strcmp(name, VK_KHR_SWAPCHAIN_EXTENSION_NAME) ||
+            !strcmp(name, "VK_EXT_metal_objects") ||
             !strcmp(name, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME) ||
             !strcmp(name, VK_EXT_SHADER_STENCIL_EXPORT_EXTENSION_NAME) ||
             !strcmp(name, VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME) ||
@@ -639,7 +652,7 @@ void PresentWindow::AllocateOutputTexture(u32 width, u32 height, vk::Image& imag
                                           vk::ImageViewCreateInfo& view_info) {
     const vk::Device device = instance.GetDevice();
     // Create output image with LibRetro requirements
-    const vk::ImageCreateInfo image_info = {
+    vk::ImageCreateInfo image_info = {
         .imageType = vk::ImageType::e2D,
         .format = output_format,
         .extent = {width, height, 1},
@@ -655,6 +668,13 @@ void PresentWindow::AllocateOutputTexture(u32 width, u32 height, vk::Image& imag
         .initialLayout = vk::ImageLayout::eUndefined,
     };
 
+#if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    VkExportMetalObjectCreateInfoEXT export_info{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
+    if (azahar_ios_vk_output_count() > 2) {
+        export_info.exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT;
+        image_info.pNext = &export_info;
+    }
+#endif
     // Create image with VMA - using budget-aware allocation like standalone version
     VmaAllocationCreateInfo alloc_info = {};
     alloc_info.usage = VMA_MEMORY_USAGE_AUTO_PREFER_DEVICE;
@@ -774,7 +794,11 @@ vk::RenderPass PresentWindow::CreateRenderpass() {
 
 void PresentWindow::CreateFrameResources() {
     const vk::Device device = instance.GetDevice();
-    const u32 frame_count = 2; // Double buffering for LibRetro
+#if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    const u32 frame_count = azahar_ios_vk_output_count();
+#else
+    const u32 frame_count = 2;
+#endif
 
     // Destroy existing frames
     DestroyFrameResources();
@@ -799,7 +823,7 @@ void PresentWindow::CreateFrameResources() {
         frame.image_view = output_image_view;
         frame.allocation = {}; // Slot zero is owned by the shared output fields.
 #if defined(IOS) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
-        // The owned bridge rotates two slots with independent render targets.
+        // The owned bridge rotates slots with independent render targets.
         if (i != 0) {
             vk::ImageViewCreateInfo view_info{};
             AllocateOutputTexture(output_width, output_height, frame.image, frame.image_view,
@@ -826,6 +850,9 @@ void PresentWindow::CreateFrameResources() {
 }
 
 void PresentWindow::DestroyFrameResources() {
+#if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    azahar_ios_vk_drain_compositor();
+#endif
     if (frame_pool.empty()) {
         return;
     }

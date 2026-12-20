@@ -187,6 +187,8 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
             const char* result = native.Open(Core::AOT::BundledLibrary(), program_id,
                 codeset->entrypoint, code.data(), bytes <= code.size() ? bytes : 0);
             bind_native = native.HasPack();
+            native.accelerated = bind_native &&
+                LibRetro::FetchVariable("AzaharNativeMode", "auto") != "compat";
             AZFlight::Mark(AZFlight::CpuStart, bind_native ? AZFlight::BundleReady : AZFlight::BundleRejected);
             AZFlight::Mark(AZFlight::AotEntries, native.Count());
             char line[160];

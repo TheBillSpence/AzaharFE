@@ -50,6 +50,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
     if (fd < 0) return nil;
     struct stat info = {};
     if (fstat(fd, &info) != 0 || (info.st_size != static_cast<off_t>(sizeof(AZFlight::Record)) &&
+        info.st_size != static_cast<off_t>(AZFlight::RendererBytesV6) &&
         info.st_size != static_cast<off_t>(AZFlight::NativeBytesV5) &&
         info.st_size != static_cast<off_t>(AZFlight::GpuBytesV4) &&
         info.st_size != static_cast<off_t>(AZFlight::LegacyBytes) &&
@@ -122,7 +123,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
             (unsigned long long)Get(r, AotTicks), (unsigned long long)Get(r, AotFallbackTicks),
             (unsigned long long)Get(r, AotMisses), (unsigned long long)Get(r, AotStale)];
     }
-    if (result && version == Version) {
+    if (result && version >= RendererVersion) {
         const auto value = [r](AZFlight::Slot slot) {
             return static_cast<unsigned long long>(AZFlight::Get(r, slot));
         };
@@ -145,6 +146,17 @@ static NSString *AZDescribeFlight(NSURL *url) {
             value(AZFlight::FeedbackCopies), value(AZFlight::FeedbackPixels), value(AZFlight::ControlPixels),
             value(AZFlight::ActualPixels), value(AZFlight::PipelinesBuilt), value(AZFlight::PipelineWaitUs),
             value(AZFlight::SubmissionWaitUs), value(AZFlight::CompletionWaitUs)];
+    }
+    if (result && version == Version) {
+        const auto n = [r](AZFlight::Slot s) { return static_cast<unsigned long long>(AZFlight::Get(r, s)); };
+        result = [result stringByAppendingFormat:
+            @"\nFLIGHT27 v7 accelerated=%llu clockCalls=%llu directReads=%llu directWrites=%llu cacheRescues=%llu"
+             "\nFLIGHT27 v7 compositeMode=%llu stage=%llu real=%llu extra=%llu dropped=%llu fallback=%llu shader=%llu"
+             "\nFLIGHT27 v7 fenceUs=%llu drawUs=%llu peakUs=%llu leases=%llu",
+            n(NativeAcceleration), n(NativeClock), n(NativeReads), n(NativeWrites), n(NativeRescues),
+            n(CompositeMode), n(CompositeStage), n(CompositeReal), n(CompositeExtra), n(CompositeDropped),
+            n(CompositeFallback), n(CompositeShader), n(CompositeWaitUs), n(CompositeDrawUs),
+            n(CompositePeakUs), n(CompositeLeases)];
     }
     munmap(mapping, bytes);
     return result;
@@ -435,6 +447,7 @@ static std::atomic<bool> sJITProbeFailed{false};
     unsigned _readbackPending;
     decltype(&azahar_ios_vk_set_metal_layer) _vkSetMetalLayer;
     decltype(&azahar_ios_vk_set_async_present) _vkSetAsyncPresent;
+    decltype(&azahar_ios_vk_native_mode) _vkNativeMode;
     decltype(&azahar_ios_vk_set_split_present) _vkSetSplitPresent;
     decltype(&azahar_ios_vk_separate_present_queue) _vkSeparatePresentQueue;
     decltype(&azahar_ios_vk_present_frame) _vkPresentFrame;
@@ -701,6 +714,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     _vkRequested = false;
     _readbackFailures = 0;
     _vkStart = nullptr;
+    _vkNativeMode = nullptr;
     _vkGetInterface = nullptr;
     _vkReadback = nullptr;
     _vkReadbackFrame = nullptr;
@@ -822,6 +836,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     options[@"AzaharShaderJIT"] = @"off";
     options[@"AzaharJITPreset"] = @"off";
     options[@"AzaharAOTSelected"] = @"on";
+    options[@"AzaharAOTTitle"] = expected;
     @synchronized (self) { _gameOptions = [options copy]; }
     self.experimentalJITEnabled = NO;
     _jitPending.store(false);
@@ -959,7 +974,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         if (_flightCoreRegister) _flightCoreRegister(_flight.record);
                         if (_flightJitRegister) _flightJitRegister(_flight.record);
                         if (_flightMetalRegister) _flightMetalRegister(_flight.record);
-                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=6", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
+                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=7", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
                         [self runGameAtURL:url];
                     } else if (!_stopping.load()) {
                         NSString *message = loadError.localizedDescription ?: @"Unable to load core.";
@@ -1251,6 +1266,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             dlsym(_libraryHandle, "azahar_ios_vk_set_metal_layer"));
         _vkSetAsyncPresent = reinterpret_cast<decltype(_vkSetAsyncPresent)>(
             dlsym(_libraryHandle, "azahar_ios_vk_set_async_present"));
+        _vkNativeMode = reinterpret_cast<decltype(_vkNativeMode)>(
+            dlsym(_libraryHandle, "azahar_ios_vk_native_mode"));
         _vkSetSplitPresent = reinterpret_cast<decltype(_vkSetSplitPresent)>(
             dlsym(_libraryHandle, "azahar_ios_vk_set_split_present"));
         _vkSeparatePresentQueue = reinterpret_cast<decltype(_vkSeparatePresentQueue)>(
@@ -1492,6 +1509,19 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         }
         if (_vkSetAsyncPresent) _vkSetAsyncPresent(asynchronous);
         if (_vkSetSplitPresent) _vkSetSplitPresent(asynchronous && split);
+        if (_vkNativeMode) {
+            NSDictionary *runtime = self.launchOptions;
+            NSString *mode = runtime[@"AzaharNativeMode"];
+            const bool eligible = !_recoveringBoot && _metalActive && split && asynchronous &&
+                [runtime[@"AzaharAOTSelected"] isEqual:@"on"] &&
+                [runtime[@"AzaharGameTuning"] isEqual:@"on"] &&
+                [runtime[@"AzaharAOTTitle"] isEqual:@"0004000000081E00"];
+            const unsigned requested = !eligible ? 0 : [mode isEqual:@"smooth"] ? 2 :
+                [mode isEqual:@"metal_native"] ? 1 : 0;
+            _vkNativeMode(requested);
+            [self writeDiagnostic:[NSString stringWithFormat:
+                @"AOT27 mode=%@ eligible=%d compositor_requested=%u", mode, eligible, requested]];
+        }
         if (_metalActive) _vkSetMetalLayer((__bridge void *)self.metalLayer);
         if (_vkSuspendPresentation) _vkSuspendPresentation(_paused.load());
         if (!_vkStart(_vkNegotiation)) return NO;
@@ -2198,7 +2228,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     _lastSurfaceHeight = surfaceHeight;
                     _lastRequestedSurface = size;
                     [self writeDiagnostic:[NSString stringWithFormat:
-                        @"Metal resolution: core %ux%u; requested drawable %.0fx%.0f px; actual swapchain %ux%u px; status %d",
+                        @"Metal resolution: core %ux%u; requested drawable %.0fx%.0f px; actual surface %ux%u px; status %d",
                         width, height, size.width, size.height, surfaceWidth, surfaceHeight, result]];
                 }
             }

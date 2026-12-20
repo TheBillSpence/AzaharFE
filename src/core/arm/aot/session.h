@@ -40,7 +40,7 @@ class Session {
         uint32_t key{};
         Code fn{};
     };
-    std::array<Slot, 4096> cache{};
+    std::array<Slot, 4096> cache{}, second{};
     const Entry* entries{};
     void* library{};
     uint32_t base{}, size{}, count{};
@@ -58,6 +58,21 @@ class Session {
 
 public:
     const void* table{};
+    bool accelerated{};
+    uint64_t clock_calls{}, direct_reads{}, direct_writes{}, cache_rescues{};
+    // Matches SVC 0x28, including its service charge. The CPU has already
+    // retired the native block. This call cannot change threads or handles.
+    template <typename Timer>
+    bool ReadClock(uint32_t number, Timer& timer, uint32_t* regs) {
+        if (number != 0x28 || !accelerated || rejected || !table)
+            return false;
+        timer.AddTicks(340);
+        const uint64_t t = timer.GetTicks();
+        regs[0] = uint32_t(t);
+        regs[1] = uint32_t(t >> 32);
+        ++clock_calls;
+        return true;
+    }
     uint64_t calls{}, ticks{}, fallback{}, misses{}, services{}, unsupported{}, frames{};
 
     void Reset() {
@@ -70,7 +85,10 @@ public:
         base = size = count = 0;
         rejected = false;
         calls = ticks = fallback = misses = services = unsupported = frames = 0;
+        accelerated = false;
+        clock_calls = direct_reads = direct_writes = cache_rescues = 0;
         cache.fill({});
+        second.fill({});
         buckets.clear();
         profile.Reset();
         title_id = fingerprint = 0;
@@ -171,9 +189,20 @@ public:
     Code Find(uint32_t address) {
         if (!InText(address))
             return nullptr;
-        auto& slot = cache[(address * 0x9e3779b1u) >> 20];
+        const auto bin = (address * 0x9e3779b1u) >> 20;
+        auto& slot = cache[bin];
         if (slot.key == address)
             return slot.fn;
+        // Cache negative lookups too. Alternating branches that hash to
+        // the same slot should not both pay for a table search each time.
+        if (accelerated) {
+            if (second[bin].key == address) {
+                std::swap(second[bin], slot);
+                ++cache_rescues;
+                return slot.fn;
+            }
+            second[bin] = slot;
+        }
         const auto page = (address - base) >> 12;
         const auto* first = entries + (buckets.empty() ? 0 : buckets[page]);
         const auto* end = entries + (buckets.empty() ? count : buckets[page + 1]);
@@ -245,13 +274,43 @@ inline uintptr_t StackLimit() {
 template <typename Memory>
 struct Bridge {
     static Memory& Mem(Context* ctx) { return *static_cast<Memory*>(ctx->user); }
+    // Mirror the generated ABI's ordinary page fast path for accesses
+    // routed through the host. Device, tracked and split accesses must
+    // still reach the memory subsystem. Never cache a page across calls.
+    template <typename T>
+    static uint8_t* Direct(uint8_t* const* pages, uint32_t addr) {
+        if (!session.accelerated || !pages || (addr & (sizeof(T) - 1)) ||
+            (addr & 4095) > 4096 - sizeof(T))
+            return nullptr;
+        auto* page = pages[addr >> 12];
+        return page ? page + (addr & 4095) : nullptr;
+    }
+    template <typename T>
+    static T Read(Context* c, uint32_t a) {
+        if (const auto* ptr = Direct<T>(c->read_pages, a)) {
+            T v;
+            std::memcpy(&v, ptr, sizeof(v));
+            ++session.direct_reads;
+            return v;
+        }
+        if constexpr (sizeof(T) == 1) return Mem(c).Read8(a);
+        if constexpr (sizeof(T) == 2) return Mem(c).Read16(a);
+        return Mem(c).Read32(a);
+    }
+    template <typename T>
+    static void Write(Context* c, uint32_t a, T v) {
+        if (auto* ptr = Direct<T>(c->write_pages, a); ptr && !session.InText(a)) {
+            std::memcpy(ptr, &v, sizeof(v));
+            ++session.direct_writes;
+            return;
+        }
+        if constexpr (sizeof(T) == 1) Mem(c).Write8(a, v);
+        else if constexpr (sizeof(T) == 2) Mem(c).Write16(a, v);
+        else Mem(c).Write32(a, v);
+    }
     static inline const Host host{
-        [](Context* c, uint32_t a) -> uint8_t { return Mem(c).Read8(a); },
-        [](Context* c, uint32_t a) -> uint16_t { return Mem(c).Read16(a); },
-        [](Context* c, uint32_t a) -> uint32_t { return Mem(c).Read32(a); },
-        [](Context* c, uint32_t a, uint8_t v) { Mem(c).Write8(a, v); },
-        [](Context* c, uint32_t a, uint16_t v) { Mem(c).Write16(a, v); },
-        [](Context* c, uint32_t a, uint32_t v) { Mem(c).Write32(a, v); },
+        Read<uint8_t>, Read<uint16_t>, Read<uint32_t>,
+        Write<uint8_t>, Write<uint16_t>, Write<uint32_t>,
         [](Context* c, uint32_t address, uint32_t) {
             // Unwind before executing the unsupported instruction. The caller
             // must run a fallback block here, even when this PC has an entry.

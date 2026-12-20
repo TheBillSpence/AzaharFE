@@ -107,7 +107,8 @@ void ARM_FastInterp::Run() {
                 if (result.cycles)
                     timer->AddTicks(result.cycles);
                 if (result.call) {
-                    svc_context_->CallSVC(result.svc & 0xffu);
+                    if (!AOT::session.ReadClock(result.svc, *timer, state_.regs.data()))
+                        svc_context_->CallSVC(result.svc & 0xffu);
                     continue;
                 }
                 if (!result.interpret || halted_ || timer->GetDowncount() <= 0)

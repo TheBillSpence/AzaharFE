@@ -90,6 +90,34 @@ if(AZAHAR_IOS_MOLTENVK_BRIDGE)
   target_compile_definitions(citra_libretro PRIVATE AZAHAR_IOS_MOLTENVK_BRIDGE)
   target_compile_definitions(citra_libretro_common PRIVATE AZAHAR_IOS_MOLTENVK_BRIDGE)
   target_sources(citra_libretro PRIVATE ios_moltenvk_bridge.cpp ios_moltenvk_bridge.h)
+  if(IOS AND APPLE)
+    # Keep the Objective-C runtime out of the Vulkan bridge translation unit.
+    set_source_files_properties(ios_native_metal.mm PROPERTIES LANGUAGE CXX
+        COMPILE_FLAGS "-x objective-c++ -fobjc-arc -fblocks")
+    target_sources(citra_libretro PRIVATE ios_native_metal.mm)
+    target_link_libraries(citra_libretro PRIVATE "-framework Metal" "-framework QuartzCore")
+    target_include_directories(citra_libretro PRIVATE "${CMAKE_CURRENT_BINARY_DIR}")
+    set(shader "${CMAKE_CURRENT_SOURCE_DIR}/ios_composite.metal")
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${shader}")
+    set(out "${CMAKE_CURRENT_BINARY_DIR}/ios_composite")
+    file(READ "${shader}" msl)
+    file(WRITE "${out}.inc" "static const char az_source[] = R\"AZMSL(${msl})AZMSL\";\n")
+    execute_process(COMMAND xcrun -sdk iphoneos metal -std=ios-metal2.3 -c "${shader}"
+                    -o "${out}.air" RESULT_VARIABLE result)
+    if("${result}" STREQUAL "0")
+      execute_process(COMMAND xcrun -sdk iphoneos metallib "${out}.air" -o "${out}.metallib"
+                      RESULT_VARIABLE result)
+    endif()
+    if("${result}" STREQUAL "0")
+      file(READ "${out}.metallib" bytes HEX)
+      string(REGEX REPLACE "(..)" "0x\\1," bytes "${bytes}")
+      file(APPEND "${out}.inc" "#define AZ_HAS_METALLIB 1\nstatic const unsigned char az_bytes[] = {${bytes}};\n")
+      message(STATUS "Embedded iOS Metal compositor library")
+    else()
+      file(APPEND "${out}.inc" "#define AZ_HAS_METALLIB 0\n")
+      message(WARNING "Metal compiler unavailable. Using the on-device compiler at startup.")
+    endif()
+  endif()
 endif()
 
 if(IOS)
@@ -118,7 +146,7 @@ if (CMAKE_SYSTEM_NAME STREQUAL "Darwin" OR
           "_azahar_ios_vk_readback\n_azahar_ios_vk_readback_frame\n_azahar_ios_vk_readback_failed\n"
           "_azahar_ios_vk_drain_readback\n_azahar_ios_vk_shutdown\n"
           "_azahar_ios_vk_game_loaded\n_azahar_ios_vk_set_metal_layer\n"
-          "_azahar_ios_vk_present_frame\n_azahar_ios_vk_present_extent\n_azahar_ios_vk_present_stage\n_azahar_ios_vk_set_async_present\n_azahar_ios_vk_set_split_present\n_azahar_ios_vk_separate_present_queue\n_azahar_ios_vk_take_present_stats\n_azahar_ios_vk_presented_count\n_azahar_ios_vk_set_presentation_suspended\n_azahar_ios_vk_shader_status\n_azahar_ios_vk_gpu_status\n_azahar_ios_vk_set_flight\n")
+          "_azahar_ios_vk_present_frame\n_azahar_ios_vk_present_extent\n_azahar_ios_vk_present_stage\n_azahar_ios_vk_set_async_present\n_azahar_ios_vk_set_split_present\n_azahar_ios_vk_separate_present_queue\n_azahar_ios_vk_take_present_stats\n_azahar_ios_vk_presented_count\n_azahar_ios_vk_set_presentation_suspended\n_azahar_ios_vk_shader_status\n_azahar_ios_vk_gpu_status\n_azahar_ios_vk_set_flight\n_azahar_ios_vk_native_mode\n")
     endif()
   endif()
   target_link_libraries(citra_libretro PRIVATE "-Wl,-exported_symbols_list,${LIBRETRO_EXPORTS_FILE}")

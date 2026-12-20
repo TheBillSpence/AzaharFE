@@ -21,6 +21,8 @@
 #include <vulkan/vulkan.h>
 #if defined(__APPLE__)
 #include <vulkan/vulkan_metal.h>
+#include "citra_libretro/ios_native_metal.h"
+#include "core/arm/aot/session.h"
 #endif
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_frame_health.h"
@@ -165,6 +167,215 @@ struct Context {
 #endif
 } state;
 
+#if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+// The scheduler issues an ordered fence after Vulkan has submitted a frame.
+// A private worker waits for the fence, composites directly from the Metal
+// backing texture, and returns that image to the render pool on completion.
+// Only the producer adds leases. No driver calls under the handoff mutex.
+struct Compositor {
+    unsigned mode{}, count{2}, source{}, held{}, pending{}, history{NativeMetal::None};
+    unsigned head{}, ready{}, timeouts{};
+    bool stop{};
+    std::atomic<unsigned> epoch{}, failed{}, width{}, height{};
+    uint64_t real{}, extra{}, peak{};
+    std::atomic<uint64_t> dropped{};
+    PFN_vkExportMetalObjectsEXT export_metal{};
+    NativeMetal::Pacer pacer{};
+    std::array<NativeMetal::Frame, NativeMetal::Slots> frames{};
+    std::array<unsigned, NativeMetal::Slots> queue{};
+    std::mutex mutex;
+    std::condition_variable cv;
+    std::thread worker;
+
+    static void Log(AZFlight::Slot key, uint64_t value) {
+        AZFlight::Put(flight_record.load(std::memory_order_relaxed), key, value);
+    }
+    void Fail(unsigned reason) {
+        unsigned empty = 0;
+        if (failed.compare_exchange_strong(empty, reason))
+            Log(AZFlight::CompositeFallback, reason);
+    }
+    void Drop() { Log(AZFlight::CompositeDropped, ++dropped); }
+
+    void Work() {
+        std::unique_lock lock{mutex};
+        while (true) {
+            cv.wait(lock, [&] { return ready || stop; });
+            if (!ready && stop) return;
+            const unsigned slot = queue[head];
+            head = (head + 1) % NativeMetal::Slots;
+            --ready;
+            auto& frame = frames[slot];
+            lock.unlock();
+            Log(AZFlight::CompositeStage, 2);
+            const auto before = AZFlight::ClockNs();
+            if (vkWaitForFences(state.device, 1, &state.present_slots[slot].fence,
+                                VK_TRUE, GPU::WaitNanoseconds) != VK_SUCCESS) {
+                GPU::FailAndPark(GPU::Failure::FenceWait);
+            }
+            const auto start = AZFlight::ClockNs();
+            Log(AZFlight::CompositeWaitUs, (start - before) / 1000);
+            lock.lock();
+            const bool backlog = pending > 1;
+            lock.unlock();
+            bool keep = false;
+            if (!failed.load() && !presentation_suspended.load() && frame.epoch == epoch.load()) {
+                Log(AZFlight::CompositeStage, 3);
+                const auto* prev = history == NativeMetal::None ? nullptr : &frames[history];
+                const bool blend = mode == 2 && pacer.Midpoint(frame, prev, backlog);
+                bool added = false;
+                unsigned w{}, h{};
+                const auto result = NativeMetal::Render(frame, blend ? prev : nullptr, added, w, h);
+                const auto cost = (AZFlight::ClockNs() - start) / 1000;
+                Log(AZFlight::CompositeDrawUs, cost);
+                peak = std::max<uint64_t>(peak, cost);
+                Log(AZFlight::CompositePeakUs, peak);
+                if (added) Log(AZFlight::CompositeExtra, ++extra);
+                if (result == NativeMetal::Ok) {
+                    width.store(w);
+                    height.store(h);
+                    timeouts = 0;
+                    keep = mode == 2 && frame.epoch == epoch.load();
+                    Log(AZFlight::CompositeReal, ++real);
+                    accepted_presentations.fetch_add(1, std::memory_order_release);
+                } else {
+                    Drop();
+                    if (result != NativeMetal::Drawable || ++timeouts >= 3) Fail(result);
+                }
+            } else {
+                Drop();
+            }
+            lock.lock();
+            if (history != NativeMetal::None) held &= ~(1u << history);
+            history = keep ? slot : NativeMetal::None;
+            if (!keep) held &= ~(1u << slot);
+            --pending;
+            Log(AZFlight::CompositeLeases, held);
+            Log(AZFlight::CompositeStage, pending ? 1 : 0);
+            cv.notify_all();
+        }
+    }
+
+    void Start() {
+        if (!mode || !state.surface || !state.split_present || !state.async_present) return;
+        Log(AZFlight::CompositeMode, mode);
+        export_metal = reinterpret_cast<PFN_vkExportMetalObjectsEXT>(
+            vkGetDeviceProcAddr(state.device, "vkExportMetalObjectsEXT"));
+        if (!azahar_ios_vk_can_export() || !export_metal) {
+            Fail(NativeMetal::NoExport);
+            return;
+        }
+        const auto shader = NativeMetal::Open(state.metal_layer);
+        Log(AZFlight::CompositeShader, shader);
+        if (!shader) {
+            Fail(NativeMetal::NoPipeline);
+            return;
+        }
+        try {
+            worker = std::thread([this] { Work(); });
+        } catch (...) {
+            NativeMetal::Close();
+            Fail(NativeMetal::NoQueue);
+            return;
+        }
+        count = mode == 2 ? 4 : 3;
+        static_assert(NativeMetal::Slots <= LibRetro::IOSGame::BlitSlots);
+    }
+
+    bool Drain(bool close) {
+        if (!worker.joinable()) return true;
+        std::unique_lock lock{mutex};
+        if (!cv.wait_for(lock, GPU::WaitLimit, [&] { return !pending; })) return false;
+        history = NativeMetal::None;
+        held = 0;
+        pacer = {};
+        frames = {};
+        Log(AZFlight::CompositeLeases, 0);
+        if (close) {
+            stop = true;
+            cv.notify_all();
+            lock.unlock();
+            worker.join();
+            NativeMetal::Close();
+        }
+        return true;
+    }
+    void Shutdown() {
+        if (!Drain(true)) GPU::FailAndPark(GPU::Failure::WorkerDrain);
+        stop = false;
+        mode = head = ready = source = timeouts = 0;
+        count = 2;
+        real = extra = peak = 0;
+        dropped.store(0);
+        failed.store(0);
+        width.store(0);
+        height.store(0);
+        export_metal = nullptr;
+    }
+    unsigned Choose(unsigned start) {
+        if (!worker.joinable()) return start;
+        std::lock_guard lock{mutex};
+        return NativeMetal::Next(start, held, count);
+    }
+
+    void Submitted(unsigned slot) {
+        const VkFence fence = state.present_slots[slot].fence;
+        {
+            GPUQueueGuard lock{state.queue_mutex};
+            if (vkResetFences(state.device, 1, &fence) != VK_SUCCESS ||
+                vkQueueSubmit(state.queue, 0, nullptr, fence) != VK_SUCCESS)
+                GPU::FailAndPark(GPU::Failure::QueueSubmit);
+        }
+        std::lock_guard lock{mutex};
+        queue[(head + ready) % NativeMetal::Slots] = slot;
+        ++ready;
+        cv.notify_one();
+    }
+
+    // -1 selects the existing split presenter for this and later frames.
+    int Try(unsigned w, unsigned h, const float* rects, unsigned n) {
+        if (!worker.joinable()) return -1;
+        const auto& cpu = Core::AOT::session;
+        if (!cpu.accelerated || !cpu.table || cpu.Stale() || !cpu.HasPack() ||
+            !present_scheduler || !defer_present)
+            Fail(NativeMetal::InvalidPack);
+        if (!failed.load()) {
+            std::unique_lock lock{mutex};
+            if (!NativeMetal::CanPin(source, held, count)) {
+                Drop();
+                return 0;
+            }
+            lock.unlock();
+            VkExportMetalTextureInfoEXT texture{VK_STRUCTURE_TYPE_EXPORT_METAL_TEXTURE_INFO_EXT};
+            texture.image = state.image;
+            texture.plane = VK_IMAGE_ASPECT_COLOR_BIT;
+            VkExportMetalObjectsInfoEXT info{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECTS_INFO_EXT};
+            info.pNext = &texture;
+            export_metal(state.device, &info);
+            if (!texture.mtlTexture) {
+                Fail(NativeMetal::NoTexture);
+            } else {
+                auto& frame = frames[source];
+                frame = {texture.mtlTexture, AZFlight::ClockNs(), epoch.load(), w, h, n};
+                std::copy_n(rects, n * 8, frame.rect.begin());
+                lock.lock();
+                held |= 1u << source;
+                if (!pending++) Log(AZFlight::CompositeStage, 1);
+                Log(AZFlight::CompositeLeases, held);
+                lock.unlock();
+                ++present_stats.scheduled;
+                azahar_ios_vk_schedule_present(present_scheduler,
+                    [](void* p, void*, unsigned i) { static_cast<Compositor*>(p)->Submitted(i); },
+                    this, nullptr, source);
+                return 1;
+            }
+        }
+        if (!Drain(true)) GPU::FailAndPark(GPU::Failure::WorkerDrain);
+        return -1;
+    }
+} compositor;
+#endif
+
 bool HasInstanceExtension(const char* name) {
     std::uint32_t count = 0;
     if (vkEnumerateInstanceExtensionProperties(nullptr, &count, nullptr) != VK_SUCCESS)
@@ -192,7 +403,8 @@ void SetImage(void*, const retro_vulkan_image* image, unsigned num_semaphores, c
     state.image_layout = image->image_layout;
     state.image_format = image->create_info.format;
 #if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
-    source_sync_index ^= 1u;
+    compositor.source = source_sync_index;
+    source_sync_index = (source_sync_index + 1) % compositor.count;
 #endif
 }
 
@@ -205,12 +417,15 @@ void UnlockQueue(void*) {
 }
 
 std::uint32_t GetSyncIndex(void*) {
+#if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    source_sync_index = compositor.Choose(source_sync_index);
+#endif
     return source_sync_index;
 }
 
 std::uint32_t GetSyncMask(void*) {
 #if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
-    return 3;
+    return (1u << compositor.count) - 1u;
 #else
     return 1;
 #endif
@@ -757,6 +972,20 @@ extern "C" void azahar_ios_vk_set_async_present(bool enabled) {
 #endif
 }
 
+#if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+extern "C" void azahar_ios_vk_native_mode(unsigned mode) {
+    if (!state.device) compositor.mode = mode <= 2 ? mode : 0;
+}
+
+extern "C" unsigned azahar_ios_vk_output_count() {
+    return compositor.count;
+}
+
+extern "C" void azahar_ios_vk_drain_compositor() {
+    if (!compositor.Drain(false)) GPU::FailAndPark(GPU::Failure::WorkerDrain);
+}
+#endif
+
 extern "C" void azahar_ios_vk_set_split_present(bool enabled) {
 #if defined(__APPLE__)
     if (!state.instance)
@@ -770,6 +999,9 @@ extern "C" void azahar_ios_vk_set_presentation_suspended(bool suspended) {
 #if defined(__APPLE__)
     // Safe even while a driver call is blocked. Do not lock or touch Vulkan here.
     presentation_suspended.store(suspended, std::memory_order_release);
+#ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
+    if (suspended) compositor.epoch.fetch_add(1);
+#endif
 #else
     (void)suspended;
 #endif
@@ -902,6 +1134,9 @@ extern "C" bool azahar_ios_vk_start(const void* opaque_negotiation) {
             state.surface = VK_NULL_HANDLE;
         }
     }
+#endif
+#if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
+    compositor.Start();
 #endif
     auto& intf = state.interface;
     intf.interface_type = RETRO_HW_RENDER_INTERFACE_VULKAN;
@@ -1072,6 +1307,10 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
     if (!state.surface || !state.device || !state.image || state.device_failed || !rectangles ||
         !width || !height || !count || count > 2 || !drawable_width || !drawable_height)
         return -1;
+#ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
+    const auto native = compositor.Try(drawable_width, drawable_height, rectangles, count);
+    if (native >= 0) return native;
+#endif
     Context::PresentSlot* slot = nullptr;
     uint32_t index = 0;
     bool resize = !state.swapchain || state.rebuild_surface ||
@@ -1381,6 +1620,13 @@ extern "C" void azahar_ios_vk_present_extent(unsigned* width, unsigned* height) 
     if (height)
         *height = 0;
 #if defined(__APPLE__)
+#ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
+    if (compositor.worker.joinable()) {
+        if (width) *width = compositor.width.load();
+        if (height) *height = compositor.height.load();
+        return;
+    }
+#endif
     if (width)
         *width = state.extent.width;
     if (height)
@@ -1417,6 +1663,9 @@ extern "C" bool azahar_ios_vk_drain_readback() {
     // submissions. Keep the layer alive until every acquired image is safe.
     presentation_suspended.store(true, std::memory_order_release);
     present_stage.store(20, std::memory_order_relaxed);
+#ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
+    if (!compositor.Drain(false)) return false;
+#endif
     if (!StopAsyncWorker())
         return false;
     for (auto& slot : state.present_slots) {
@@ -1454,6 +1703,9 @@ extern "C" void azahar_ios_vk_shutdown() {
 #if defined(__APPLE__)
     presentation_suspended.store(true, std::memory_order_release);
     present_stage.store(20, std::memory_order_relaxed);
+#ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
+    compositor.Shutdown();
+#endif
     // A blocked driver call must never outlive its core, swapchain or layer.
     while (!StopAsyncWorker())
         std::this_thread::sleep_for(std::chrono::milliseconds(10));

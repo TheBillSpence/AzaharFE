@@ -6,7 +6,7 @@ NSArray<NSString *> *AZOptionKeys(void) {
              @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
              @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
              @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharChannelReuse",
-             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview", @"AzaharFrameReuse",
+             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativeMode", @"AzaharNativePreview", @"AzaharFrameReuse",
              @"AzaharVulkanReadback", @"AzaharPresentation",
              @"AzaharLandscapeLayout", @"AzaharTouchSize", @"AzaharDisplayAspect", @"AzaharHideControls", @"AzaharControlOpacity"];
 }
@@ -32,6 +32,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharChannelReuse":@"Vulkan channel reuse",
              @"AzaharFrameCompiler":@"Frame compilation",
              @"AzaharNativeLeaves":@"Native game functions",
+             @"AzaharNativeMode":@"Native runtime",
              @"AzaharAOT":@"Bundled native code",
              @"AzaharNativePreview":@"Snake Eater native preview",
              @"AzaharFrameReuse":@"Cross-frame reuse",
@@ -41,6 +42,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharHideControls":@"Hide controls with controller", @"AzaharControlOpacity":@"Control opacity"}[key];
 }
 NSArray<NSString *> *AZChoices(NSString *key) {
+    if ([key isEqual:@"AzaharNativeMode"]) return @[@"auto", @"metal_native", @"smooth", @"compat"];
     if ([key isEqual:@"AzaharAOT"] || [key isEqual:@"AzaharGameTuning"] || [key isEqual:@"AzaharCompactStartup"]) return @[@"on", @"off"];
     if ([key isEqual:@"AzaharJITPreset"]) return @[@"combined", @"off", @"custom"];
     if ([key isEqual:@"AzaharExperimentalJIT"] || [key isEqual:@"AzaharWaitForJIT"]) return @[@"off", @"on"];
@@ -70,6 +72,9 @@ NSArray<NSString *> *AZChoices(NSString *key) {
     return @[@"Top", @"Bottom"];
 }
 NSString *AZChoiceTitle(NSString *key, NSString *v) {
+    if ([key isEqual:@"AzaharNativeMode"])
+        return @{@"auto":@"Automatic", @"metal_native":@"Native Metal (test)",
+                 @"smooth":@"Native Metal + smoothing (test)", @"compat":@"Compatibility"}[v] ?: v;
     if ([key isEqual:@"AzaharJITPreset"] && [v isEqual:@"off"])
         return @"FastInterp (no JIT)";
     if ([key isEqual:@"AzaharExperimentalJIT"] && [v isEqual:@"off"])
@@ -151,6 +156,7 @@ NSDictionary<NSString *, NSString *> *AZRecoveryOptions(
         ![@[@"opening", @"jit", @"core", @"vulkan", @"first-frame", @"playing"]
             containsObject:stage ?: @""]) return options;
     NSMutableDictionary *values = [options mutableCopy];
+    values[@"AzaharNativeMode"] = @"compat";
     values[@"citra_resolution_factor"] = @"1";
     if ([@[@"vulkan", @"first-frame", @"playing"] containsObject:stage] &&
         [@[@"metal_split", @"metal"] containsObject:options[@"AzaharPresentation"] ?: @""])

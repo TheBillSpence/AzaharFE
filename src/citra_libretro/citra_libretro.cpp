@@ -262,6 +262,11 @@ static void UpdateSettings() {
 static void SnapshotAOT() {
     auto& native = Core::AOT::session;
     AZFlight::Mark(AZFlight::AotEntries, native.Count());
+    AZFlight::Mark(AZFlight::NativeAcceleration, native.accelerated && !native.Stale());
+    AZFlight::Mark(AZFlight::NativeClock, native.clock_calls);
+    AZFlight::Mark(AZFlight::NativeReads, native.direct_reads);
+    AZFlight::Mark(AZFlight::NativeWrites, native.direct_writes);
+    AZFlight::Mark(AZFlight::NativeRescues, native.cache_rescues);
     AZFlight::Mark(AZFlight::AotCalls, native.calls);
     AZFlight::Mark(AZFlight::AotTicks, native.ticks);
     AZFlight::Mark(AZFlight::AotFallbackTicks, native.fallback);
@@ -277,6 +282,18 @@ static void ReportAOT(bool final = false) {
     char line[256];
     auto& native = Core::AOT::session;
     native.Report(line, sizeof(line));
+    LibRetro::DisplayMessage(line);
+    using namespace AZFlight;
+    const auto stat = [](AZFlight::Slot slot) {
+        return static_cast<unsigned long long>(Get(core_record.load(std::memory_order_relaxed), slot));
+    };
+    std::snprintf(line, sizeof(line), "AOT27 accelerated=%llu clockCalls=%llu directReads=%llu directWrites=%llu cacheRescues=%llu",
+                  stat(NativeAcceleration), stat(NativeClock), stat(NativeReads), stat(NativeWrites), stat(NativeRescues));
+    LibRetro::DisplayMessage(line);
+    std::snprintf(line, sizeof(line), "AOT27 compositeMode=%llu stage=%llu real=%llu extra=%llu dropped=%llu fallback=%llu shader=%llu fenceUs=%llu drawUs=%llu peakUs=%llu leases=%llu",
+                  stat(CompositeMode), stat(CompositeStage), stat(CompositeReal), stat(CompositeExtra),
+                  stat(CompositeDropped), stat(CompositeFallback), stat(CompositeShader),
+                  stat(CompositeWaitUs), stat(CompositeDrawUs), stat(CompositePeakUs), stat(CompositeLeases));
     LibRetro::DisplayMessage(line);
     if (final || native.frames == 300 || native.frames % 900 == 0)
         native.ReportHints(final, [](const char* hints) { LibRetro::DisplayMessage(hints); });
