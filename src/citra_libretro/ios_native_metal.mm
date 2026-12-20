@@ -75,7 +75,7 @@ unsigned Open(void* layer) {
             id<MTLLibrary> library = nil;
 #if AZ_HAS_METALLIB
             dispatch_data_t data = dispatch_data_create(az_bytes, sizeof(az_bytes),
-                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), DISPATCH_DATA_DESTRUCTOR_NONE);
+                dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), DISPATCH_DATA_DESTRUCTOR_DEFAULT);
             library = [panel.device newLibraryWithData:data error:nullptr];
 #endif
             const unsigned kind = library ? 1 : 2;
