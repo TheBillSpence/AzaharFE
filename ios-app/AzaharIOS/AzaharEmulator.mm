@@ -645,8 +645,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 + (BOOL)shutdownDelayed {
     @synchronized (AzaharEmulator.class) {
-        return sCurrentEmulator && sCurrentEmulator->_stopping.load() &&
-            sCurrentEmulator->_shutdownDelayed.load();
+        AzaharEmulator *host = sCurrentEmulator;
+        return host && host->_stopping.load() && host->_shutdownDelayed.load();
     }
 }
 
