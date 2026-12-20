@@ -1,3 +1,6 @@
+> **Latest handoff · December 20, 2026**
+> [azaharFE 1.3.0, Build 98 and Flight v9](#release-130) are on the canonical branch. Publication was requested and is pending verification. Let long builds run in the background. The user explicitly asked to avoid prolonged GitHub Actions job inspections. Check for the release itself when needed. Earlier status notes are historical.
+
 > **Latest handoff · December 19, 2026**
 > [Build 96 and Flight v8](#build-96) passed the iPhone build, all 27 ARM64 JIT tests and Windows ten-title packaging tests. The nine additional profiles can use the optional Metal compositor and routine scanner. CPU JIT can start after delayed StikDebug permission. The latest device evidence is still Build 91. Earlier notes are historical.
 
@@ -1313,3 +1316,49 @@ Build 95's standalone ARM64 harness failed to resolve the new shared profile hea
 Optimized and sanitizer checks covered late polling and staged failures, routine validation, register and memory paths, renderer guards and recorder layouts. Simulated Metal workers with and without a library each ran 100,000 frame attempts across 100 sessions with seven failure paths. Viewer parser tests included real Build 90/91 data, synthetic v1 through v8 records, late JIT success and failure, malformed input and prior-session isolation.
 
 Windows packaging tests used original ARM sample programs with ten title IDs, including a first library plus nine new ones. They checked distinct install names, preserved app files and earlier libraries, and rejected mismatches and duplicates. The ARM64 host also executed generated sample code. These tests exercise selection and packaging. Gameplay for the nine additional titles still needs device verification.
+
+
+<a id="release-130"></a>
+
+## azaharFE 1.3.0 · Build 98 · December 20, 2026
+
+[Planned release page](https://github.com/TheBillSpence/AzaharFE/releases/tag/v1.3.0) · [Source](https://github.com/TheBillSpence/AzaharFE/commit/a9e136b1fb678384e128274d44402fb6146c624f) · [iPhone build and provenance](https://github.com/TheBillSpence/AzaharFE/actions/runs/50586863425)
+
+### Distribution
+
+The canonical SUPER-EXPERIMENTAL-DISPLAY branch now contains the Build 96 runtime and the 1.3.0 frontend. The older experiment branch is behind. Base future work on the canonical commit above. Keep the historical notes below intact. Use the existing repository publisher key and the verified release workflow. Never embed a private key or remove the warning from unverified builds.
+
+The distribution file is azaharFE.ipa. Its display name and bundle name are azaharFE. The original bundle ID com.thebillspence.azaharios.superexperimental is retained to support existing installations. The release workflow requires a signed publisher manifest and a verified GitHub attestation before publishing. The workflow was started and publication has not yet been confirmed. Apple code signing for installation is separate. Verify the original download before re-signing. Back up in-game saves before installation. The public app contains no cartridge files, private ARM64 game libraries, user states or diagnostics. The support checkout is disabled. The private Build 96 Snake Eater package is separate and should stay private.
+
+Use the azaharFE.ipa.sha256 file alongside the original IPA after publication. The separate repository-wide formatting check on the preceding merge reported legacy style differences.
+
+### User-facing changes
+
+- Tap States in landscape or the clock arrow in portrait for three local slots. Tap an empty slot to save. An occupied slot shows its date and offers load, overwrite and confirmed delete. State slots belong to the game ID, patched executable and app build. Normal saves remain separate. The transfer tool handles in-game saves. Do not count on save states transferring between builds.
+- Stop and Back now pause first and ask for confirmation. Keep playing restores input. Guest-initiated shutdown goes straight to cleanup. A completed stop returns immediately. If cleanup takes longer, the controller returns to the library after two seconds and the owner keeps the single-session lock until teardown completes. After five seconds the UI displays the restart guidance for a blocked driver. Never force-free a live GPU queue or detach an active JIT context.
+- The touchscreen controller uses a continuous directional pad with independent taps, round face buttons, pill triggers and stick feedback. The landscape deck reserves the lower-right screen before its first frame. Long game names no longer compete with toolbar actions. Import and Export stack on compact screens and with large text.
+- In Game Prep choose a title and tap Reset game settings. Restore app defaults changes only that title. Use universal settings removes its overrides. Cover art, states and game saves are unaffected. Existing user choices remain intact until explicitly reset. Default launch settings use Vulkan at 1×, split asynchronous Metal, game tuning, compact startup, automatic CPU and shader JIT with permission, FastInterp fallback, shader caching and precompilation. Debugger wait, detailed profiling and experimental rendering features remain optional.
+
+### Implementation notes
+
+Save and load requests execute between retro_run calls on the emulation thread under menu pause. The core drains pending asynchronous operations. The private State Slots directory lives under Application Support. The single-file envelope binds the title, patched code fingerprint, build, slot and length to a CST payload with a SHA-256 digest. Files are replaced atomically. The core independently checks game identity and source revision. Recreate the guest mappings during load and reacquire native execution only for a matching process. The app refuses excessive sizes and checks available memory. If core reinitialization fails after replacement starts, end the unsafe session.
+
+Audio shutdown starts on its own queue while the graphics worker drains. Stop wakes a sleeping presenter, prevents speculative new work, and uses a condition variable to wait for the worker's exit. Core and device cleanup still precede the next launch. A terminal GPU failure can require reopening the app.
+
+### Diagnostics and checks
+
+Flight v9 is 896 bytes. The offline AzaharFE-Flight-Viewer.html handles v1 through v9 and the corresponding text records. The prior offsets are unchanged.
+
+| Field | Meaning |
+| --- | --- |
+| stateAction, stateSlot | 0 none, 1 save, 2 load, 3 delete. Slots run from 1 to 3. |
+| stateResult | 0 none, 1 started, 2 core restore, 3 success, 4 failed |
+| stateBytes, stateFrame | Compressed core bytes and the frame when the request began |
+| stopPhase | 0 before teardown, 1 audio, 2 GPU drain, 3 unload, 4 deinit, 5 graphics shutdown, 6 worker joined, 7 library release, 8 finished |
+| stopMs, stopDelayed | Elapsed time in milliseconds and the delayed-cleanup flag |
+
+STATE27 and STOP27 log the operation, time, error code and stage. Use the existing guestJIT and lateStage fields to check execution. Build 97 was superseded before publication because Start could cover the landscape touchscreen. The next candidate moves Start and Select to the same side and reserves the lower-right touch area at every size.
+
+Verification included 32,516 controller layouts and 394,540 simulated corner-screen configurations, a Mac file round-trip and corruption test, isolation of per-game defaults, and simulated presentation shutdown cycles. A local harness exercised the production state buffer, compression and libretro staging code with synthetic memory across 40 round trips. It rejected corrupt, truncated, wrong-game and wrong-revision inputs. These tests do not exercise a full retail game on an iPhone. The final iPhone link, signature and release are still unconfirmed at the time of this entry. Avoid long polling loops for workflow jobs. The release pipeline handles publication on success.
+
+On a device, test an empty slot, a changed scene, restore, relaunch and load, and overwrite and delete. Repeat with JIT and FastInterp. Check audio, touch accuracy, Stop cancellation and relaunch after stopping at startup and during play. Record current and previous Flight files if a driver stalls. No new device FPS or stability claim follows from the automated tests.
