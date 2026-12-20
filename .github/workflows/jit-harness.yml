@@ -76,7 +76,16 @@ jobs:
           set -euo pipefail
           test "$(uname -m)" = aarch64
           sudo apt-get update
-          sudo apt-get install -y ninja-build libboost-dev
+          sudo apt-get install -y ninja-build libboost-dev glslang-tools
+      - name: Link normal and instanced Vulkan screen shaders
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          cd src/video_core/host_shaders
+          glslangValidator -V -l vulkan_present.vert vulkan_present.frag
+          glslangValidator -V -l -DAZAHAR_FRAME_PAIR=1 vulkan_present.vert vulkan_present.frag
+          spirv-val vert.spv
+          spirv-val frag.spv
       - name: Configure isolated Dynarmic host harness
         shell: bash
         run: |

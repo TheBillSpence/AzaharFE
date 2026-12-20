@@ -3,9 +3,12 @@
 // Refer to the LICENSE.txt file included.
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+#include <algorithm>
 #include <chrono>
+#include <utility>
 #include <thread>
 #include "citra_libretro/environment.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #endif
 #include "common/common_paths.h"
 #include "common/file_util.h"
@@ -47,6 +50,28 @@ namespace Vulkan {
 using namespace Pica::Shader::Generator;
 using namespace Pica::Shader;
 
+// A compiler exception on a background thread must not escape std::thread
+// or strand a pipeline waiting on the shader's completion condition.
+template <typename Job>
+static void QueueShader(Common::ThreadWorker& worker, Shader& shader, Job job) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    worker.QueueWork([&shader, job = std::move(job)]() mutable {
+        try {
+            job();
+        } catch (...) {
+            if (!shader.IsDone()) {
+                IOSGPU::Latch(IOSGPU::Failure::ShaderCompile);
+                shader.MarkDone(false);
+            } else {
+                LOG_WARNING(Render_Vulkan, "Failed to enqueue optional shader cache data");
+            }
+        }
+    });
+#else
+    worker.QueueWork(std::move(job));
+#endif
+}
+
 static bool CacheStopRequested(const std::atomic_bool& stop_loading) {
     if (stop_loading.load()) {
         return true;
@@ -82,20 +107,31 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
     if (!Settings::values.use_disk_shader_cache)
         return;
 
+    [[maybe_unused]] u32 rebuilt = 0;
     auto new_callback = MakeThrottledCallback(callback);
 
     if (!CacheStopRequested(stop_loading) && !InitVSCache(stop_loading, new_callback)) {
+        rebuilt |= 1u;
         RecreateCache(vs_cache, CacheFileType::VS_CACHE);
     }
     if (!CacheStopRequested(stop_loading) && !InitFSCache(stop_loading, new_callback)) {
+        rebuilt |= 2u;
         RecreateCache(fs_cache, CacheFileType::FS_CACHE);
     }
     if (!CacheStopRequested(stop_loading) && !InitGSCache(stop_loading, new_callback)) {
+        rebuilt |= 4u;
         RecreateCache(gs_cache, CacheFileType::GS_CACHE);
     }
     if (!CacheStopRequested(stop_loading) && !InitPLCache(stop_loading, new_callback)) {
+        rebuilt |= 8u;
         RecreateCache(pl_cache, CacheFileType::PL_CACHE);
     }
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    AZFlight::Mark(AZFlight::CacheRebuiltMask, rebuilt);
+    LOG_INFO(Render_Vulkan,
+             "[rb-perf] azahar disk_cache rebuild_mask={} vs=1 fs=2 gs=4 pl=8 descriptors={} stopped={}",
+             rebuilt, graphics_pipelines.size(), CacheStopRequested(stop_loading));
+#endif
 }
 
 std::optional<std::pair<u64, ShaderDiskCache::VertexProgram>>
@@ -144,7 +180,7 @@ ShaderDiskCache::UseProgrammableVertexShader(
 
             shader.program = std::move(program);
             const vk::Device device = parent.instance.GetDevice();
-            parent.shader_workers.QueueWork([device, &shader, this, spirv_id] {
+            QueueShader(parent.shader_workers, shader, [device, &shader, this, spirv_id] {
                 auto spirv = CompileGLSL(shader.program, vk::ShaderStageFlagBits::eVertex);
                 shader.program.clear();
                 shader.module = CompileSPV(spirv, device);
@@ -187,7 +223,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
     if (new_shader) {
         LOG_NEW_OBJECT(Render_Vulkan, "New FS config {:016X}", fs_config_hash);
 
-        parent.shader_workers.QueueWork([fs_config, user, this, &shader, fs_config_hash]() {
+        QueueShader(parent.shader_workers, shader, [fs_config, user, this, &shader, fs_config_hash]() {
             std::vector<u32> spirv;
             const bool use_spirv = parent.profile.vk_use_spirv_generator;
             if (use_spirv && !fs_config.UsesSpirvIncompatibleConfig()) {
@@ -242,7 +278,7 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
         if (new_shader) {
             LOG_NEW_OBJECT(Render_Vulkan, "New GS config {:016X}", gs_config_hash);
 
-            parent.shader_workers.QueueWork([gs_config, this, &shader, gs_config_hash]() {
+            QueueShader(parent.shader_workers, shader, [gs_config, this, &shader, gs_config_hash]() {
                 ExtraFixedGSConfig extra;
                 extra.use_clip_planes = parent.profile.has_clip_planes;
                 extra.separable_shader = true;
@@ -308,71 +344,67 @@ void ShaderDiskCache::PrecompileCachedPipelines(
     // Parse the entire disk cache before scheduling any builds: a malformed
     // entry must not destroy pipelines referenced by outstanding worker jobs.
     const std::size_t total = graphics_pipelines.size();
-    if (callback) {
+    const auto start = AZFlight::ClockNs();
+    AZFlight::Mark(AZFlight::WarmReady, 0);
+    AZFlight::Mark(AZFlight::WarmTotal, total);
+    if (callback)
         callback(VideoCore::LoadCallbackStage::Build, 0, total, "Pipeline precompile");
-    }
-    if (total == 0) {
-        return;
-    }
-    // Bound the amount of work queued ahead. Stop can abandon unstarted
-    // warmup work, but never destroy a pipeline with a live compiler task.
-    constexpr std::size_t batch_size = 8;
+
+    // Refill each available slot instead of waiting for the slowest pipeline
+    // in a batch. Never abandon a submitted compiler job on Stop.
+    const auto limit = std::clamp<std::size_t>(parent.num_worker_threads * 2, 1, 8);
     std::vector<GraphicsPipeline*> pending;
-    pending.reserve(batch_size);
+    pending.reserve(limit);
     std::size_t completed = 0;
-    auto drain_batch = [&] {
-        std::size_t previous = completed;
-        auto last_progress = std::chrono::steady_clock::now();
-        for (;;) {
-            std::size_t ready = 0;
-            for (auto* pipeline : pending) {
-                const bool done = pipeline->IsDone();
-                if (!done && pipeline->BuildDeadline() != std::chrono::steady_clock::time_point{} &&
-                    std::chrono::steady_clock::now() >= pipeline->BuildDeadline()) {
-                    IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
-                }
-                if (done && !pipeline->IsReady()) {
+    auto next = graphics_pipelines.begin();
+    auto last_progress = std::chrono::steady_clock::now();
+    while (!pending.empty() || next != graphics_pipelines.end()) {
+        while (pending.size() < limit && next != graphics_pipelines.end()) {
+            if (LibRetro::IsStopRequested()) {
+                next = graphics_pipelines.end();
+                break;
+            }
+            auto* pipeline = next.value().get();
+            ++next;
+            if (!pipeline->IsDone())
+                pipeline->TryBuild(true);
+            pending.push_back(pipeline);
+        }
+        IOSGPU::Check();
+        const auto before = pending.size();
+        for (auto it = pending.begin(); it != pending.end();) {
+            auto* pipeline = *it;
+            if (pipeline->IsDone()) {
+                if (!pipeline->IsReady())
                     IOSGPU::FailAndPark(IOSGPU::Failure::PipelineCompile);
-                }
-                ready += done ? 1 : 0;
+                it = pending.erase(it);
+                continue;
             }
-            if (completed + ready != previous && callback) {
-                callback(VideoCore::LoadCallbackStage::Build, completed + ready, total,
-                         "Pipeline precompile");
-            }
-            if (completed + ready != previous) {
-                last_progress = std::chrono::steady_clock::now();
-            }
-            previous = completed + ready;
-            if (IOSGPU::Failed()) {
-                IOSGPU::Park();
-            }
-            if (std::chrono::steady_clock::now() - last_progress >=
-                ShaderSafety::CompileWaitLimit) {
+            const auto deadline = pipeline->BuildDeadline();
+            if (deadline != std::chrono::steady_clock::time_point{} &&
+                std::chrono::steady_clock::now() >= deadline)
+                IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
+            ++it;
+        }
+        if (before != pending.size()) {
+            completed += before - pending.size();
+            AZFlight::Mark(AZFlight::WarmReady, completed);
+            last_progress = std::chrono::steady_clock::now();
+            if (callback)
+                callback(VideoCore::LoadCallbackStage::Build, completed, total, "Pipeline precompile");
+        } else if (!pending.empty()) {
+            if (std::chrono::steady_clock::now() - last_progress >= ShaderSafety::CompileWaitLimit) {
                 LibRetro::DisplayMessage("SHADER27 pipeline warmup has made no progress for 30 seconds");
                 IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
             }
-            if (ready == pending.size()) {
-                completed += ready;
-                pending.clear();
-                return;
-            }
-            std::this_thread::sleep_for(std::chrono::milliseconds(50));
-        }
-    };
-    for (auto& [hash, pipeline] : graphics_pipelines) {
-        if (LibRetro::IsStopRequested()) {
-            break;
-        }
-        if (!pipeline->IsDone()) {
-            pipeline->TryBuild(true);
-        }
-        pending.push_back(pipeline.get());
-        if (pending.size() == batch_size) {
-            drain_batch();
+            // A completion on any other worker can free the next slot.
+            pending.front()->WaitDoneFor(std::chrono::milliseconds(5));
         }
     }
-    drain_batch();
+    LOG_INFO(Render_Vulkan,
+             "[rb-perf] azahar warmup ready={} total={} limit={} elapsed_ms={:.2f} stopped={}",
+             completed, total, limit, (AZFlight::ClockNs() - start) / 1e6,
+             LibRetro::IsStopRequested());
 }
 #endif
 
@@ -440,7 +472,7 @@ ShaderDiskCache::CacheEntry ShaderDiskCache::CacheFile::ReadAt(size_t position) 
 
     res.header = ReadAtHeader(position);
 
-    if (res.header.Valid()) {
+    if (res.header.Valid() && position <= file_size && res.header.entry_size <= file_size - position) {
 
         // We have everything validated, read the data.
         u32 payload_size = res.header.entry_size - headers_size;
@@ -483,7 +515,8 @@ size_t ShaderDiskCache::CacheFile::GetTotalEntries() {
 
     CacheEntry::CacheEntryFooter footer{};
 
-    if (file.ReadAtArray(&footer, 1, file_size - sizeof(footer)) == sizeof(footer) &&
+    if (file_size >= sizeof(footer) &&
+        file.ReadAtArray(&footer, 1, file_size - sizeof(footer)) == sizeof(footer) &&
         footer.version == CacheEntry::CacheEntryFooter::ENTRY_VERSION) {
         next_entry_id = footer.entry_id + 1;
     } else {

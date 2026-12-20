@@ -2,6 +2,8 @@
 @class CAMetalLayer;
 FOUNDATION_EXPORT NSString *AZFlightDiagnostics(void);
 
+typedef NS_ENUM(NSInteger, AZStateAction) { AZStateSave = 1, AZStateLoad, AZStateDelete };
+typedef void (^AZStateReply)(BOOL success, NSString *message);
 @class AzaharEmulator;
 
 @protocol AzaharEmulatorDelegate <NSObject>
@@ -32,6 +34,10 @@ FOUNDATION_EXPORT NSString *AZFlightDiagnostics(void);
 - (BOOL)startGameAtURL:(NSURL *)url error:(NSError **)error;
 - (BOOL)startGameAtURL:(NSURL *)url options:(NSDictionary<NSString *, NSString *> *)options error:(NSError **)error;
 - (void)stop;
++ (BOOL)shutdownDelayed;
+- (BOOL)stateSlotsReady;
+- (NSDate *)stateDateInSlot:(NSUInteger)slot;
+- (void)performState:(AZStateAction)action slot:(NSUInteger)slot completion:(AZStateReply)reply;
 - (void)setPaused:(BOOL)paused;
 - (void)refreshAudioRoute;
 - (void)setAudioInterrupted:(BOOL)interrupted;

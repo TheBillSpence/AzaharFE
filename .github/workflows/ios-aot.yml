@@ -1,0 +1,118 @@
+name: AzaharFE Native Builder
+on:
+  push:
+    branches: [experiment/arm64-aot]
+    paths: ['tools/ios-aot/**', 'src/core/arm/aot/**', '.github/workflows/ios-aot.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  test-and-package:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04-arm, windows-2022]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: fearkov/3dsrecomp
+          ref: d143f2c51834bd89f32c0ac79465f1855d7d6f8e
+          path: compiler
+          persist-credentials: false
+      - name: Build offline code generator and original ARM cartridge test
+        shell: bash
+        run: |
+          set -euo pipefail
+          python3 tools/ios-aot/prepare.py compiler
+          python3 tools/ios-aot/fixture.py
+          rustc --version
+          cargo build --manifest-path compiler/Cargo.toml --release --offline --bin emit
+      - name: Execute generated machine code through the AzaharFE host on ARM64
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          compiler/target/release/emit "test game.cci" generated
+          gcc -std=gnu11 -O2 -ffp-contract=off -fno-math-errno -fPIC -fvisibility=hidden -shared generated/*.c -lm -o libnative.so
+          g++ -std=c++20 -Wall -Wextra -Werror -O2 -Isrc tools/ios-aot/native.cpp -ldl -o native
+          ./native ./libnative.so
+          compiler/target/release/emit mixed.cci mixed
+          gcc -std=gnu11 -O2 -ffp-contract=off -fno-math-errno -fPIC -fvisibility=hidden -shared mixed/*.c -lm -o libmixed.so
+          ./native ./libmixed.so mixed
+          # Run the real host twice. Only its first-run log supplies the new PCs.
+          emit=compiler/target/release/emit
+          "$emit" indirect.cci baseline
+          gcc -std=gnu11 -O2 -ffp-contract=off -fPIC -shared baseline/*.c -lm -o before.so
+          ./native ./before.so before
+          "$emit" indirect.cci guided observed.txt
+          grep -F '2 of 2 logged targets' guided/coverage.txt
+          gcc -std=gnu11 -O2 -ffp-contract=off -fPIC -shared guided/*.c -lm -o after.so
+          ./native ./after.so after
+          "$emit" indirect.cci filtered fixture-log.txt
+          grep -F '2 of 2 logged targets' filtered/coverage.txt
+          "$emit" mixed.cci mismatched observed.txt
+          grep -F '0 of 0 logged targets' mismatched/coverage.txt
+          cmp mixed/entries.c mismatched/entries.c
+          g++ -std=c++20 -O2 -Isrc -fPIC -shared -DMAKE_TEST_LIBRARY tools/ios-aot/dispatch.cpp -o dispatch.so
+          g++ -std=c++20 -O2 -Wall -Wextra -Werror -Isrc tools/ios-aot/dispatch.cpp -ldl -o dispatch
+          ./dispatch
+      - name: Cross-compile for iPhone from the portable Windows app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          ./tools/ios-aot/windows.ps1
+          python3 tools/ios-aot/fixture.py "test result.ipa"
+          if ($LASTEXITCODE -ne 0) { throw "basic ARM test failed" }
+          ./portable/AzaharFE-Native-Builder.exe "test base.ipa" mixed.cci mixed.ipa
+          if ($LASTEXITCODE -ne 0) { throw "mixed ARM test failed" }
+          python3 tools/ios-aot/fixture.py mixed.ipa
+          if ($LASTEXITCODE -ne 0) { throw "mixed IPA failed validation" }
+          ./portable/AzaharFE-Native-Builder.exe "test base.ipa" indirect.cci guided.ipa fixture-log.txt
+          if ($LASTEXITCODE -ne 0) { throw "guided build failed" }
+          python3 tools/ios-aot/fixture.py guided.ipa
+          if ($LASTEXITCODE -ne 0) { throw "Guided package check failed" }
+          python3 tools/ios-aot/multi.py "test base.ipa"
+      # [check-ipa=RUN_NUMBER_ID] additionally tests a real unsigned base.
+      # Only a generated fixture is used. Never upload the packaged IPA.
+      - name: Download the selected base IPA for a packaging test
+        if: runner.os == 'Windows' && contains(github.event.head_commit.message, '[check-ipa=')
+        env:
+          MESSAGE: ${{ github.event.head_commit.message }}
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          if ($env:MESSAGE -notmatch '\[check-ipa=([0-9]+)\]') { throw "Invalid run ID" }
+          gh run download $Matches[1] --repo $env:GITHUB_REPOSITORY --name azahar-super-experimental-display-unsigned --dir selected
+      - name: Test real app packaging and check original files
+        if: runner.os == 'Windows' && contains(github.event.head_commit.message, '[check-ipa=')
+        shell: pwsh
+        run: |
+          $base = (Get-Item selected/azahar-super-experimental-display-unsigned.ipa).FullName
+          # Check the selected clean app before pairing it with the offline tools.
+          $revision = python3 tools/ios-aot/base.py $base
+          if ($LASTEXITCODE -ne 0) { throw "Base did not pass identity and content checks" }
+          Copy-Item $base "portable/AzaharFE-$revision-AOT-Base.ipa"
+          ./portable/AzaharFE-Native-Builder.exe --bundled indirect.cci packed.ipa fixture-log.txt
+          if ($LASTEXITCODE -ne 0) { throw "Base IPA rejected" }
+          python3 tools/ios-aot/fixture.py packed.ipa $base
+          if ($LASTEXITCODE -ne 0) { throw "Repacked IPA did not pass verification" }
+          Remove-Item packed.ipa
+          ./portable/AzaharFE-Native-Builder.exe --bundled mixed.cci first.ipa
+          if ($LASTEXITCODE -ne 0) { throw "First build failed" }
+          python3 tools/ios-aot/fixture.py first.ipa $base
+          if ($LASTEXITCODE -ne 0) { throw "Legacy update check failed" }
+          if ([int]$revision -ge 95) { python3 tools/ios-aot/multi.py $base }
+      - uses: actions/upload-artifact@v4
+        if: runner.os == 'Windows'
+        with:
+          name: AzaharFE-Native-Builder-Windows-x64
+          path: portable/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,0 +1,8 @@
+--- !tapi-tbd
+tbd-version: 4
+targets: [ arm64-ios ]
+install-name: '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets: [ arm64-ios ]
+    symbols: [ _memcpy, _memmove, _memset, _memcmp, _bzero, _sqrt, _sqrtf, _fabs, _fabsf, ___stack_chk_guard, ___stack_chk_fail, ___chkstk_darwin ]
+...

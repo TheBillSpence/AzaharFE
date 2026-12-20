@@ -7,6 +7,7 @@
 #include <cassert>
 #include <cmath>
 #include <random>
+#include "video_core/renderer_vulkan/ios_draw_reduction.h"
 #include "video_core/renderer_vulkan/ios_fragment_programs.h"
 #include "video_core/shader/generator/pica_fs_config.h"
 
@@ -57,7 +58,80 @@ static u32 CheckStage(const Stage& before, const Stage& after, unsigned index) {
     return mask;
 }
 
+static void TestDrawPaths() {
+    using namespace Vulkan::IOSDraw;
+    RegsInternal r{};
+    auto& test = r.framebuffer.output_merger.alpha_test;
+    auto& stage = r.texturing.tev_stage5;
+    stage.alpha_source1.Assign(Source::Constant);
+    test.enable.Assign(1);
+    for (u32 i = 0; i < 8; ++i) {
+        test.func.Assign(static_cast<Compare>(i));
+        for (u32 ref = 0; ref < 256; ++ref) {
+            test.ref.Assign(ref);
+            for (u32 alpha = 0; alpha < 256; ++alpha) {
+                stage.const_a.Assign(alpha);
+                const bool pass[] = {false, true, alpha == ref, alpha != ref, alpha < ref,
+                                     alpha <= ref, alpha > ref, alpha >= ref};
+                const auto decision = AlphaTest(r);
+                assert(decision == test.func.Value() ||
+                       decision == (pass[i] ? Compare::Always : Compare::Never));
+            }
+        }
+    }
+    test.func.Assign(Compare::GreaterThan);
+    test.ref.Assign(64);
+    stage.const_a.Assign(255);
+    assert(AlphaTest(r) == Compare::Always);
+    stage.color_op.Assign(Operation::Dot3_RGBA);
+    assert(AlphaTest(r) == Compare::GreaterThan);
+    stage.color_op.Assign(Operation::Replace);
+    stage.alpha_source1.Assign(Source::Texture0);
+    assert(AlphaTest(r) == Compare::GreaterThan);
+    test.enable.Assign(0);
+    r.texturing.tev_stage1.color_source1.Assign(Source::Texture2);
+    r.texturing.tev_stage2.color_source1.Assign(Source::PrimaryFragmentColor);
+    FSConfig config{r};
+    auto original = config;
+    Materials materials;
+    auto result = materials.Apply(config);
+    assert(result.removed == 5 && result.unlit && !result.cached);
+    assert(original.PrepareVulkanTextures() & 4);
+    assert(config.PrepareVulkanTextures() == 1);
+    auto again = FSConfig{r};
+    assert(materials.Apply(again).cached);
+    r.texturing.tev_stage5.color_source1.Assign(Source::PreviousBuffer);
+    r.texturing.tev_combiner_buffer_input.update_mask_rgb.Assign(4);
+    auto lit = FSConfig{r};
+    auto changed = materials.Apply(lit);
+    assert(!changed.cached && !changed.unlit && lit.lighting.enable);
+
+    const u8 sequence[] = {0, 253, 254, 255, 0};
+    assert(Linear(sequence + 1, false, 3, 253, 255));
+    assert(!Linear(sequence + 1, false, 3, 252, 255));
+    const u8 wide[] = {0, 255, 0, 0, 1, 1, 1};
+    assert(Linear(wide + 1, true, 3, 255, 257));
+    assert(!Linear(wide + 1, true, 3, 0, 2));
+    u8 mesh[] = {1, 2, 3, 3, 2, 4};
+    assert(!Linear(mesh, false, 6, 1, 6));
+    Upload<6> saved;
+    saved.Remember(mesh, 6, 2, 12, 34, 5678);
+    assert(saved.Matches(mesh, 6, 2, 12, 34) && saved.offset == 5678);
+    assert(!saved.Matches(mesh, 5, 2, 12, 34));
+    assert(!saved.Matches(mesh, 6, 3, 12, 34));
+    assert(!saved.Matches(mesh, 6, 2, 13, 34));
+    assert(!saved.Matches(mesh, 6, 2, 12, 35));
+    for (auto& index : mesh) {
+        index ^= 1;
+        assert(!saved.Matches(mesh, 6, 2, 12, 34));
+        index ^= 1;
+    }
+    saved.Remember(wide, 7, 2, 12, 34, 1234);
+    assert(!saved.Matches(wide, 7, 2, 12, 34));
+}
+
 int main() {
+    TestDrawPaths();
     RegsInternal regs{};
     regs.lighting.disable.Assign(1);
     const FSConfig base{regs};

@@ -131,6 +131,7 @@ std::tuple<u8*, u32, bool> StreamBuffer::Map(u32 size, u64 alignment, u32 wrap_s
     if (offset + size > stream_buffer_size) {
         // The buffer would overflow, save the amount of used watches and reset the state.
         invalidate = true;
+        ++generation;
         if (wrap_size) {
             size = wrap_size;
         }

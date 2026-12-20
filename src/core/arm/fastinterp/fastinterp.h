@@ -5,6 +5,7 @@
 #pragma once
 
 #include <memory>
+#include <atomic>
 #include "core/arm/arm_interface.h"
 #include "core/arm/fastinterp/fastinterp_cache.h"
 #include "core/arm/fastinterp/fastinterp_types.h"
@@ -15,6 +16,7 @@ class MemorySystem;
 
 namespace Core {
 class System;
+class ExclusiveMonitor;
 } // namespace Core
 
 namespace Kernel {
@@ -28,6 +30,10 @@ public:
     ARM_FastInterp(Core::System& system, Memory::MemorySystem& memory, u32 id,
                    std::shared_ptr<Core::Timing::Timer> timer);
     ~ARM_FastInterp() override;
+#ifdef IOS
+    // Owner thread only, between complete retro_run calls.
+    static bool PromoteAll(Core::System& system);
+#endif
 
     void Run() override;
     void Step() override;
@@ -112,6 +118,13 @@ private:
     /// Reoptimize a hot block (apply additional optimizations after detection)
     void ReoptimizeHotBlock(BasicBlock* block);
 
+#ifdef IOS
+    // Keep the CPU objects referenced by the kernel stable. The monitor
+    // must outlive every promoted CPU, including on partial startup.
+    std::shared_ptr<Core::ExclusiveMonitor> late_monitor_;
+    std::unique_ptr<ARM_Interface> late_backend_;
+    std::atomic<ARM_Interface*> promoted_{nullptr};
+#endif
     Memory::MemorySystem& memory_;
     InterpreterState state_;
     BlockCache cache_;

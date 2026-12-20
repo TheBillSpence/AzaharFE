@@ -66,7 +66,7 @@ static NSURL *AZSupportURL(BOOL *live) {
     self.tableView.accessibilityIdentifier=self.perGame ? @"gameSettings" : @"universalSettings";
     if (!self.perGame) {
         self.runtimeLabel=[UILabel new];
-        self.runtimeLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleTitle1];
+        self.runtimeLabel.font=[UIFont preferredFontForTextStyle:UIFontTextStyleHeadline];
         self.runtimeLabel.adjustsFontForContentSizeCategory=YES;
         self.runtimeLabel.textAlignment=NSTextAlignmentRight;
         self.runtimeLabel.textColor=AZBlue();
@@ -97,7 +97,7 @@ static NSURL *AZSupportURL(BOOL *live) {
     [self refreshStatus];
     if (!self.perGame && self.navigationController.viewControllers.firstObject == self && !self.tableView.tableFooterView) {
         UILabel *version=[[UILabel alloc] initWithFrame:CGRectMake(0,0,self.tableView.bounds.size.width,68)];
-        version.text=[NSString stringWithFormat:@"——AzaharFE——\n%@",AZVersion()];
+        version.text=[NSString stringWithFormat:@"azaharFE\n%@",AZVersion()];
         version.numberOfLines=2;
         version.textAlignment=NSTextAlignmentCenter;
         version.font=[UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightMedium];
@@ -111,15 +111,17 @@ static NSURL *AZSupportURL(BOOL *live) {
 - (NSArray<NSString *> *)keysForSection:(NSInteger)section {
     if (section == 3) return AZDisplayKeys();
     if (section == 1)
-        return @[@"AzaharJITPreset", @"citra_graphics_api", @"citra_resolution_factor",
-                 @"citra_layout_option", @"citra_swap_screen", @"citra_use_disk_shader_cache",
-                 @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache"];
-    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharVulkanReadback", @"AzaharPresentation"];
+        return @[@"AzaharJITPreset", @"AzaharCompactStartup", @"AzaharGameTuning", @"citra_graphics_api", @"citra_resolution_factor",
+                 @"citra_layout_option", @"citra_swap_screen", @"AzaharNativeMode", @"AzaharPresentation"];
+    return @[@"AzaharExperimentalJIT", @"AzaharJITSpeed", @"AzaharShaderJIT", @"AzaharWaitForJIT", @"AzaharDeepProfile", @"AzaharSoftwareThreads", @"AzaharSoftwareRasterizer", @"AzaharAsyncShaders", @"AzaharVulkanShaderOptimize", @"AzaharHalfRGB", @"AzaharVulkanReadback",
+             @"citra_use_disk_shader_cache", @"AzaharShaderPrecompile", @"AzaharRebuildInterruptedCache",
+             @"AzaharFrameCompiler", @"AzaharNativeLeaves", @"AzaharAOT", @"AzaharNativePreview",
+             @"AzaharChannelReuse", @"AzaharFrameReuse"];
 }
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView { return 4; }
 - (BOOL)showsSupportCheckout { return !self.perGame && !self.restartOnClose && !self.sessionOptions && AZSupportURL(NULL) != nil; }
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
-    if (section==0) return !self.perGame ? ([self showsSupportCheckout] ? 4 : 3) : (self.game && !self.sessionOptions ? 2 : 1);
+    if (section==0) return !self.perGame ? ([self showsSupportCheckout] ? 4 : 3) : (self.game && !self.sessionOptions ? 3 : 1);
     if (self.perGame && !self.game) return 0;
     if (section == 2) return 1 + (self.showAdvanced ? [self keysForSection:section].count : 0);
     return [self keysForSection:section].count;
@@ -151,7 +153,7 @@ static NSURL *AZSupportURL(BOOL *live) {
     if (section==3 && (!self.perGame || self.game)) return @"Landscape display options apply to the default dual-screen core layout. Changes do not require a core restart.";
     if (section==1 && self.sessionOptions) return @"Values used to launch this session.";
     if (section==1 && self.restartOnClose) return @"Changes are saved for the next launch. Save in-game before stopping the current session.";
-    if (section==1 && (!self.perGame || self.game)) return @"Changes apply when you launch the game.";
+    if (section==1 && (!self.perGame || self.game)) return @"Changes apply on launch. Game performance profiles keep your selected resolution.";
     return nil;
 }
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)ip {
@@ -159,11 +161,16 @@ static NSURL *AZSupportURL(BOOL *live) {
     cell.backgroundColor=AZPanel();
     UIListContentConfiguration *content=[UIListContentConfiguration subtitleCellConfiguration];
     content.textProperties.color=UIColor.whiteColor;
+    content.textProperties.numberOfLines = 0;
     content.secondaryTextProperties.color=AZBlue();
     content.secondaryTextProperties.numberOfLines=0;
     cell.accessoryType=UITableViewCellAccessoryDisclosureIndicator;
     if (self.sessionOptions) cell.accessoryType=UITableViewCellAccessoryNone;
-    if (ip.section == 0 && self.perGame && ip.row == 1) {
+    if (ip.section == 0 && self.perGame && ip.row == 2) {
+        content.text = @"Reset game settings";
+        content.secondaryText = @"Restore defaults or follow universal settings";
+        content.image = [UIImage systemImageNamed:@"arrow.counterclockwise"];
+    } else if (ip.section == 0 && self.perGame && ip.row == 1) {
         content.text = @"Cover art";
         content.secondaryText = AZExistingCustomArtURL(self.game) ? @"Replace or remove cover" : @"Import cover";
         content.image = [UIImage systemImageNamed:@"photo"];
@@ -251,6 +258,26 @@ static NSURL *AZSupportURL(BOOL *live) {
     }
     if (ip.section==0) {
         if (!self.game) return;
+        if (ip.row == 2) {
+            NSURL *game = self.game;
+            UIAlertController *reset = [UIAlertController alertControllerWithTitle:@"Reset this game’s settings?"
+                message:@"Only this game’s preferences will change. Saves, states and cover art stay in place."
+                preferredStyle:UIAlertControllerStyleActionSheet];
+            [reset addAction:[UIAlertAction actionWithTitle:@"Restore app defaults"
+                style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+                    AZRestoreGameDefaults(game);
+                    self.showAdvanced = NO;
+                    [tableView reloadData];
+                }]];
+            [reset addAction:[UIAlertAction actionWithTitle:@"Use universal settings"
+                style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                    AZResetGameOptions(game);
+                    self.showAdvanced = NO;
+                    [tableView reloadData];
+                }]];
+            [self presentMenu:reset row:ip];
+            return;
+        }
         if (ip.row == 1) {
             [self manageCoverAtIndexPath:ip];
             return;
@@ -265,19 +292,30 @@ static NSURL *AZSupportURL(BOOL *live) {
     }
     NSString *key=[self keysForSection:ip.section][ip.row - (ip.section == 2 ? 1 : 0)]; NSURL *url=self.perGame ? self.game : nil;
     UIAlertController *menu=[UIAlertController alertControllerWithTitle:AZOptionTitle(key)
-        message:[key isEqual:@"AzaharPresentation"] ? @"Async Metal acquires and presents drawables on a dedicated worker, with GPU-only blits. Direct Metal preserves synchronous presentation. CPU readback is the compatibility mode. Reopen the game to switch." :
+        message:[key isEqual:@"AzaharCompactStartup"] ? @"Reserve smaller Fastmem and Hyper caches and limit compiler concurrency. After an interrupted launch the same game retries with lighter settings for one session. Turn off to restore the original startup policy." :
+                [key isEqual:@"AzaharGameTuning"] ? @"Recognized Vulkan games can skip unused shader stages, simplify alpha tests or reuse identical vertex data. Your resolution stays the same. Detailed profiling records the work saved. Reopen the game to apply." :
+                [key isEqual:@"AzaharPresentation"] ? @"Split Async Metal is the default. After an interrupted graphics startup, Low-memory startup retries once with Direct Metal. CPU readback is the compatibility mode. Reopen the game to switch." :
                 [key isEqual:@"AzaharTouchSize"] ? @"Bottom touchscreen height relative to the main screen in landscape." :
+                [key isEqual:@"AzaharWaitForJIT"] ? @"Off starts immediately and keeps checking for StikDebug during play when CPU JIT is requested. On allows 15 seconds before starting. A matching native library takes priority. Turn off Bundled native code to use JIT instead." :
                 [key isEqual:@"AzaharShaderJIT"] ? @"Native ARM64 vertex shader JIT for CPU-executed shaders and TEV/alpha JIT for the software rasterizer. Vulkan uses GPU shaders for accelerated draws. Requires JIT permission; reopen to apply." :
                 [key isEqual:@"AzaharSoftwareRasterizer"] ? @"Optimized uses a dedicated raster workgroup, runs small triangles inline and rejects safe hidden pixels before shading. Reference retains the previous dispatch and pixel path. Reopen the game to apply." :
                 [key isEqual:@"citra_use_disk_shader_cache"] ? @"Vulkan: store and reload encountered shaders and pipeline descriptions. Keep this enabled for faster repeat launches. Software rendering does not use this cache." :
                 [key isEqual:@"AzaharShaderPrecompile"] ? @"On: finish building previously cached Vulkan pipelines before gameplay, with a progress bar. Off: load the shader cache but build pipelines on demand. Requires Vulkan and the shader disk cache. New shaders still compile during gameplay. Reopen the game to apply." :
+                [key isEqual:@"AzaharFrameCompiler"] ? @"On by default. Compile repeated 3DS graphics commands and draw both screens together in compatible Vulkan layouts. Reopen the game to apply." :
+                [key isEqual:@"AzaharNativeLeaves"] ? @"On by default. Combine short arithmetic functions into fewer native instructions when CPU JIT is active. Reopen the game to apply." :
+                [key isEqual:@"AzaharNativeMode"] ? @"Automatic speeds up mapped memory, dispatch and clock reads with a matching library. The Metal tests work across all ten profiles with split async Metal, with or without a bundled library. Smoothing blends frames and can add blur or latency. Compatibility uses the previous bundled CPU path. Reopen to apply." :
+                [key isEqual:@"AzaharAOT"] ? @"Uses the matching ARM64 game library built into your IPA. Other titles keep their CPU settings. Turn off and reopen to compare performance." :
+                [key isEqual:@"AzaharNativePreview"] ? @"Scan supported games for short arithmetic and memory routines when no matching ARM64 library is running. Keep Native game functions on for JIT. Detailed profiling counts memory routine executions and adds overhead. Reopen to apply." :
+                [key isEqual:@"AzaharFrameReuse"] ? @"Experimental. Keep the previous result of unchanged Vulkan texture and screen transfers. Turn off if graphics appear stale. Reopen the game to apply." :
+                [key isEqual:@"AzaharChannelReuse"] ? @"Experimental. Reuse saved colour or transparency when a game reads back part of the image it is drawing. Reopen the game to apply. Turn this off if colours or effects look wrong." :
                 [key isEqual:@"AzaharVulkanReadback"] ? @"Pipelined readback polls three persistent staging buffers instead of blocking each frame. Synchronous preserves the compatibility path. Reopen the game to apply." :
                 [key isEqual:@"AzaharRebuildInterruptedCache"] ? @"If a previous shader cache load was interrupted, rebuild only that title’s Vulkan shader caches on launch. Does not delete saves. Off retains the existing recovery behavior." :
-                 [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"Optional Vulkan GPU shader specialization skips unused TEV operands and enables the existing GLSL-to-SPIR-V optimizer. Does not require StikDebug. May increase shader compilation time; off preserves the existing path. Reopen to apply." :
+                [key isEqual:@"AzaharHalfRGB"] ? @"Off by default. Uses lower precision for some color calculations on supported devices with Vulkan shader specialization enabled. Colors may change. Reopen the game to apply." :
+                [key isEqual:@"AzaharVulkanShaderOptimize"] ? @"On by default. Skips unused parts of Vulkan shaders. This can take longer the first time shaders compile. Works without StikDebug. Reopen to apply." :
                  [key isEqual:@"AzaharAsyncShaders"] ? @"Experimental Vulkan-only background shader compilation. It can reduce stalls but may temporarily omit graphics. Off is recommended for stability." :
-                [key isEqual:@"AzaharJITPreset"] ? @"SUPER Automatic combines guarded Fastmem, CPU JIT and both shader JIT paths. FastInterp runs without debugger permission. If CPU JIT is unavailable, FastInterp is used instead. Graphics API remains separately selectable. This branch is highly experimental." :
-                [key isEqual:@"AzaharExperimentalJIT"] ? @"On iOS 27, attach StikDebug with universal.js before launching with JIT." :
-                ([key isEqual:@"AzaharJITSpeed"] ? @"Hyper and Fastmem use a 128 MiB primary cache, 32 MiB secondary caches and full scheduler slices. Fastmem maps eligible RAM into a guest-address window; relaxed FP also reduces numerical accuracy. Experimental; back up saves and relaunch." :
+                [key isEqual:@"AzaharJITPreset"] ? @"Automatic combines guarded Fastmem, CPU JIT and both shader JIT paths. FastInterp runs without debugger permission. If CPU JIT is unavailable, FastInterp is used instead. Graphics API remains separately selectable. " :
+                [key isEqual:@"AzaharExperimentalJIT"] ? @"Requires StikDebug permission. Connect before launch for CPU and shader JIT. A later connection can activate CPU JIT during play." :
+                ([key isEqual:@"AzaharJITSpeed"] ? @"Hyper and Fastmem use 64 MiB primary and 16 MiB secondary caches with Low-memory startup, or 128 MiB and 32 MiB with it off, and full scheduler slices. Fastmem maps eligible RAM into a guest-address window; relaxed FP also reduces numerical accuracy. Experimental; back up saves and relaunch." :
                  ([key isEqual:@"AzaharDeepProfile"] ? @"Opt in to 5-second timing reports for CPU, JIT, HLE, PICA, software rasterization, and audio, without running an extra synthetic JIT. Profiling itself costs CPU time. Restart to apply." :
                  ([key isEqual:@"AzaharSoftwareThreads"] ? @"Choose the number of software PICA graphics worker threads. Automatic uses the current device behavior; compare the same scene to choose. Restart to apply." :
                  ([key isEqual:@"citra_graphics_api"] ? @"Vulkan uses MoltenVK to accelerate PICA200 3D rendering on the iPhone GPU. Highly experimental: it can fail to launch or render incorrectly. Software is always available as a safe fallback. Relaunch to apply." :

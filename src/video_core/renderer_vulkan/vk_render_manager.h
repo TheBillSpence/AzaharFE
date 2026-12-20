@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <bit>
+#include <functional>
 #include <mutex>
 #include <span>
 #include <vector>
@@ -39,7 +40,7 @@ struct RenderPass {
     }
 };
 
-/// RewindBox (tiled GPUs): a clear of the whole of an image (level 0, layer 0, one sample)
+/// A whole-image or explicitly bounded clear (level 0, layer 0, one sample)
 /// held back until the next command, see RenderManager::DeferClear.
 struct DeferredClear {
     vk::Image image;
@@ -50,6 +51,9 @@ struct DeferredClear {
     vk::ClearValue value;
     u32 width;
     u32 height;
+    // Only bounded clears have a fallback command. Its captures must own their data.
+    vk::Rect2D rect{};
+    std::function<void(vk::CommandBuffer)> partial_command{};
 };
 
 /// RewindBox: how the next draw's render pass treats the stencil plane of its D24S8 target.
@@ -162,9 +166,9 @@ public:
     /// (Scheduler's before-record callback), so the order of the GPU work does not change.
     void DeferClear(const DeferredClear& clear);
 
-    /// RewindBox: the held clear of the whole of `image` (level 0, layer 0), nullptr when none.
+    /// A held clear of `image` (level 0, layer 0), nullptr when none.
     /// No command touching the image has been recorded since that clear was asked: the image
-    /// holds nothing but its clear value until it is recorded. The pointer is valid until the
+    /// has a uniform value only for a whole-image clear. The pointer is valid until the
     /// next call that changes the held clears.
     [[nodiscard]] const DeferredClear* FindDeferredClear(vk::Image image) const noexcept;
 

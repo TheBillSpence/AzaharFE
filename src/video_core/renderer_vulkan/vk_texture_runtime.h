@@ -15,6 +15,7 @@
 #include "video_core/rasterizer_cache/surface_base.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "video_core/renderer_vulkan/feedback_snapshot.h"
+#include "video_core/renderer_vulkan/ios_transfer_history.h"
 #endif
 #include "video_core/renderer_vulkan/vk_blit_helper.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -122,6 +123,15 @@ public:
                             RenderManager& renderpass_cache, DescriptorUpdateQueue& update_queue,
                             u32 num_swapchain_images);
     ~TextureRuntime();
+
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    bool reuse_transfers{};
+    bool fold_partial{};
+    ReuseGate transfer_gate{}, channel_gate{};
+    u64 transfer_frame{};
+    void Transfer(Surface& source, Surface& dest, const VideoCore::TextureBlit& shape,
+                  const VideoCore::TextureCopy* copy);
+#endif
 
     const Instance& GetInstance() const {
         return instance;
@@ -240,6 +250,9 @@ private:
     std::deque<std::pair<u64, Handle>> retired;
     /// RewindBox: keys (address, width, height) of the surfaces given shader storage.
     std::unordered_set<u64> storage_hints;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    u64 next_transfer_serial{};
+#endif
 };
 
 class Surface : public VideoCore::SurfaceBase {
@@ -292,7 +305,8 @@ public:
     // A blend-only snapshot may request a bounded level-zero pixel rectangle.
     // Callers sampling arbitrary coordinates must leave it unset.
     vk::ImageView CopyImageView(
-        std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt) noexcept;
+        std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt,
+        std::optional<u32> channel_reads = std::nullopt, bool stream_feedback = false) noexcept;
 
     /// Returns the framebuffer view of the surface image
     vk::ImageView FramebufferView() noexcept {
@@ -377,10 +391,15 @@ public:
     vk::UniqueImageView storage_view;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     FeedbackSnapshot feedback_snapshot;
+    u64 transfer_serial{};
+    TransferHistory transfer_history{};
 #endif
     void DiscardFeedbackSnapshot() noexcept {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         feedback_snapshot.Reset();
+        // Also covers writes outside RasterizerCache's revision tracking.
+        transfer_serial = 0;
+        transfer_history = {};
 #endif
     }
 

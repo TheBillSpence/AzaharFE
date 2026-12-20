@@ -16,6 +16,7 @@
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_perf_profile.h"
 #include "core/arm/dynarmic/ios_jit_budget.h"
+#include "core/arm/dynarmic/ios_leaf_ir.h"
 #include "core/arm/dynarmic/ios_jit_microbench.h"
 #include "core/arm/dynarmic/ios_jit_optimizations.h"
 #include "core/arm/dynarmic/ios_jit_run_registry.h"
@@ -196,6 +197,28 @@ public:
     explicit DynarmicUserCallbacks(ARM_Dynarmic& parent)
         : parent(parent), svc_context(parent.system), memory(parent.memory) {}
     ~DynarmicUserCallbacks() = default;
+
+#ifdef IOS
+    const bool native_leaves = LibRetro::FetchVariable("AzaharNativeLeaves", "off") == "on";
+    unsigned translated_leaves{};
+
+    bool PreCodeReadHook(bool thumb, VAddr pc, Dynarmic::A32::IREmitter& ir) override {
+        if (thumb || !native_leaves) return true;
+        const auto table = memory.GetCurrentPageTable();
+        if (!table) return true;
+        const auto words = Core::NativeLeaf::Emit(ir, *this, pc, table->GetPointerArray()[pc >> 12]);
+        if (!words) return true;
+        ++translated_leaves;
+        if ((translated_leaves & (translated_leaves - 1)) == 0) {
+            char message[128];
+            std::snprintf(message, sizeof(message),
+                          "[rb-perf] native leaves core=%u translated=%u last_words=%u",
+                          parent.GetID(), translated_leaves, words);
+            LibRetro::DisplayMessage(message);
+        }
+        return false;
+    }
+#endif
 
     std::optional<std::uint32_t> MemoryReadCode(VAddr vaddr) override {
 #ifdef IOS
@@ -488,7 +511,8 @@ public:
 
 ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_, u32 core_id_,
                            std::shared_ptr<Core::Timing::Timer> timer_,
-                           Core::ExclusiveMonitor& exclusive_monitor_)
+                           Core::ExclusiveMonitor& exclusive_monitor_,
+                           const std::shared_ptr<Memory::PageTable>* initial_table)
     : ARM_Interface(core_id_, timer_), system(system_), memory(memory_),
       cb(std::make_unique<DynarmicUserCallbacks>(*this)),
       exclusive_monitor{dynamic_cast<Core::DynarmicExclusiveMonitor&>(exclusive_monitor_)} {
@@ -508,7 +532,9 @@ ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_,
         }
     }
 #endif
-    SetPageTable(memory.GetCurrentPageTable());
+    // A late JIT starts directly in this core's address space. Inactive
+    // cores can still have a null table while another core is mapped.
+    SetPageTable(initial_table ? *initial_table : memory.GetCurrentPageTable());
 }
 
 ARM_Dynarmic::~ARM_Dynarmic() = default;
@@ -895,7 +921,9 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     const bool hyper_mode = IOSJitHyper(jit_mode);
     // Initial address-space-less cores do not need the full game code cache.
     // Build 69 reserved four 128 MiB caches before mapping the game process.
-    config.code_cache_size = IOSJitCoreCacheSize(jit_mode, current_page_table != nullptr, GetID());
+    const bool compact = LibRetro::FetchVariable("AzaharCompactStartup", "off") == "on";
+    config.code_cache_size =
+        IOSJitCoreCacheSize(jit_mode, current_page_table != nullptr, GetID(), compact);
     config.unsafe_optimizations = IOSJitRelaxedFP(jit_mode);
     // Build #18 confirmed 512 generated guest instructions execute correctly,
     // but full jit->Run() never returns from a tight PC 0x00100034..0x3c loop.

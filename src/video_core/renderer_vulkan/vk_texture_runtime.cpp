@@ -14,6 +14,7 @@
 #include "video_core/custom_textures/custom_tex_manager.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
 #include "video_core/rasterizer_cache/surface_params.h"
+#include "video_core/renderer_vulkan/feedback_snapshot.h"
 #include "video_core/renderer_vulkan/vk_blit_helper.h"
 #include "video_core/renderer_vulkan/vk_descriptor_update_queue.h"
 #include "video_core/renderer_vulkan/vk_stream_buffer.h"
@@ -462,7 +463,6 @@ bool TextureRuntime::ClearTexture(Surface& surface, const VideoCore::TextureClea
 
 void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
                                                 const VideoCore::TextureClear& clear) {
-    RewindBoxPerf::counters.partial++;
     const bool is_color = surface.type != VideoCore::SurfaceType::Depth &&
                           surface.type != VideoCore::SurfaceType::DepthStencil;
 
@@ -485,8 +485,7 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
     // RewindBox: the render pass begins and ends in this command; held clears of other images
     // keep waiting.
     ResolveClears({&surface});
-    scheduler.RecordIndependent([params, is_color, clear, render_pass,
-                                 framebuffer](vk::CommandBuffer cmdbuf) {
+    auto record_clear = [params, is_color, clear, render_pass, framebuffer](vk::CommandBuffer cmdbuf) {
         const vk::AccessFlags access_flag =
             is_color ? vk::AccessFlagBits::eColorAttachmentRead |
                            vk::AccessFlagBits::eColorAttachmentWrite
@@ -550,7 +549,39 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
 
         cmdbuf.pipelineBarrier(pipeline_flags, params.pipeline_flags,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barrier);
-    });
+    };
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Run a bounded clear at the start of the next compatible pass. ResolveClears
+    // above drains any earlier writes to this image. A nonmatching use still
+    // executes the original independent command, including both barriers.
+    const auto& r = clear.texture_rect;
+    if (fold_partial && instance.GetVendorID() == 0x106B && surface.GetSampleCount() == 1 &&
+        !surface.IsCustom() && !surface.is_storage && surface.levels == 1 &&
+        surface.texture_type != VideoCore::TextureType::CubeMap &&
+        surface.pixel_format != PixelFormat::D24S8 && !surface.stencil_virtual &&
+        clear.texture_level == 0 && clear.texture_layer == 0 &&
+        r.left < r.right && r.bottom < r.top && r.right <= surface.GetScaledWidth() &&
+        r.top <= surface.GetScaledHeight()) {
+        renderpass_cache.DeferClear(DeferredClear{
+            .image = params.src_image,
+            .aspect = params.aspect,
+            .pipeline_flags = params.pipeline_flags,
+            .src_access = params.src_access,
+            .value = MakeClearValue(clear.value),
+            .width = surface.GetScaledWidth(),
+            .height = surface.GetScaledHeight(),
+            .rect = vk::Rect2D{
+                .offset = {static_cast<s32>(r.left), static_cast<s32>(r.bottom)},
+                .extent = {r.GetWidth(), r.GetHeight()},
+            },
+            .partial_command = std::move(record_clear),
+        });
+        ++RewindBoxPerf::counters.partial_held;
+        return;
+    }
+#endif
+    ++RewindBoxPerf::counters.partial;
+    scheduler.RecordIndependent(std::move(record_clear));
 }
 
 void TextureRuntime::NoteTransferSplit(const Surface& source) {
@@ -759,6 +790,59 @@ void NoteBlitShape(std::string_view path, const Surface& source, const Surface& 
 }
 
 } // Anonymous namespace
+
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+// Only guest texture copies and display transfers enter here. Internal cache
+// repairs, scaling, feedback and mip generation still run unconditionally.
+void TextureRuntime::Transfer(Surface& source, Surface& dest, const VideoCore::TextureBlit& shape,
+                              const VideoCore::TextureCopy* copy) {
+    const auto execute = [&] {
+        return copy ? CopyTextures(source, dest, *copy) : BlitTextures(source, dest, shape);
+    };
+    const auto& src = shape.src_rect;
+    const auto& dst = shape.dst_rect;
+    const auto plain = [](const Surface& s) {
+        return s.sample_count == 1 && s.levels == 1 && !s.IsCustom() && !s.is_storage &&
+               !s.HasShaderStorage() && !True(s.flags & VideoCore::SurfaceFlagBits::ShadowSource) &&
+               s.Aspect() == vk::ImageAspectFlagBits::eColor &&
+               s.texture_type != VideoCore::TextureType::CubeMap;
+    };
+    if (reuse_transfers && !transfer_gate.Probing()) {
+        transfer_gate.Record(false);
+        dest.transfer_history = {};
+        execute();
+        return;
+    }
+    if (!reuse_transfers || !plain(source) || !plain(dest) ||
+        source.Image() == dest.Image() || source.Overlaps(dest.addr, dest.size) ||
+        shape.src_level || shape.src_layer || dst.right <= dst.left || dst.top <= dst.bottom ||
+        !CoversWholeImage(dest, shape.dst_level, shape.dst_layer, dst.left, dst.bottom,
+                          dst.right - dst.left, dst.top - dst.bottom) ||
+        src.GetWidth() != dst.GetWidth() || src.GetHeight() != dst.GetHeight() ||
+        std::max(src.left, src.right) > source.GetScaledWidth() ||
+        std::max(src.top, src.bottom) > source.GetScaledHeight() ||
+        !source.IsRegionValid(source.GetInterval()) ||
+        renderpass_cache.FindDeferredClear(source.Image()) ||
+        renderpass_cache.FindDeferredClear(dest.Image())) {
+        execute();
+        return;
+    }
+    ++RewindBoxPerf::counters.reuse_candidates;
+    if (!source.transfer_serial) source.transfer_serial = ++next_transfer_serial;
+    const TransferHistory::Input key{source.transfer_serial, source.ModificationTick(),
+                                     src.left, src.top, src.right, src.bottom, copy != nullptr};
+    const bool hit = dest.transfer_history.Matches(key, dest.ModificationTick(), transfer_frame) &&
+                     dest.IsRegionValid(dest.GetInterval());
+    transfer_gate.Record(hit);
+    if (hit) {
+        ++RewindBoxPerf::counters.reuse_transfers;
+        RewindBoxPerf::counters.reuse_pixels += u64{dst.GetWidth()} * dst.GetHeight();
+    } else if (!execute()) {
+        return;
+    }
+    dest.transfer_history.Remember(key, dest.ModificationTick(), transfer_frame);
+}
+#endif
 
 bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
                                   const VideoCore::TextureBlit& blit) {
@@ -1103,7 +1187,7 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     // still holds only the clear value. The same Vulkan format encodes that value as the same
     // bits in the destination, which a copy or a nearest blit of it would write there.
     const DeferredClear* const held = renderpass_cache.FindDeferredClear(source.Image());
-    if (held == nullptr || held->aspect != vk::ImageAspectFlagBits::eColor ||
+    if (held == nullptr || held->partial_command || held->aspect != vk::ImageAspectFlagBits::eColor ||
         held->width != source.GetScaledWidth() || held->height != source.GetScaledHeight()) {
         return false;
     }
@@ -1875,7 +1959,8 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
 }
 
 vk::ImageView Surface::CopyImageView(
-    std::optional<Common::Rectangle<u32>> blend_rect) noexcept {
+    std::optional<Common::Rectangle<u32>> blend_rect, std::optional<u32> channel_reads,
+    bool stream_feedback) noexcept {
     auto& copy_handle = handles[Type::Copy];
     vk::ImageLayout copy_layout = vk::ImageLayout::eGeneral;
     if (!copy_handle) {
@@ -1902,7 +1987,9 @@ vk::ImageView Surface::CopyImageView(
 
     const u32 width = GetScaledWidth();
     const u32 height = GetScaledHeight();
-    u32 copy_x = 0, copy_y = 0, copy_width = width, copy_height = height;
+    const FeedbackCopy::Rect full{0, height, width, 0};
+    auto copy = FeedbackCopy::Single(full);
+    bool keep_general = false;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     const bool track_guest_snapshot = !blend_rect && instance.GetVendorID() == 0x106B &&
                                       levels == 1 && sample_count == 1 && !IsCustom() &&
@@ -1910,18 +1997,46 @@ vk::ImageView Surface::CopyImageView(
                                       texture_type != VideoCore::TextureType::CubeMap &&
                                       Aspect() == vk::ImageAspectFlagBits::eColor;
     if (track_guest_snapshot) {
-        const auto area = feedback_snapshot.RefreshArea(ModificationTick(), {0, height, width, 0});
-        if (area.left == area.right || area.bottom == area.top) {
+        const auto version = ModificationTick();
+        const auto control = feedback_snapshot.RefreshArea(version, full);
+        // Snake Eater repeatedly samples a just-rendered color target.
+        // Its persistent copy can stay GENERAL after the first transfer.
+        // Split damage is independent of channel reuse (all channels if off).
+        keep_general = stream_feedback && copy_layout == vk::ImageLayout::eGeneral;
+        if (channel_reads || stream_feedback) {
+            copy = feedback_snapshot.Request(version, full, channel_reads.value_or(15), stream_feedback);
+            if (channel_reads)
+                runtime.channel_gate.Record(copy.Pixels() < FeedbackCopy::Area(control));
+        } else {
+            copy = FeedbackCopy::Single(control);
+        }
+        if (stream_feedback && RewindBoxPerf::Enabled()) {
+            auto& c = RewindBoxPerf::counters;
+            c.fb_general += keep_general && copy.count;
+            c.fb_split += copy.count > 1;
+            if (copy.count > 1) {
+                FeedbackCopy::Rect box{};
+                for (u32 i = 0; i < copy.count; ++i)
+                    box = FeedbackCopy::Bounds(box, copy.regions[i]);
+                c.fb_split_pixels += FeedbackCopy::Area(box) - copy.Pixels();
+            }
+        }
+        if (channel_reads && RewindBoxPerf::Enabled()) {
+            auto& c = RewindBoxPerf::counters;
+            ++c.channel_requests;
+            c.channel_subset += *channel_reads != 15;
+            c.channel_control_copies += control.left != control.right;
+            c.channel_actual_copies += copy.count != 0;
+            c.channel_control_pixels += FeedbackCopy::Area(control);
+            c.channel_actual_pixels += copy.Pixels();
+        }
+        if (!copy.count) {
             if (RewindBoxPerf::Enabled()) {
                 ++RewindBoxPerf::counters.fb_guest_reused;
                 RewindBoxPerf::counters.fb_full_pixels += u64{width} * height;
             }
             return copy_handle.image_views[ViewType::Sample];
         }
-        copy_x = area.left;
-        copy_y = area.bottom;
-        copy_width = area.right - area.left;
-        copy_height = area.top - area.bottom;
     } else {
         // The blend path may update only its scissor in this same copy image.
         feedback_snapshot.Reset();
@@ -1936,31 +2051,32 @@ vk::ImageView Surface::CopyImageView(
         Aspect() == vk::ImageAspectFlagBits::eColor &&
         blend_rect->left < blend_rect->right && blend_rect->bottom < blend_rect->top &&
         blend_rect->right <= width && blend_rect->top <= height) {
-        copy_x = blend_rect->left;
-        copy_y = blend_rect->bottom;
-        copy_width = blend_rect->right - copy_x;
-        copy_height = blend_rect->top - copy_y;
+        copy = FeedbackCopy::Single(*blend_rect);
     }
 #else
     (void)blend_rect;
+    (void)channel_reads;
+    (void)stream_feedback;
 #endif
     auto& counters = RewindBoxPerf::counters;
     counters.fb_copies++;
     if (RewindBoxPerf::Enabled()) {
-        if (copy_width != width || copy_height != height)
-            counters.fb_partial_copies++;
-        for (u32 level = 0; level < levels; ++level) {
-            counters.fb_copy_pixels +=
-                u64{std::max(copy_width >> level, 1u)} * std::max(copy_height >> level, 1u);
-            counters.fb_full_pixels +=
-                u64{std::max(width >> level, 1u)} * std::max(height >> level, 1u);
+        if (levels == 1) {
+            counters.fb_partial_copies += copy.Pixels() < FeedbackCopy::Area(full);
+            counters.fb_copy_pixels += copy.Pixels();
+            counters.fb_full_pixels += FeedbackCopy::Area(full);
+        } else {
+            for (u32 level = 0; level < levels; ++level) {
+                const u64 pixels = u64{std::max(width >> level, 1u)} * std::max(height >> level, 1u);
+                counters.fb_copy_pixels += pixels;
+                counters.fb_full_pixels += pixels;
+            }
         }
     }
     runtime.renderpass_cache.EndRendering();
     runtime.ResolveClears({this});
     scheduler.RecordIndependent([params, copy_layout, levels = this->levels,
-                                 copy_x, copy_y, copy_width,
-                                 copy_height](vk::CommandBuffer cmdbuf) {
+                                 copy, keep_general](vk::CommandBuffer cmdbuf) {
         std::array pre_barriers = {
             vk::ImageMemoryBarrier{
                 .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
@@ -2007,7 +2123,12 @@ vk::ImageView Surface::CopyImageView(
         };
 
         boost::container::small_vector<vk::ImageCopy, 3> image_copies;
-        for (u32 level = 0; level < levels; level++) {
+        // Multiple regions are possible only on single-level color images.
+        const u32 count = levels == 1 ? copy.count : levels;
+        for (u32 i = 0; i < count; ++i) {
+            const u32 level = levels == 1 ? 0 : i;
+            const auto rect = copy.regions[levels == 1 ? i : 0];
+            const vk::Offset3D offset{static_cast<s32>(rect.left), static_cast<s32>(rect.bottom), 0};
             image_copies.push_back(vk::ImageCopy{
                 .srcSubresource{
                     .aspectMask = vk::ImageAspectFlagBits::eColor,
@@ -2015,31 +2136,43 @@ vk::ImageView Surface::CopyImageView(
                     .baseArrayLayer = 0,
                     .layerCount = 1,
                 },
-                .srcOffset = {static_cast<s32>(copy_x), static_cast<s32>(copy_y), 0},
+                .srcOffset = offset,
                 .dstSubresource{
                     .aspectMask = vk::ImageAspectFlagBits::eColor,
                     .mipLevel = level,
                     .baseArrayLayer = 0,
                     .layerCount = 1,
                 },
-                .dstOffset = {static_cast<s32>(copy_x), static_cast<s32>(copy_y), 0},
-                .extent = {std::max(copy_width >> level, 1u),
-                           std::max(copy_height >> level, 1u), 1},
+                .dstOffset = offset,
+                .extent = {std::max(rect.GetWidth() >> level, 1u),
+                           std::max(rect.GetHeight() >> level, 1u), 1},
             });
         }
 
+        if (keep_general) {
+            // Both images are already in GENERAL, which permits copies. Keep
+            // image-scoped hazards, including transfer writes from clears,
+            // shader reads of the old snapshot, and destination blending.
+            for (auto& barrier : pre_barriers)
+                barrier.newLayout = vk::ImageLayout::eGeneral;
+            for (auto& barrier : post_barriers)
+                barrier.oldLayout = vk::ImageLayout::eGeneral;
+            pre_barriers[0].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
+            pre_barriers[1].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
+            post_barriers[0].dstAccessMask |= vk::AccessFlagBits::eColorAttachmentRead;
+        }
         cmdbuf.pipelineBarrier(params.pipeline_flags, vk::PipelineStageFlagBits::eTransfer,
                                vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
 
-        cmdbuf.copyImage(params.src_image, vk::ImageLayout::eTransferSrcOptimal, params.dst_image,
-                         vk::ImageLayout::eTransferDstOptimal, image_copies);
+        cmdbuf.copyImage(params.src_image, pre_barriers[0].newLayout, params.dst_image,
+                         pre_barriers[1].newLayout, image_copies);
 
         cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
                                vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
     });
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    if (track_guest_snapshot) {
+    if (track_guest_snapshot && !channel_reads) {
         feedback_snapshot.Copied(ModificationTick());
     }
 #endif

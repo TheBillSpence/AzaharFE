@@ -14,6 +14,8 @@
 #include "common/settings.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/environment.h"
+#include "citra_libretro/ios_game_profile.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #endif
 #include "core/core.h"
 #include "core/loader/loader.h"
@@ -104,13 +106,31 @@ constexpr std::array<vk::DescriptorSetLayoutBinding, 2> UTILITY_BINDINGS = {{
      vk::ShaderStageFlagBits::eFragment}, // tex_normal
 }};
 
+static unsigned CompilerThreads(bool pipeline) {
+    const unsigned normal = std::max(std::thread::hardware_concurrency(), 2U) / 2;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    const auto cap = LibRetro::FetchVariable("AzaharCompilerLimit", "0");
+    const auto budget = LibRetro::IOSGame::Budget(
+        normal, cap == "1" ? 1u : cap == "2" ? 2u : 0u,
+        LibRetro::FetchVariable("AzaharPipelineBias", "off") == "on");
+    if (pipeline) {
+        LOG_INFO(Render_Vulkan, "[rb-perf] compiler pipelines={} shaders={}",
+                 budget.pipelines, budget.shaders);
+    }
+    return pipeline ? budget.pipelines : budget.shaders;
+#else
+    (void)pipeline;
+    return normal;
+#endif
+}
+
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
       update_queue{update_queue_},
-      num_worker_threads{std::max(std::thread::hardware_concurrency(), 2U) / 2},
+      num_worker_threads{CompilerThreads(true)},
       pipeline_workers{num_worker_threads, "Pipeline workers"},
-      shader_workers{num_worker_threads, "Shader workers"},
+      shader_workers{CompilerThreads(false), "Shader workers"},
       descriptor_heaps{
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), BUFFER_BINDINGS, 32},
           DescriptorHeap{instance, scheduler.GetMasterSemaphore(), TEXTURE_BINDINGS<1>},
@@ -136,11 +156,12 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
     };
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    // Use the experimental Vulkan optimization setting as opt-in, with
-    // an explicit negotiated float16 feature and profile-keyed cache.
+    // Specialization can be enabled without reducing arithmetic precision.
+    // Half RGB requires an independent opt-in and negotiated Float16 support.
     profile.vk_fragment_half = instance.IsShaderFloat16Supported() &&
                                !profile.vk_disable_spirv_optimizer &&
-                               profile.vk_use_spirv_generator;
+                               profile.vk_use_spirv_generator &&
+                               LibRetro::FetchVariable("AzaharHalfRGB", "off") == "on";
     LOG_INFO(Render_Vulkan, "Experimental FP16 TEV RGB arithmetic: {}",
              static_cast<bool>(profile.vk_fragment_half));
 #endif
@@ -632,6 +653,8 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                 IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::PipelineWait};
                 const auto deadline = pipeline->BuildDeadline();
 #if defined(HAVE_LIBRETRO)
+                const auto pipeline_start = AZFlight::ClockNs();
+                AZFlight::Mark(AZFlight::PipelineStartNs, pipeline_start);
                 scheduler.SetWorkerDependency(deadline);
 #endif
                 const bool done = deadline == std::chrono::steady_clock::time_point{}
@@ -642,6 +665,8 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                 }
 #if defined(HAVE_LIBRETRO)
                 scheduler.SetWorkerDependency({});
+                AZFlight::FinishWait(AZFlight::PipelineStartNs, AZFlight::PipelineLastUs,
+                                     AZFlight::PipelineMaxUs, AZFlight::ClockNs() - pipeline_start);
 #endif
 #else
                 pipeline->WaitDone();

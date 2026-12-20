@@ -41,6 +41,8 @@
 #include <cstdio>
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_frame_health.h"
+#include "core/arm/ios_native_preview.h"
+#include "core/arm/aot/session.h"
 #include "citra_libretro/ios_perf_profile.h"
 #endif
 
@@ -256,11 +258,79 @@ static void UpdateSettings() {
     Core::System::GetInstance().ApplySettings();
 }
 
+#ifdef IOS
+static void SnapshotAOT() {
+    auto& native = Core::AOT::session;
+    AZFlight::Mark(AZFlight::AotEntries, native.Count());
+    AZFlight::Mark(AZFlight::NativeAcceleration, native.accelerated && !native.Stale());
+    AZFlight::Mark(AZFlight::NativeClock, native.clock_calls);
+    AZFlight::Mark(AZFlight::NativeReads, native.direct_reads);
+    AZFlight::Mark(AZFlight::NativeWrites, native.direct_writes);
+    AZFlight::Mark(AZFlight::NativeRescues, native.cache_rescues);
+    AZFlight::Mark(AZFlight::AotCalls, native.calls);
+    AZFlight::Mark(AZFlight::AotTicks, native.ticks);
+    AZFlight::Mark(AZFlight::AotFallbackTicks, native.fallback);
+    AZFlight::Mark(AZFlight::AotMisses, native.misses);
+    AZFlight::Mark(AZFlight::AotStale, native.Stale());
+    AZFlight::Mark(AZFlight::CpuStart, native.Stale() ? AZFlight::BundleRejected :
+                    native.ticks ? AZFlight::BundleRunning : AZFlight::BundleReady);
+}
+
+static void ReportAOT(bool final = false) {
+    if (final && Core::AOT::session.HasPack())
+        SnapshotAOT();
+    char line[256];
+    auto& native = Core::AOT::session;
+    if (native.HasPack()) {
+        native.Report(line, sizeof(line));
+        LibRetro::DisplayMessage(line);
+    }
+    using namespace AZFlight;
+    const auto stat = [](AZFlight::Slot slot) {
+        return static_cast<unsigned long long>(Get(core_record.load(std::memory_order_relaxed), slot));
+    };
+    std::snprintf(line, sizeof(line), "AOT27 accelerated=%llu clockCalls=%llu directReads=%llu directWrites=%llu cacheRescues=%llu",
+                  stat(NativeAcceleration), stat(NativeClock), stat(NativeReads), stat(NativeWrites), stat(NativeRescues));
+    LibRetro::DisplayMessage(line);
+    std::snprintf(line, sizeof(line), "AOT27 compositeMode=%llu stage=%llu real=%llu extra=%llu dropped=%llu fallback=%llu shader=%llu fenceUs=%llu drawUs=%llu peakUs=%llu leases=%llu",
+                  stat(CompositeMode), stat(CompositeStage), stat(CompositeReal), stat(CompositeExtra),
+                  stat(CompositeDropped), stat(CompositeFallback), stat(CompositeShader),
+                  stat(CompositeWaitUs), stat(CompositeDrawUs), stat(CompositePeakUs), stat(CompositeLeases));
+    LibRetro::DisplayMessage(line);
+    if (native.HasPack() && (final || native.frames == 300 || native.frames % 900 == 0))
+        native.ReportHints(final, [](const char* hints) { LibRetro::DisplayMessage(hints); });
+}
+
+static void ReportNativeMemory() {
+    using namespace Core::NativePreview;
+    char report[224];
+    std::snprintf(report, sizeof(report),
+                  "NATIVE27 memory_jit=%u memory_fastinterp=%u profiling=%u read_only_runs=%llu with_store_runs=%llu",
+                  memory_jit.load(), memory_interp.load(), static_cast<unsigned>(measure.load()),
+                  static_cast<unsigned long long>(read_runs.load()),
+                  static_cast<unsigned long long>(write_runs.load()));
+    LibRetro::DisplayMessage(report);
+}
+#endif
+
 /**
  * libretro callback; Called every game tick.
  */
 void retro_run() {
 #ifdef IOS
+    auto& native = Core::AOT::session;
+    if (native.HasPack()) SnapshotAOT();
+    if (Core::NativePreview::active.load(std::memory_order_relaxed)) {
+        AZFlight::Mark(AZFlight::ScanJitBindings, Core::NativePreview::jit_hits.load());
+        AZFlight::Mark(AZFlight::ScanInterpBindings, Core::NativePreview::interp_hits.load());
+    }
+    if (++native.frames == 2 || native.frames % 300 == 0) {
+        if (native.HasPack() || AZFlight::Get(AZFlight::core_record.load(), AZFlight::CompositeMode))
+            ReportAOT();
+    }
+    if (Core::NativePreview::measure.load(std::memory_order_relaxed) &&
+        Core::NativePreview::frames.fetch_add(1, std::memory_order_relaxed) % 300 == 299)
+        ReportNativeMemory();
     AZFlight::RoleScope role{AZFlight::Role::Producer};
     AZFlight::Scope flight{AZFlight::CorePhase, 1};
     AZFlight::Mark(AZFlight::CoreSlices, 0);
@@ -719,6 +789,11 @@ void retro_reset() {
  * libretro callback; Called when a game is to be loaded.
  */
 bool retro_load_game(const struct retro_game_info* info) {
+#ifdef IOS
+    Core::NativePreview::Reset();
+    Core::AOT::state_title = Core::AOT::state_code = 0;
+    Core::AOT::session.Reset();
+#endif
     LOG_INFO(Frontend, "Starting Azahar RetroArch game...");
 
 #if CITRA_ARCH(x86_64) && CITRA_HAS_SSE42
@@ -766,6 +841,16 @@ bool retro_load_game(const struct retro_game_info* info) {
             }
             return false;
         }
+#if defined(IOS) && defined(ENABLE_VULKAN)
+        // Use the validated loader for all supported containers, including
+        // compressed games. No extra ROM reads on the main thread.
+        if (Settings::values.graphics_api.GetValue() == Settings::GraphicsAPI::Vulkan) {
+            u64 id{};
+            if (loader->ReadProgramId(id) != Loader::ResultStatus::Success)
+                id = 0;
+            LibRetro::ReportGameTitle(id);
+        }
+#endif
         // Stash the loader so System::Load can reuse it instead of re-opening
         Core::System::GetInstance().RegisterAppLoaderEarly(loader);
     }
@@ -850,9 +935,41 @@ bool retro_load_game(const struct retro_game_info* info) {
     return true;
 }
 
+static std::optional<std::vector<u8>> savestate = {};
+
+#ifdef IOS
+extern "C" __attribute__((visibility("default"))) bool azahar_ios_state_identity(
+    uint64_t* title, uint64_t* code) {
+    auto& system = Core::System::GetInstance();
+    if (!title || !code || !system.IsPoweredOn() ||
+        system.GetSaveStateStatus() == Core::System::SaveStateStatus::LOADING ||
+        !system.GetAppLoader().SupportsSaveStates())
+        return false;
+    *title = Core::AOT::state_title;
+    *code = Core::AOT::state_code;
+    return *title && *code;
+}
+#endif
+
 void retro_unload_game() {
+    savestate.reset();
+#ifdef IOS
+    if (Core::NativePreview::active.load()) {
+        ReportNativeMemory();
+        char report[128];
+        std::snprintf(report, sizeof(report), "NATIVE27 jit_translations=%u fastinterp_bindings=%u",
+                      Core::NativePreview::jit_hits.load(), Core::NativePreview::interp_hits.load());
+        LibRetro::DisplayMessage(report);
+    }
+    Core::NativePreview::Reset();
+#endif
     LOG_DEBUG(Frontend, "Unloading game...");
     Core::System::GetInstance().Shutdown();
+#ifdef IOS
+    if (Core::AOT::session.HasPack() || AZFlight::Get(AZFlight::core_record.load(), AZFlight::CompositeMode))
+        ReportAOT(true);
+    Core::AOT::session.Reset();
+#endif
 }
 
 unsigned retro_get_region() {
@@ -905,7 +1022,6 @@ static bool DrainAsyncOperations(Core::System& system) {
     return true;
 }
 
-std::optional<std::vector<u8>> savestate = {};
 
 size_t retro_serialize_size() {
     auto& system = Core::System::GetInstance();
@@ -928,6 +1044,13 @@ size_t retro_serialize_size() {
 }
 
 bool retro_serialize(void* data, size_t size) {
+#ifdef IOS
+    // Let the host release the staging buffer if the device is short of RAM.
+    if (!data) {
+        savestate.reset();
+        return false;
+    }
+#endif
     if (!savestate.has_value())
         return false;
     if (size < savestate->size())
@@ -946,8 +1069,9 @@ bool retro_unserialize(const void* data, size_t size) {
         return false;
     }
 
-    std::vector<u8> buffer(static_cast<const u8*>(data), static_cast<const u8*>(data) + size);
     try {
+        if (!data || size < 256) return false;
+        std::vector<u8> buffer(static_cast<const u8*>(data), static_cast<const u8*>(data) + size);
         return system.LoadStateBuffer(std::move(buffer));
     } catch (const std::exception& e) {
         LOG_ERROR(Frontend, "Error loading state: {}", e.what());

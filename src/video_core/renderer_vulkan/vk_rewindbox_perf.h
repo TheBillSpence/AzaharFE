@@ -21,6 +21,18 @@ namespace Vulkan::RewindBoxPerf {
 /// frontend copies the lines carrying "[rb-perf]" into its session journal, so a device test
 /// shows where the time of a frame goes at a high internal resolution.
 struct Counters {
+    u64 gate_wait_ns{};   ///< portion of submission backpressure before the worker submits
+    u64 screen_passes{};  ///< composition passes, including unpaired screens
+    u64 partial_held{};   ///< bounded clears eligible to join the next pass
+    u64 partial_folded{}; ///< partial attachment clears folded into an existing guest pass
+    u64 compiled_runs{};
+    u64 replayed_writes{};
+    u64 screen_pairs{};
+    u64 reuse_candidates{};
+    u64 reuse_transfers{};
+    u64 reuse_pixels{};
+    u64 material_draws{}, material_hits{}, removed_stages{}, lights_elided{};
+    u64 alpha_elided{}, rejected_draws{}, fixed_hits{}, index_hits{}, linear_draws{}, draw_bytes_saved{};
     u64 passes{};       ///< render passes begun (draws, blits, conversions)
     u64 folded{};       ///< deferred clears a render pass took as its load operation
     u64 flushed{};      ///< deferred clears recorded as separate clear commands
@@ -48,7 +60,14 @@ struct Counters {
     u64 retained{};     ///< render targets kept registered across a memory fill of all of them
     u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
     u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
-    u64 fb_guest_reused{}; ///< complete guest snapshots used without a transfer
+    u64 fb_general{}, fb_split{}, fb_split_pixels{};
+    u64 fb_guest_reused{}; ///< guest snapshots used without a transfer
+    u64 channel_requests{};
+    u64 channel_subset{}; ///< reads demanding fewer than all four channels
+    u64 channel_control_copies{};
+    u64 channel_actual_copies{};
+    u64 channel_control_pixels{};
+    u64 channel_actual_pixels{};
     u64 fb_texture_requests{}; ///< guest texture feedback snapshots requested
     u64 fb_shared_blend{}; ///< blend snapshots reused from the last texture unit
     u64 unused_textures{}; ///< enabled 2D units not read by the fragment shader

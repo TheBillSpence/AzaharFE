@@ -15,6 +15,13 @@
 #include "common/string_util.h"
 #include "common/swap.h"
 #include "core/core.h"
+#ifdef IOS
+#include <cstdio>
+#include "citra_libretro/environment.h"
+#include "citra_libretro/ios_flight_recorder.h"
+#include "core/arm/ios_native_preview.h"
+#include "core/arm/aot/session.h"
+#endif
 #include "core/file_sys/ncch_container.h"
 #include "core/file_sys/title_metadata.h"
 #include "core/hle/kernel/kernel.h"
@@ -171,9 +178,58 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
             return patch_result;
 
         codeset->entrypoint = codeset->CodeSegment().addr;
+#ifdef IOS
+        AZFlight::Mark(AZFlight::GameTitle, program_id);
+        Core::AOT::state_title = program_id;
+        const size_t state_bytes = codeset->CodeSegment().size;
+        Core::AOT::state_code = state_bytes && state_bytes <= code.size()
+            ? Core::AOT::Fingerprint(code.data(), state_bytes) : 0;
+        bool bind_native = false;
+        if (!Settings::values.use_cpu_jit &&
+            LibRetro::FetchVariable("AzaharAOTSelected", "off") == "on") {
+            auto& native = Core::AOT::session;
+            const auto bytes = codeset->CodeSegment().size;
+            const bool indexed = LibRetro::FetchVariable("AzaharAOTIndexed", "off") == "on";
+            const char* result = native.Open(Core::AOT::BundledLibrary(program_id, indexed), program_id,
+                codeset->entrypoint, code.data(), bytes <= code.size() ? bytes : 0);
+            bind_native = native.HasPack();
+            native.accelerated = bind_native &&
+                LibRetro::FetchVariable("AzaharNativeMode", "auto") != "compat";
+            AZFlight::Mark(AZFlight::CpuStart, bind_native ? AZFlight::BundleReady : AZFlight::BundleRejected);
+            AZFlight::Mark(AZFlight::AotEntries, native.Count());
+            char line[160];
+            std::snprintf(line, sizeof(line), "AOT27 status=%s title=%016llX entries=%u fallback=fastinterp",
+                          result, static_cast<unsigned long long>(program_id), native.Count());
+            LibRetro::DisplayMessage(line);
+            if (!bind_native)
+                native.Reset();
+        }
+        if (!bind_native && Core::NativePreview::Supported(program_id) &&
+            LibRetro::FetchVariable("AzaharNativePreview", "off") == "on") {
+            const std::size_t bytes = codeset->CodeSegment().size;
+            auto prepared = Core::NativePreview::Scan(program_id, codeset->entrypoint,
+                code.data(), bytes <= code.size() ? bytes : 0);
+            Core::NativePreview::measure.store(
+                LibRetro::FetchVariable("AzaharDeepProfile", "off") == "on");
+            AZFlight::Mark(AZFlight::ScanTargets, prepared.targets);
+            AZFlight::Mark(AZFlight::ScanKernels, prepared.entries.size());
+            char report[192];
+            std::snprintf(report, sizeof(report),
+                          "NATIVE27 scan title=%016llX targets=%u kernels=%u truncated=%u read_only=%u with_store=%u",
+                          static_cast<unsigned long long>(program_id), prepared.targets,
+                          static_cast<unsigned>(prepared.entries.size()),
+                          static_cast<unsigned>(prepared.truncated), prepared.reads, prepared.writes);
+            LibRetro::DisplayMessage(report);
+            Core::NativePreview::Publish(std::move(prepared));
+        }
+#endif
         codeset->memory = std::move(code);
 
         process = system.Kernel().CreateProcess(std::move(codeset));
+#ifdef IOS
+        if (bind_native)
+            Core::AOT::session.table = process->vm_manager.page_table.get();
+#endif
 
         // Attach a resource limit to the process based on the resource limit category
         const auto category = static_cast<Kernel::ResourceLimitCategory>(

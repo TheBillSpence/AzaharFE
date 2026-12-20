@@ -23,6 +23,7 @@ class MemorySystem;
 #include "video_core/rasterizer_interface.h"
 
 namespace Pica {
+class CommandPlans;
 
 class DebugContext;
 class ShaderEngine;
@@ -414,6 +415,9 @@ private:
     GeometryPipeline geometry_pipeline;
     PrimitiveAssembler primitive_assembler;
     CommandList cmd_list;
+#ifdef IOS
+    std::unique_ptr<CommandPlans> command_plans;
+#endif
     std::unique_ptr<ShaderEngine> shader_engine;
     /// RewindBox: interpreter for the few vertices of ComputeDrawCover (no JIT compilation of a
     /// shader the GPU runs: that took one whole-program compile per shader, a hitch).

@@ -10,7 +10,19 @@ int main() {
     static_assert(LegacyBytes == 112);
     static_assert(AllocationBytesV2 == 136);
     static_assert(CoreBytesV3 == 224);
-    static_assert(sizeof(Record) == 320);
+    static_assert(GpuBytesV4 == 320);
+    static_assert(NativeBytesV5 == 384);
+    static_assert(RendererBytesV6 == 608);
+    static_assert(CompositeBytesV7 == 736);
+    static_assert(RoutingBytesV8 == 832 && sizeof(Record) == 896);
+    static_assert(RoutingVersion + 1 == Version);
+    constexpr std::size_t sizes[] = {112, 136, 224, 320, 384, 608, 736, 832, 896};
+    for (unsigned i = 0; i < 9; ++i) {
+        for (unsigned j = 0; j < 9; ++j)
+            assert(ValidRecord(LegacyVersion + i, sizes[j]) == (i == j));
+        assert(!ValidRecord(LegacyVersion + i, sizes[i] - 1));
+    }
+    assert(!ValidRecord(Version + 1, sizeof(Record)));
     Record local{};
     RegisterCore(&local);
     {
@@ -30,7 +42,14 @@ int main() {
         assert(DriverSlot() == Count && Get(&local, DriverWorker) == 0);
     }
     assert(Get(&local, CorePhase) == 0);
+    Mark(PipelineStartNs, ClockNs());
+    FinishWait(PipelineStartNs, PipelineLastUs, PipelineMaxUs, 4121700000ULL);
+    FinishWait(PipelineStartNs, PipelineLastUs, PipelineMaxUs, 53001);
+    assert(Get(&local, PipelineStartNs) == 0 && Get(&local, PipelineLastUs) == 53);
+    assert(Get(&local, PipelineMaxUs) == 4121700);
     RegisterCore(nullptr);
+    FinishWait(PipelineStartNs, PipelineLastUs, PipelineMaxUs, 4000);
+    assert(Get(&local, PipelineLastUs) == 53);
     {
         Scope disabled{CorePhase, 5};
         Scope unknown{DriverSlot(), 2};
@@ -55,6 +74,12 @@ int main() {
         Scope present{PresentPhase, 5};
         Scope scheduler{SchedulerProducer, 8};
         Mark(VideoReturned, 1235);
+        Mark(CpuStart, BundleRunning);
+        Mark(PermissionWaitMs, 75);
+        Mark(AotTicks, 1ULL << 36);
+        Mark(AotFallbackTicks, 67);
+        for (unsigned i = PressureTick; i < Count; ++i)
+            Mark(static_cast<Slot>(i), (1ULL << 38) + i);
         Mark(FailureWait, 2);
         Publish(r, FailureContextReady, 5);
         _exit(0);
@@ -69,6 +94,11 @@ int main() {
     assert(Get(r, CorePhase) == 5 && Get(r, PresentPhase) == 5);
     assert(Get(r, SchedulerProducer) == 8 && Get(r, VideoReturned) == 1235);
     assert(ReadPublished(r, FailureContextReady) == 5 && Get(r, FailureWait) == 2);
+    assert(Get(r, CpuStart) == BundleRunning && Get(r, PermissionWaitMs) == 75);
+    assert(Get(r, AotTicks) == (1ULL << 36) && Get(r, AotFallbackTicks) == 67);
+    assert(CpuName(Get(r, CpuStart))[0] == 'n' && CpuName(999)[0] == 'u');
+    for (unsigned i = PressureTick; i < Count; ++i)
+        assert(Get(r, static_cast<Slot>(i)) == (1ULL << 38) + i);
     Put(nullptr, Clean, 1);
     assert(Get(nullptr, Clean) == 0);
     munmap(r, sizeof(Record));

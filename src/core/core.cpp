@@ -28,6 +28,11 @@
 #include "core/hle/service/ir/ir_user.h"
 #if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
 #include "core/arm/dynarmic/arm_dynarmic.h"
+#ifdef IOS
+#include "core/arm/dynarmic/arm_exclusive_monitor.h"
+#include "core/arm/aot/session.h"
+#include "core/arm/ios_cpu_switch.h"
+#endif
 #endif
 #ifndef IOS
 #include "core/arm/dyncom/arm_dyncom.h"
@@ -73,6 +78,61 @@
 #include "video_core/renderer_base.h"
 
 namespace Core {
+#if defined(IOS) && (CITRA_ARCH(x86_64) || CITRA_ARCH(arm64))
+bool FastInterp::ARM_FastInterp::PromoteAll(Core::System& system) {
+    if (!system.IsPoweredOn() || Settings::values.use_cpu_jit || AOT::session.HasPack())
+        return false;
+    const auto n = system.GetNumCores();
+    if (n == 0 || n > 4) return false;
+    std::scoped_lock lock{system.Kernel().GetHLELock()};
+    std::array<ARM_FastInterp*, 4> current{};
+    for (u32 i = 0; i < n; ++i) {
+        current[i] = dynamic_cast<ARM_FastInterp*>(&system.GetCore(i));
+        if (!current[i] || current[i]->late_backend_) return false;
+    }
+    auto monitor = std::make_shared<DynarmicExclusiveMonitor>(system.Memory(), n);
+    // Nothing is published until all cores have accepted the register file.
+    const bool ready = IOSCPU::StageAll<ARM_Interface>(n, [&](unsigned i) {
+        auto& old = *current[i];
+        auto next = std::make_unique<ARM_Dynarmic>(system, system.Memory(), i, old.timer,
+                                                   *monitor, &old.page_table_);
+        ThreadContext ctx{}, verify{};
+        old.SaveContext(ctx);
+        next->LoadContext(ctx);
+        next->SetCP15Register(CP15_THREAD_UPRW, old.GetCP15Register(CP15_THREAD_UPRW));
+        next->SetCP15Register(CP15_THREAD_URO, old.GetCP15Register(CP15_THREAD_URO));
+        next->SaveContext(verify);
+        if (ctx.cpu_registers != verify.cpu_registers || ctx.cpsr != verify.cpsr ||
+            ctx.fpu_registers != verify.fpu_registers || ctx.fpscr != verify.fpscr ||
+            ctx.fpexc != verify.fpexc ||
+            next->GetCP15Register(CP15_THREAD_UPRW) != old.GetCP15Register(CP15_THREAD_UPRW) ||
+            next->GetCP15Register(CP15_THREAD_URO) != old.GetCP15Register(CP15_THREAD_URO))
+            next.reset();
+        return next;
+    }, [&](unsigned i, std::unique_ptr<ARM_Interface> next) noexcept {
+        auto& old = *current[i];
+        // Crossing a CPU boundary may invalidate a reservation. A following
+        // STREX must fail and retry, never succeed using a stale reservation.
+        old.exclusive_.valid = false;
+        old.late_monitor_ = monitor;
+        old.late_backend_ = std::move(next);
+        old.promoted_.store(old.late_backend_.get(), std::memory_order_release);
+    });
+    if (ready) Settings::values.use_cpu_jit = true;
+    return ready;
+}
+
+// Only the frontend emulation thread calls this, following the same debugger
+// permission, executable mapping probe and cache reservation used at boot.
+extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_promote() {
+    try {
+        return FastInterp::ARM_FastInterp::PromoteAll(System::GetInstance());
+    } catch (...) {
+        return false;
+    }
+}
+#endif
+
 
 /*static*/ System System::s_instance;
 
@@ -1031,10 +1091,16 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
     if (Archive::is_loading::value) {
         // When loading, we want to make sure any lingering state gets cleared out before we begin.
         // Shutdown, but persist a few things between loads...
+#ifdef IOS
+        // A state restores fresh address spaces. Never reuse a pre-load guest mapping.
+        AOT::session.table = nullptr;
+        AOT::session.Invalidate();
+#endif
         Shutdown(true);
-
-        [[maybe_unused]] const System::ResultStatus result =
+        const System::ResultStatus result =
             Init(*m_emu_window, m_secondary_window, mem_mode, num_cores);
+        if (result != ResultStatus::Success)
+            throw std::runtime_error("Failed to initialize the restored system");
     }
 
     // Flush on save, don't flush on load
@@ -1075,6 +1141,18 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         // The title lists and bundles of AM are not saved, they come from the host files.
         LoadAMTitles();
 
+#ifdef IOS
+        auto& native = AOT::session;
+        if (native.HasPack()) {
+            for (const auto& restored : kernel->GetProcessList()) {
+                if (restored && restored->codeset && restored->codeset->program_id == AOT::state_title) {
+                    native.table = restored->vm_manager.page_table.get();
+                    native.Invalidate();
+                    break;
+                }
+            }
+        }
+#endif
         // Re-register gpu callback, because gsp service changed after service_manager got
         // serialized
         auto gsp = service_manager->GetService<Service::GSP::GSP_GPU>("gsp::Gpu");

@@ -3,12 +3,13 @@ name: SUPER-EXPERIMENTAL DISPLAY IPA
 on:
   workflow_dispatch:
     inputs:
-      publish_v1_2_0:
-        description: Publish the validated official v1.2.0 IPA (only if release does not exist)
+      publish_v1_3_0:
+        description: Publish the validated official v1.3.0 IPA (only if release does not exist)
         type: boolean
         default: false
   push:
-    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT]
+    paths-ignore: ['tools/ios-aot/**', '.github/workflows/ios-aot.yml']
+    branches: [SUPER-EXPERIMENTAL-DISPLAY, SUPER-EXPERIMENTAL-DISPLAY-NEXT, experiment/channel-reuse, experiment/mgs3d-native, experiment/arm64-aot]
 
 # Avoid spending scarce macOS runners compiling superseded iPhone builds.
 # Preserve the already queued #8 stability baseline once, then coalesce later builds.
@@ -22,7 +23,7 @@ permissions:
 
 jobs:
   jit-regression:
-    if: github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0') || contains(github.event.head_commit.message, '[jit-test]')) || inputs.publish_v1_2_0 == true
+    if: github.event_name == 'push' && (startsWith(github.event.head_commit.message, 'Release AzaharFE v1.3.0') || contains(github.event.head_commit.message, '[jit-test]')) || inputs.publish_v1_3_0 == true
     uses: ./.github/workflows/jit-harness.yml
     with:
       include_macos: false
@@ -52,10 +53,23 @@ jobs:
             "$RUNNER_TEMP/options.o" -framework Foundation -framework GameController -framework CoreGraphics -o "$RUNNER_TEMP/apple-input-test"
           "$RUNNER_TEMP/apple-input-test"
 
+      - name: Test save slots, atomic replacement, controller spacing and rotation
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++17 -O2 -fobjc-arc -Iios-app/AzaharIOS tools/ios-input-tests/state_archive.mm -framework Foundation -o "$RUNNER_TEMP/state-files"
+          "$RUNNER_TEMP/state-files"
+          xcrun clang++ -std=c++17 -O2 -Iios-app/AzaharIOS tools/ios-input-tests/deck.cpp -o "$RUNNER_TEMP/controller-layout"
+          "$RUNNER_TEMP/controller-layout"
+
       - name: Test FastInterp condition flags
         run: |
           xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/fastinterp_flags.cpp -o "$RUNNER_TEMP/fastinterp-flags"
           "$RUNNER_TEMP/fastinterp-flags"
+          xcrun clang++ -std=c++20 -O2 -DIOS=1 -Isrc tools/ios-input-tests/native_preview.cpp -o "$RUNNER_TEMP/native-preview"
+          "$RUNNER_TEMP/native-preview"
+          xcrun clang++ -std=c++20 -O2 -Isrc -dynamiclib tools/ios-input-tests/aot_mock.cpp -o "$RUNNER_TEMP/native.dylib"
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/aot.cpp -o "$RUNNER_TEMP/native-test"
+          "$RUNNER_TEMP/native-test" "$RUNNER_TEMP/native.dylib"
 
       - name: Test save transfer round trip and backup safety
         run: |
@@ -76,6 +90,10 @@ jobs:
           "$RUNNER_TEMP/jit-pool-test"
           xcrun clang++ -std=c++17 -O2 -Isrc tools/ios-input-tests/flight_recorder.cpp -o "$RUNNER_TEMP/flight-test"
           "$RUNNER_TEMP/flight-test"
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/late_jit.cpp -o "$RUNNER_TEMP/late-jit"
+          "$RUNNER_TEMP/late-jit"
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-video-tests/native_metal.cpp -o "$RUNNER_TEMP/native-metal"
+          "$RUNNER_TEMP/native-metal"
           xcrun clang++ -std=c++20 -O2 -pthread -DIOS=1 -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
           "$RUNNER_TEMP/gpu-health"
 
@@ -104,13 +122,16 @@ jobs:
           "$RUNNER_TEMP/build-identity-test" "$fixture"
 
       - name: Install build tools
-        run: brew install ninja xcodegen
+        run: HOMEBREW_NO_AUTO_UPDATE=1 brew install ninja xcodegen
 
       - name: Show environment
         run: |
           set -euo pipefail
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-path
+          if ! xcrun -sdk iphoneos metal -v; then
+            xcodebuild -downloadComponent MetalToolchain || echo "Device shader compilation will be available"
+          fi
           xcodegen --version
           cmake --version
 
@@ -180,6 +201,19 @@ jobs:
         run: |
           git -c 'url.https://github.com/.insteadOf=git@github.com:' \
             submodule update --init --recursive --depth 1 --jobs 4
+
+      - name: Check graphics plan replay, transfer invalidation and native function folding
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-video-tests/experiments.cpp -o "$RUNNER_TEMP/experiments"
+          "$RUNNER_TEMP/experiments"
+
+      - name: Test framebuffer channel reuse and copy regions
+        run: |
+          set -euo pipefail
+          xcrun clang++ -std=c++20 -O2 -Isrc -Iexternals/boost -Iexternals/fmt/include -Iexternals/xxHash \
+            tools/ios-video-tests/feedback_channels.cpp -o "$RUNNER_TEMP/feedback-channels"
+          "$RUNNER_TEMP/feedback-channels"
 
       - name: Test Vulkan texture dependencies and uniform reuse
         run: |
@@ -273,6 +307,14 @@ jobs:
         run: |
           set -euo pipefail
           ninja -C build-ios-libretro -j 3 \
+            src/core/CMakeFiles/citra_core.dir/core.cpp.o \
+            src/core/CMakeFiles/citra_core.dir/savestate.cpp.o \
+            src/core/CMakeFiles/citra_core.dir/loader/ncch.cpp.o \
+            src/citra_libretro/CMakeFiles/citra_libretro.dir/citra_libretro.cpp.o \
+            src/core/CMakeFiles/citra_core.dir/arm/fastinterp/fastinterp.cpp.o \
+            src/core/CMakeFiles/citra_core.dir/arm/dynarmic/arm_dynarmic.cpp.o \
+            src/citra_libretro/CMakeFiles/citra_libretro.dir/ios_native_metal.mm.o \
+            src/citra_libretro/CMakeFiles/citra_libretro.dir/ios_moltenvk_bridge.cpp.o \
             src/video_core/CMakeFiles/video_core.dir/renderer_software/sw_rasterizer.cpp.o \
             src/video_core/CMakeFiles/video_core.dir/shader/shader_jit.cpp.o \
             src/video_core/CMakeFiles/video_core.dir/shader/shader_jit_a64_compiler.cpp.o
@@ -291,8 +333,9 @@ jobs:
           exports="$RUNNER_TEMP/core-exports.txt"
           xcrun nm -gUj "$dylib" > "$exports"
           required=(
-            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
-            azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
+            retro_serialize_size retro_serialize retro_unserialize azahar_ios_state_identity
+            azahar_jit_request_halt azahar_ios_jit_promote azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
+            azahar_ios_vk_native_mode azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
             azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback
             azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer
             azahar_ios_vk_present_frame azahar_ios_vk_present_extent azahar_ios_vk_present_stage
@@ -307,7 +350,7 @@ jobs:
           done
 
       - name: Disable sandbox checkout for official release
-        if: (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0')) || inputs.publish_v1_2_0 == true
+        if: (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.3.0')) || inputs.publish_v1_3_0 == true
         run: |
           set -euo pipefail
           app="ios-app/.derived/Build/Products/Release-iphoneos/AzaharIOS.app"
@@ -331,7 +374,7 @@ jobs:
           cp "$dylib" "$app/Frameworks/azahar_libretro.dylib"
           lipo "$app/AzaharIOS" -verify_arch arm64
           plutil -lint "$app/Info.plist"
-          test "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist" )" = 'AzaharFE SUPER'
+          test "$( /usr/libexec/PlistBuddy -c 'Print :CFBundleDisplayName' "$app/Info.plist" )" = 'azaharFE'
           test -f "$app/Assets.car"
 
           # A public build key identifies this exact manifest, not an activation secret.
@@ -339,6 +382,7 @@ jobs:
           python3 tools/release-identity.py verify "$app"
           cp LICENSE.txt "$app/LICENSE.txt"
           cp AZAHARFE-NOTICE.md "$app/AZAHARFE-NOTICE.md"
+          cp tools/ios-aot/NOTICE.txt "$app/3dsrecomp-NOTICE.txt"
 
       - name: Sign publisher manifest (canonical branch only)
         if: github.repository == 'TheBillSpence/AzaharFE' && github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY'
@@ -410,16 +454,18 @@ jobs:
         with:
           name: azahar-super-experimental-display-unsigned
           path: verified
+      - name: Use the distribution filename for provenance
+        run: mv verified/azahar-super-experimental-display-unsigned.ipa verified/azaharFE.ipa
       - name: Sign build provenance
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
         with:
-          subject-path: verified/azahar-super-experimental-display-unsigned.ipa
+          subject-path: verified/azaharFE.ipa
       - name: Independently verify the build signature
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          gh attestation verify verified/azahar-super-experimental-display-unsigned.ipa \
+          gh attestation verify verified/azaharFE.ipa \
             --repo TheBillSpence/AzaharFE \
             --signer-workflow TheBillSpence/AzaharFE/.github/workflows/super-experimental-display.yml \
             --source-ref refs/heads/SUPER-EXPERIMENTAL-DISPLAY \
@@ -427,7 +473,7 @@ jobs:
             --deny-self-hosted-runners
 
   official-release:
-    if: github.repository == 'TheBillSpence/AzaharFE' && github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY' && (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.2.0') || inputs.publish_v1_2_0 == true)
+    if: github.repository == 'TheBillSpence/AzaharFE' && github.ref == 'refs/heads/SUPER-EXPERIMENTAL-DISPLAY' && (github.event_name == 'push' && startsWith(github.event.head_commit.message, 'Release AzaharFE v1.3.0') || inputs.publish_v1_3_0 == true)
     needs: [ios-frontend, jit-regression, attest-ipa]
     runs-on: ubuntu-latest
     permissions:
@@ -443,7 +489,7 @@ jobs:
         with:
           name: azahar-super-experimental-display-unsigned
           path: official
-      - name: Publish official AzaharFE v1.2.0
+      - name: Publish official AzaharFE v1.3.0
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -451,29 +497,40 @@ jobs:
         run: |
           set -euo pipefail
           cd official
-          mv azahar-super-experimental-display-unsigned.ipa AzaharFE.ipa
-          unzip -tq AzaharFE.ipa
+          mv azahar-super-experimental-display-unsigned.ipa azaharFE.ipa
+          unzip -tq azaharFE.ipa
           python3 - <<'PY'
-          import plistlib, zipfile
-          with zipfile.ZipFile("AzaharFE.ipa") as z:
+          import json, os, plistlib, zipfile
+          with zipfile.ZipFile("azaharFE.ipa") as z:
+              assert len(z.namelist()) == len(set(z.namelist()))
+              assert all(n.startswith("Payload/AzaharIOS.app/") or n == "Payload/" for n in z.namelist())
+              assert not any("AZNative" in n or n.lower().endswith((".cci",".3ds",".cxi",".azs",".sav")) for n in z.namelist())
+              assert len(z.read("Payload/AzaharIOS.app/AZBuildIdentity.sig")) == 64
+              assert json.loads(z.read("Payload/AzaharIOS.app/AZBuildIdentity.json"))["commit"] == os.environ["RELEASE_SHA"]
+              frontend = z.read("Payload/AzaharIOS.app/AzaharIOS")
+              for item in [b"STATE27 begin=", b"FLIGHT27 v9", b"azahar_ios_state_identity", b"retro_unserialize", b"Stop this game?", b"Reset game settings"]:
+                  assert item in frontend, item
               info = plistlib.loads(z.read("Payload/AzaharIOS.app/Info.plist"))
-              assert info["CFBundleShortVersionString"] == "1.2.0", info
+              assert info["CFBundleShortVersionString"] == "1.3.0", info
+              assert info["CFBundleDisplayName"] == "azaharFE", info
+              assert info["CFBundleIdentifier"] == "com.thebillspence.azaharios.superexperimental", info
               assert info.get("AZSupportMode") == "disabled", info
               assert not info.get("AZSupportLiveURL"), info
           PY
           # Verify the original package before trusting any embedded metadata.
-          gh attestation verify AzaharFE.ipa --repo TheBillSpence/AzaharFE --signer-workflow TheBillSpence/AzaharFE/.github/workflows/super-experimental-display.yml --source-ref refs/heads/SUPER-EXPERIMENTAL-DISPLAY --source-digest "$RELEASE_SHA" --deny-self-hosted-runners
+          gh attestation verify azaharFE.ipa --repo TheBillSpence/AzaharFE --signer-workflow TheBillSpence/AzaharFE/.github/workflows/super-experimental-display.yml --source-ref refs/heads/SUPER-EXPERIMENTAL-DISPLAY --source-digest "$RELEASE_SHA" --deny-self-hosted-runners
           mkdir -p publisher-check
           for item in Info.plist AZBuildIdentity.json AZBuildIdentity.sig; do
-            unzip -p AzaharFE.ipa "Payload/AzaharIOS.app/$item" > "publisher-check/$item"
+            unzip -p azaharFE.ipa "Payload/AzaharIOS.app/$item" > "publisher-check/$item"
           done
           python3 ../tools/release-identity.py verify-publisher publisher-check
-          sha256sum AzaharFE.ipa > AzaharFE.ipa.sha256
+          sha256sum azaharFE.ipa > azaharFE.ipa.sha256
           # Never overwrite an existing release or its assets.
-          if gh release view v1.2.0 >/dev/null 2>&1; then
-            echo "::error::v1.2.0 already exists; refusing to overwrite."
+          if gh release view v1.3.0 >/dev/null 2>&1; then
+            echo "::error::v1.3.0 already exists; refusing to overwrite."
             exit 1
           fi
-          gh release create v1.2.0 AzaharFE.ipa AzaharFE.ipa.sha256 \
-            --target "$RELEASE_SHA" --title "AzaharFE v1.2.0" --latest \
-            --notes "AzaharFE v1.2.0. Optional Vulkan shader specialization, software fragment JIT and NEON improvements, shader cache recovery and GPU stall diagnostics. Optional support checkout disabled for this official build. Unsigned IPA: sideload with your chosen signing tool. JIT requires a supported debugger setup. Host regressions and packaging passed; device-specific stability and performance remain experimental. Export or back up saves before reinstalling."
+          gh release create v1.3.0 azaharFE.ipa azaharFE.ipa.sha256 \
+            --target "$RELEASE_SHA" --title "AzaharFE v1.3.0" --latest \
+            --notes "azaharFE 1.3.0 for iPhone adds redesigned touch controls, Stop confirmation, three save-state slots per supported game, a Game Prep reset and Flight v9. CPU JIT can activate after a delayed StikDebug connection. Optional Metal composition and native routine scanning cover ten profiles. This download contains no games or compiled game libraries. Back up in-game saves before updating. Save states are specific to this app build and game revision. Re-sign the publisher-verified IPA with your usual sideloading tool. Hardware compatibility and performance vary. A stalled GPU may require reopening the app."
+          gh release view v1.3.0 --json url,isDraft,tagName,assets --jq '{url,isDraft,tagName,files:[.assets[].name]}'

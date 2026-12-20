@@ -15,6 +15,7 @@
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
+#include "video_core/renderer_vulkan/ios_blend_key.h"
 #include "video_core/renderer_vulkan/ios_shader_safety.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
@@ -104,6 +105,15 @@ VertexInputState MakeVertexInputState(const Instance& instance, const VertexLayo
 u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_program_id) const {
     // Leave the blending state that this device sets dynamically out of the key
     BlendingState static_blending = blending;
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // The logic operation only runs when blending is disabled. Do not
+    // canonicalize an active logic op (NoOp affects the final mask).
+    if (static_blending.blend_enable)
+        static_blending.logic_op = Pica::FramebufferRegs::LogicOp::Copy;
+    static_blending.value = IOSPipeline::EquationKey(
+        blending.value, blending.blend_enable, blending.color_write_mask,
+        instance.IsDynamicColorWriteMaskSupported());
+#endif
     if (instance.IsDynamicBlendEquationSupported()) {
         static_blending.value = 0;
     }
@@ -116,8 +126,15 @@ u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_progr
                                        ? 0
                                        : Common::ComputeStructHash64(vertex_layout);
 
+    u64 geometry_id = shader_ids[2];
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    // Match the stages actually passed to GraphicsPipeline on both live
+    // builds and reload. Keep the original GS ID in the portable disk key.
+    if (!instance.UseGeometryShaders() || instance.IsFragmentShaderBarycentricSupported())
+        geometry_id = 0;
+#endif
     u64 info_hash = Common::HashCombine(
-        vertex_program_id, shader_ids[1], shader_ids[2], vertex_layout_hash,
+        vertex_program_id, shader_ids[1], geometry_id, vertex_layout_hash,
         Common::ComputeStructHash64(attachments), Common::ComputeStructHash64(static_blending));
 
     if (!instance.IsExtendedDynamicStateSupported()) {
@@ -125,7 +142,16 @@ u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_progr
                                         Common::ComputeStructHash64(depth_stencil));
     } else {
         // Dynamic topology may be restricted to the original topology class.
-        info_hash = Common::HashCombine(info_hash, static_cast<u8>(rasterization.topology.Value()));
+        auto key = static_cast<u8>(rasterization.topology.Value());
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+        // BindPipeline sets the actual topology dynamically. Restrict sharing
+        // to triangle list/strip, including after switching pipelines.
+        const auto topology = PicaToVK::PrimitiveTopology(rasterization.topology);
+        if (topology == vk::PrimitiveTopology::eTriangleList ||
+            topology == vk::PrimitiveTopology::eTriangleStrip)
+            key = 0xff;
+#endif
+        info_hash = Common::HashCombine(info_hash, key);
     }
 
     return info_hash;

@@ -245,14 +245,21 @@ void System::LoadState(u32 slot) {
 }
 
 std::vector<u8> System::SaveStateBuffer() const {
+#ifdef IOS
+    if (!app_loader || !app_loader->SupportsSaveStates())
+        throw std::runtime_error("This game does not support states");
+#endif
     std::ostringstream sstream{std::ios_base::binary};
     // Serialize
     oarchive oa{sstream};
     oa&* this;
 
-    const std::string& str{sstream.str()};
+    // Release the serialization stream's backing store as soon as compression completes.
+    auto str = std::move(sstream).str();
     const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
     auto buffer = Common::Compression::CompressDataZSTDDefault(data);
+    std::string{}.swap(str);
+    if (buffer.empty()) throw std::runtime_error("Save state compression failed");
 
     CSTHeader header{};
     header.filetype = header_magic_bytes;
@@ -274,7 +281,9 @@ std::vector<u8> System::SaveStateBuffer() const {
     std::memcpy(header.build_version.data(), build_version.c_str(),
                 std::min(build_version.length(), sizeof(header.build_version) - 1));
 
-    std::vector<u8> result((u8*)&header, (u8*)&header + sizeof(header));
+    std::vector<u8> result;
+    result.reserve(sizeof(header) + buffer.size());
+    result.insert(result.end(), (u8*)&header, (u8*)&header + sizeof(header));
     std::copy(buffer.begin(), buffer.end(), std::back_inserter(result));
 
     return result;
@@ -288,7 +297,7 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         return false;
     }
 
-    header = *((CSTHeader*)buffer.data());
+    std::memcpy(&header, buffer.data(), sizeof(header));
 
     if (header.filetype != header_magic_bytes) {
         LOG_ERROR(Core, "Invalid save state");
@@ -307,13 +316,19 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         return false;
     }
 
-    std::vector<u8> state(buffer.begin() + sizeof(CSTHeader), buffer.end());
+    const auto state = std::span<const u8>{buffer}.subspan(sizeof(CSTHeader));
+#ifdef IOS
+    if (!app_loader || !app_loader->SupportsSaveStates() ||
+        Common::Compression::GetDecompressedSize(state) > (640ull << 20))
+        return false;
+#endif
     auto decompressed = Common::Compression::DecompressDataZSTD(state);
-
+    if (decompressed.empty()) return false;
+    std::vector<u8>{}.swap(buffer);
     std::istringstream sstream{
         std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},
         std::ios_base::binary};
-    decompressed.clear();
+    std::vector<u8>{}.swap(decompressed);
 
     // Deserialize
     iarchive ia{sstream};

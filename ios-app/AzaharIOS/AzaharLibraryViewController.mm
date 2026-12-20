@@ -5,6 +5,7 @@
 #import <QuartzCore/QuartzCore.h>
 #import <Metal/Metal.h>
 #import "AZDisplayGeometry.h"
+#include "AZDeckLayout.h"
 #import "AzaharEmulator.h"
 #import "AZPreferences.h"
 #import "AZSettings.h"
@@ -212,18 +213,18 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     CGRect b = self.bounds;
     const CGFloat diameter = MIN(b.size.width, b.size.height) - 4;
     CGPoint c = CGPointMake(CGRectGetMidX(b), CGRectGetMidY(b));
-    UIColor *rim = [UIColor colorWithWhite:0.75 alpha:0.52];
+    UIColor *rim = [AZBlue() colorWithAlphaComponent:.58];
     UIBezierPath *base = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(c.x-diameter/2, c.y-diameter/2, diameter, diameter)];
-    [[UIColor colorWithWhite:0.09 alpha:0.95] setFill];
+    [[AZNavy() colorWithAlphaComponent:.9] setFill];
     [base fill];
     [rim setStroke]; base.lineWidth = 1.5; [base stroke];
     UIBezierPath *inner = [UIBezierPath bezierPathWithOvalInRect:CGRectInset(base.bounds, 6, 6)];
-    [[UIColor colorWithWhite:0.28 alpha:0.75] setStroke]; inner.lineWidth = 1; [inner stroke];
+    [[AZBlue() colorWithAlphaComponent:.25] setStroke]; inner.lineWidth = 1; [inner stroke];
     const CGFloat thumb = diameter * 0.46;
     const CGFloat travel = (diameter - thumb) / 2;
     UIBezierPath *knob = [UIBezierPath bezierPathWithOvalInRect:CGRectMake(
         c.x + self.deflection.x * travel - thumb/2, c.y + self.deflection.y * travel - thumb/2, thumb, thumb)];
-    [[UIColor colorWithWhite:0.65 alpha:1] setFill]; [knob fill];
+    [AZBlue() setFill]; [knob fill];
     [[UIColor colorWithWhite:0.92 alpha:0.7] setStroke]; knob.lineWidth = 1.5; [knob stroke];
 }
 - (void)moveStick:(UITouch *)touch {
@@ -262,19 +263,37 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 // Original handheld-inspired controls: separate diamond and cross clusters,
 // tactile pressed states and unobtrusive graphite styling.
 @interface AZPadButton : UIButton
-@property (nonatomic) BOOL roundCap;
+@property (nonatomic) NSUInteger position;
+@property (nonatomic, strong) UIColor *accent;
 @end
 @implementation AZPadButton
-- (void)layoutSubviews {
-    [super layoutSubviews];
-    self.layer.cornerRadius = self.roundCap ? MIN(self.bounds.size.width, self.bounds.size.height) / 2 : 8;
-}
 - (void)setHighlighted:(BOOL)highlighted {
     [super setHighlighted:highlighted];
-    self.backgroundColor = highlighted ? [UIColor colorWithWhite:0.58 alpha:1] :
-        [UIColor colorWithWhite:0.23 alpha:0.97];
-    self.layer.borderColor = [UIColor colorWithWhite:highlighted ? 0.94 : 0.55 alpha:0.85].CGColor;
-    self.transform = highlighted ? CGAffineTransformMakeScale(0.94, 0.94) : CGAffineTransformIdentity;
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    const NSUInteger i = self.position;
+    if (i < 4 && !self.highlighted) return;
+    const BOOL face = i >= 4 && i < 8;
+    UIColor *tint = self.accent ?: AZBlue();
+    const CGFloat inset = self.highlighted ? 2.7 : (i < 4 ? 0.5 : 1.2);
+    CGRect r = CGRectInset(self.bounds, inset, inset);
+    UIBezierPath *shape = face ? [UIBezierPath bezierPathWithOvalInRect:r] :
+        [UIBezierPath bezierPathWithRoundedRect:r cornerRadius:i<4 ? 6 : CGRectGetHeight(r)/2];
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    CGContextSaveGState(c);
+    [shape addClip];
+    UIColor *top = self.highlighted ? [tint colorWithAlphaComponent:0.72] :
+        [UIColor colorWithRed:0.17 green:0.25 blue:0.37 alpha:0.96];
+    UIColor *bottom = [UIColor colorWithRed:0.045 green:0.078 blue:0.15 alpha:0.96];
+    NSArray *colors = @[(id)top.CGColor,(id)bottom.CGColor];
+    CGGradientRef fill = CGGradientCreateWithColors(NULL, (__bridge CFArrayRef)colors, NULL);
+    CGContextDrawLinearGradient(c, fill, CGPointZero, CGPointMake(0,CGRectGetHeight(r)), 0);
+    CGGradientRelease(fill);
+    CGContextRestoreGState(c);
+    [[tint colorWithAlphaComponent:self.highlighted ? 1 : (face ? .62 : .28)] setStroke];
+    shape.lineWidth = face ? 1.25 : .9;
+    [shape stroke];
 }
 @end
 
@@ -286,63 +305,45 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 @implementation AZControllerDeck
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
     UIView *hit = [super hitTest:point withEvent:event];
-    // The transparent center must not intercept the 3DS touchscreen.
     return hit == self ? nil : hit;
-}
-- (void)place:(unsigned)identifier x:(CGFloat)x y:(CGFloat)y w:(CGFloat)w h:(CGFloat)h {
-    AZPadButton *button = self.buttons[@(identifier)];
-    button.frame = CGRectMake(x-w/2, y-h/2, w, h);
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    const CGFloat w = self.bounds.size.width, h = self.bounds.size.height;
-    if (self.landscape) {
-        const CGFloat side = MIN(140, w * 0.23);
-        const CGFloat left = side/2, right = w-side/2;
-        const CGFloat f = MIN(34, MIN(side/3.5, h/7.5)), d = MIN(26, f);
-        const CGFloat stick = MIN(58, h*0.26);
-        self.stick.frame = CGRectMake(left-stick/2, h*0.34-stick/2, stick, stick);
-        const CGFloat shoulder = MIN(54, side/2-4);
-        [self place:RETRO_DEVICE_ID_JOYPAD_L x:side*0.25 y:h*0.08 w:shoulder h:24];
-        [self place:RETRO_DEVICE_ID_JOYPAD_L2 x:side*0.75 y:h*0.08 w:shoulder h:24];
-        [self place:RETRO_DEVICE_ID_JOYPAD_R2 x:w-side*0.75 y:h*0.08 w:shoulder h:24];
-        [self place:RETRO_DEVICE_ID_JOYPAD_R x:w-side*0.25 y:h*0.08 w:shoulder h:24];
-        const CGFloat cross = h*0.72, diamond = h*0.36, step = f+2;
-        [self place:RETRO_DEVICE_ID_JOYPAD_UP x:left y:cross-d w:d h:d];
-        [self place:RETRO_DEVICE_ID_JOYPAD_DOWN x:left y:cross+d w:d h:d];
-        [self place:RETRO_DEVICE_ID_JOYPAD_LEFT x:left-d y:cross w:d h:d];
-        [self place:RETRO_DEVICE_ID_JOYPAD_RIGHT x:left+d y:cross w:d h:d];
-        [self place:RETRO_DEVICE_ID_JOYPAD_X x:right y:diamond-step w:f h:f];
-        [self place:RETRO_DEVICE_ID_JOYPAD_B x:right y:diamond+step w:f h:f];
-        [self place:RETRO_DEVICE_ID_JOYPAD_Y x:right-step y:diamond w:f h:f];
-        [self place:RETRO_DEVICE_ID_JOYPAD_A x:right+step y:diamond w:f h:f];
-        [self place:RETRO_DEVICE_ID_JOYPAD_SELECT x:left+side*0.28 y:h*0.94 w:MIN(54,side/2-4) h:20];
-        [self place:RETRO_DEVICE_ID_JOYPAD_START x:right-side*0.28 y:h*0.60 w:MIN(54,side/2-4) h:20];
-        return;
+    auto layout = AZDeck::Place(self.bounds.size.width, self.bounds.size.height, self.landscape);
+    for (AZPadButton *button in self.buttons.allValues) {
+        auto r = layout[button.position];
+        button.frame = CGRectMake(r.x,r.y,r.w,r.h);
+        button.titleLabel.font = [UIFont systemFontOfSize:button.position >= 12 ? 11 :
+            (button.position < 8 ? MIN(21.,r.h*.47) : 14) weight:UIFontWeightBold];
     }
-    const CGFloat left = w * 0.19, right = w * 0.81;
-    const CGFloat face = MIN(40, w * 0.115), step = face + 2;
-    const CGFloat dpad = MIN(28, w * 0.08);
-    const CGFloat stickSize = MIN(62, h * 0.31);
-    self.stick.frame = CGRectMake(left-stickSize/2, h*0.36-stickSize/2, stickSize, stickSize);
-    const CGFloat shoulder = MIN(73, w*0.21);
-    [self place:RETRO_DEVICE_ID_JOYPAD_L x:w*0.13 y:h*0.09 w:shoulder h:29];
-    [self place:RETRO_DEVICE_ID_JOYPAD_L2 x:w*0.37 y:h*0.09 w:shoulder h:29];
-    [self place:RETRO_DEVICE_ID_JOYPAD_R2 x:w*0.63 y:h*0.09 w:shoulder h:29];
-    [self place:RETRO_DEVICE_ID_JOYPAD_R x:w*0.87 y:h*0.09 w:shoulder h:29];
-    const CGFloat cross = h*0.76;
-    [self place:RETRO_DEVICE_ID_JOYPAD_UP x:left y:cross-dpad w:dpad h:dpad];
-    [self place:RETRO_DEVICE_ID_JOYPAD_DOWN x:left y:cross+dpad w:dpad h:dpad];
-    [self place:RETRO_DEVICE_ID_JOYPAD_LEFT x:left-dpad y:cross w:dpad h:dpad];
-    [self place:RETRO_DEVICE_ID_JOYPAD_RIGHT x:left+dpad y:cross w:dpad h:dpad];
-    const CGFloat diamond = h*0.56;
-    [self place:RETRO_DEVICE_ID_JOYPAD_X x:right y:diamond-step w:face h:face];
-    [self place:RETRO_DEVICE_ID_JOYPAD_B x:right y:diamond+step w:face h:face];
-    [self place:RETRO_DEVICE_ID_JOYPAD_Y x:right-step y:diamond w:face h:face];
-    [self place:RETRO_DEVICE_ID_JOYPAD_A x:right+step y:diamond w:face h:face];
-    const CGFloat menuWidth = MIN(54, w*0.14);
-    [self place:RETRO_DEVICE_ID_JOYPAD_SELECT x:w*0.41 y:h*0.87 w:menuWidth h:24];
-    [self place:RETRO_DEVICE_ID_JOYPAD_START x:w*0.57 y:h*0.87 w:menuWidth h:24];
+    auto stick = layout[14];
+    self.stick.frame = CGRectMake(stick.x,stick.y,stick.w,stick.h);
+    [self setNeedsDisplay];
+}
+- (void)drawRect:(CGRect)rect {
+    // One continuous cross beneath four independent multi-touch targets.
+    auto pad = AZDeck::Place(self.bounds.size.width, self.bounds.size.height, self.landscape)[0];
+    const CGFloat d = pad.w;
+    if (d < 2) return;
+    CGContextRef c = UIGraphicsGetCurrentContext();
+    CGContextSaveGState(c);
+    CGContextTranslateCTM(c,pad.x,pad.y);
+    UIBezierPath *path = [UIBezierPath bezierPath];
+    [path moveToPoint:CGPointMake(0,0)];
+    for (auto p : {CGPointMake(d,0),CGPointMake(d,d),CGPointMake(2*d,d),CGPointMake(2*d,2*d),
+                    CGPointMake(d,2*d),CGPointMake(d,3*d),CGPointMake(0,3*d),CGPointMake(0,2*d),
+                    CGPointMake(-d,2*d),CGPointMake(-d,d),CGPointMake(0,d)})
+        [path addLineToPoint:p];
+    [path closePath];
+    path.lineJoinStyle = kCGLineJoinRound;
+    path.lineWidth = 3;
+    [[AZBlue() colorWithAlphaComponent:.35] setStroke];
+    [path stroke];
+    [AZPanel() setFill];
+    [path fill];
+    [[AZBlue() colorWithAlphaComponent:.28] setStroke];
+    [[UIBezierPath bezierPathWithOvalInRect:CGRectMake(.32*d,1.32*d,.36*d,.36*d)] stroke];
+    CGContextRestoreGState(c);
 }
 @end
 
@@ -402,7 +403,12 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 @property (nonatomic) BOOL settingsOpen;
 @property (nonatomic) BOOL restartPending;
 @property (nonatomic) BOOL leavingGame;
-@property (nonatomic) BOOL teardownDelayed;
+@property (nonatomic) BOOL overlayOpen;
+@property (nonatomic) BOOL stateWorking;
+@property (nonatomic, strong) UIButton *compactStates;
+- (void)finishStop;
+- (void)showStateActions:(NSUInteger)slot;
+- (void)runState:(AZStateAction)action slot:(NSUInteger)slot;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *settingsSnapshot;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *previousOptions;
 @property (nonatomic, copy) NSDictionary<NSString *, NSString *> *pendingOptions;
@@ -430,8 +436,8 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 - (void)viewDidLoad {
     [super viewDidLoad];
     // Keep long ROM filenames from competing with the navigation back button.
-    self.title = self.game.lastPathComponent.stringByDeletingPathExtension;
-    self.view.backgroundColor = [UIColor colorWithWhite:0.045 alpha:1];
+    self.title = nil;
+    self.view.backgroundColor = AZNavy();
     self.navigationItem.largeTitleDisplayMode = UINavigationItemLargeTitleDisplayModeNever;
 
     UIBarButtonItem *gear = [[UIBarButtonItem alloc]
@@ -444,15 +450,17 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     stop.tintColor = UIColor.systemRedColor;
     stop.accessibilityLabel = @"Stop game and return to library";
     self.navigationItem.rightBarButtonItems = @[gear, stop];
-    UIBarButtonItem *display = [[UIBarButtonItem alloc] initWithTitle:@"Display Options"
+    UIBarButtonItem *display = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"rectangle.on.rectangle"]
         style:UIBarButtonItemStylePlain target:self action:@selector(showDisplayOptions)];
-    [display setTitleTextAttributes:@{NSFontAttributeName:[UIFont systemFontOfSize:11 weight:UIFontWeightMedium]}
-                           forState:UIControlStateNormal];
-    // Use an explicit Back button, never a navigation gesture, to leave gameplay.
+    display.accessibilityLabel = @"Display options";
+    UIBarButtonItem *states = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"clock.arrow.circlepath"]
+        style:UIBarButtonItemStylePlain target:self action:@selector(showStateSlots)];
+    states.accessibilityLabel = @"Save states";
     self.navigationItem.hidesBackButton = YES;
-    UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithTitle:@"Back"
+    UIBarButtonItem *back = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"chevron.left"]
         style:UIBarButtonItemStylePlain target:self action:@selector(compactBackPressed)];
-    self.navigationItem.leftBarButtonItems = @[back, display];
+    back.accessibilityLabel = @"Return to library";
+    self.navigationItem.leftBarButtonItems = @[back, display, states];
     NSNotificationCenter *notifications = NSNotificationCenter.defaultCenter;
     [notifications addObserver:self selector:@selector(appInactive:) name:UIApplicationWillResignActiveNotification object:nil];
     [notifications addObserver:self selector:@selector(appActive:) name:UIApplicationDidBecomeActiveNotification object:nil];
@@ -475,7 +483,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     self.status = MakeLabel(@"Starting Azahar...\nExperimental JIT test", 12);
     self.status.translatesAutoresizingMaskIntoConstraints = YES;
     self.status.font = [UIFont monospacedSystemFontOfSize:12 weight:UIFontWeightMedium];
-    self.status.textAlignment = NSTextAlignmentLeft;
+    self.status.textAlignment = NSTextAlignmentCenter;
     self.status.numberOfLines = 3;
     self.status.lineBreakMode = NSLineBreakByTruncatingTail;
     [self.status setContentCompressionResistancePriority:UILayoutPriorityRequired
@@ -484,6 +492,9 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 
     AZControllerDeck *controls = [AZControllerDeck new];
     controls.buttons = [NSMutableDictionary new];
+    controls.opaque = NO;
+    controls.backgroundColor = UIColor.clearColor;
+    controls.contentMode = UIViewContentModeRedraw;
     controls.translatesAutoresizingMaskIntoConstraints = YES;
     self.controls = controls;
     controls.multipleTouchEnabled = YES;
@@ -500,7 +511,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     [controls addSubview:self.circlePad];
 
     NSArray<NSString *> *labels = @[@"↑", @"↓", @"←", @"→", @"A", @"B", @"X", @"Y",
-        @"L", @"R", @"ZL", @"ZR", @"START", @"SELECT"];
+        @"L", @"R", @"ZL", @"ZR", @"Start", @"Select"];
     NSArray<NSNumber *> *ids = @[@(RETRO_DEVICE_ID_JOYPAD_UP), @(RETRO_DEVICE_ID_JOYPAD_DOWN),
         @(RETRO_DEVICE_ID_JOYPAD_LEFT), @(RETRO_DEVICE_ID_JOYPAD_RIGHT),
         @(RETRO_DEVICE_ID_JOYPAD_A), @(RETRO_DEVICE_ID_JOYPAD_B),
@@ -516,17 +527,27 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     for (NSUInteger i = 0; i < labels.count; ++i) {
         AZPadButton *button = [[AZPadButton alloc] initWithFrame:CGRectZero];
         button.tag = ids[i].integerValue;
-        button.roundCap = i >= 4 && i < 8;
-        [button setTitle:labels[i] forState:UIControlStateNormal];
-        [button setTitleColor:button.roundCap ? faceColors[i-4] : UIColor.whiteColor forState:UIControlStateNormal];
-        button.titleLabel.font = [UIFont monospacedSystemFontOfSize:i >= 12 ? 9 : (button.roundCap ? 18 : 13)
-                                                             weight:UIFontWeightSemibold];
-        button.titleLabel.adjustsFontSizeToFitWidth = YES;
-        button.titleLabel.minimumScaleFactor = 0.7;
+        button.position = i;
+        button.opaque = NO;
+        button.contentMode = UIViewContentModeRedraw;
+        button.backgroundColor = UIColor.clearColor;
+        button.accent = (i >= 4 && i < 8) ? faceColors[i-4] : AZBlue();
+        button.tintColor = UIColor.whiteColor;
         button.accessibilityLabel = labels[i];
+        if (i < 4) {
+            NSArray<NSString *> *arrows = @[@"up", @"down", @"left", @"right"];
+            NSString *name = [@"chevron." stringByAppendingString:arrows[i]];
+            UIImageSymbolConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:12 weight:UIImageSymbolWeightBold];
+            [button setImage:[UIImage systemImageNamed:name withConfiguration:config] forState:UIControlStateNormal];
+            button.accessibilityLabel = [@"D-pad " stringByAppendingString:arrows[i]];
+        } else {
+            [button setTitle:labels[i] forState:UIControlStateNormal];
+            [button setTitleColor:i < 8 ? button.accent : UIColor.whiteColor forState:UIControlStateNormal];
+            [button setTitleColor:UIColor.whiteColor forState:UIControlStateHighlighted];
+        }
+        button.titleLabel.adjustsFontSizeToFitWidth = YES;
+        button.titleLabel.minimumScaleFactor = 0.72;
         button.exclusiveTouch = NO;
-        button.layer.borderWidth = 1.3;
-        button.layer.masksToBounds = YES;
         [button setHighlighted:NO];
         [button addTarget:self action:@selector(press:) forControlEvents:UIControlEventTouchDown];
         [button addTarget:self action:@selector(release:)
@@ -536,11 +557,12 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     }
 
     self.compactToolbar = [UIView new];
-    self.compactToolbar.backgroundColor = [UIColor colorWithWhite:0.045 alpha:1];
+    self.compactToolbar.backgroundColor = AZNavy();
     self.compactToolbar.hidden = YES;
     [self.view addSubview:self.compactToolbar];
     self.compactBack = [self compactButton:nil symbol:@"chevron.left" action:@selector(compactBackPressed) label:@"Back to library"];
-    self.compactDisplay = [self compactButton:@"Display" symbol:nil action:@selector(showDisplayOptions) label:@"Display Options"];
+    self.compactDisplay = [self compactButton:nil symbol:@"rectangle.on.rectangle" action:@selector(showDisplayOptions) label:@"Display Options"];
+    self.compactStates = [self compactButton:@"States" symbol:nil action:@selector(showStateSlots) label:@"Save states"];
     self.compactSettings = [self compactButton:nil symbol:@"gearshape" action:@selector(showSettings) label:@"Session settings"];
     self.compactStop = [self compactButton:@"Stop" symbol:nil action:@selector(stopGame) label:@"Stop game"];
     [self.compactStop setTitleColor:UIColor.systemRedColor forState:UIControlStateNormal];
@@ -674,25 +696,29 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     BOOL showControls = !self.controls.hidden;
     self.controls.landscape = landscape;
     self.controls.alpha = landscape ? [AZValue(@"AzaharControlOpacity",self.game) doubleValue]/100.0 : 1;
-    self.status.numberOfLines = landscape ? 1 : 3;
-    self.status.font = [UIFont monospacedSystemFontOfSize:landscape ? 10 : 12 weight:UIFontWeightMedium];
+    self.status.numberOfLines = landscape ? 1 : 2;
+    self.status.adjustsFontSizeToFitWidth = YES;
+    self.status.minimumScaleFactor = .78;
+    self.status.clipsToBounds = YES;
+    self.status.font = [UIFont systemFontOfSize:landscape ? 12 : 13 weight:UIFontWeightMedium];
     self.screen.layer.cornerRadius = landscape ? 0 : 10;
     if (landscape) {
         // Single 36-point row, no ROM filename, navigation prompt, or bottom strip.
         const CGFloat bar = MIN(36, h);
         self.compactToolbar.frame = CGRectMake(area.origin.x, area.origin.y, w, bar);
         self.compactBack.frame = CGRectMake(0, 0, 44, bar);
-        self.compactDisplay.frame = CGRectMake(44, 0, 80, bar);
+        self.compactDisplay.frame = CGRectMake(44, 0, 44, bar);
+        self.compactStates.frame = CGRectMake(88, 0, 58, bar);
         self.compactSettings.frame = CGRectMake(MAX(0,w-44), 0, 44, bar);
         self.compactStop.frame = CGRectMake(MAX(0,w-100), 0, 56, bar);
-        self.status.frame = CGRectMake(area.origin.x+128, area.origin.y,
-                                      MAX(0,w-232), bar);
+        self.status.frame = CGRectMake(area.origin.x+150, area.origin.y,
+                                      MAX(0,w-254), bar);
         self.status.textAlignment = NSTextAlignmentCenter;
         area.origin.y += bar;
         area.size.height = MAX(0,h-bar);
         h = area.size.height;
     } else {
-        self.status.textAlignment = NSTextAlignmentLeft;
+        self.status.textAlignment = NSTextAlignmentCenter;
     }
     CGFloat statusHeight = landscape ? 0 : 42;
     CGFloat contentHeight = MAX(0, h-statusHeight-(landscape ? 0 : 4));
@@ -775,7 +801,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 - (void)refreshInput {
     // Audio interruptions affect sound only; a missing interruption-ended
     // notification must never hold the guest paused after a system gesture.
-    BOOL enabled = !self.leavingGame && !self.settingsOpen && !self.restartPending && self.viewIfLoaded.window &&
+    BOOL enabled = !self.leavingGame && !self.overlayOpen && !self.stateWorking && !self.settingsOpen && !self.restartPending && self.viewIfLoaded.window &&
         self.navigationController.topViewController == self &&
         UIApplication.sharedApplication.applicationState == UIApplicationStateActive;
     [self.host setPaused:!enabled];
@@ -817,7 +843,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 - (void)dealloc { [NSNotificationCenter.defaultCenter removeObserver:self]; }
 
 - (void)showDisplayOptions {
-    if (self.leavingGame || self.restartPending || self.settingsOpen) return;
+    if (self.overlayOpen || self.leavingGame || self.restartPending || self.settingsOpen) return;
     self.settingsOpen = YES;
     self.settingsSnapshot = AZLaunchOptions(self.game);
     [self refreshInput];
@@ -839,7 +865,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 }
 
 - (void)showSettings {
-    if (self.leavingGame || self.restartPending || self.settingsOpen) return;
+    if (self.overlayOpen || self.leavingGame || self.restartPending || self.settingsOpen) return;
     self.settingsSnapshot = AZLaunchOptions(self.game);
     self.settingsOpen = YES;
     [self refreshInput];
@@ -894,7 +920,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     // A normal guest shutdown follows the same safe asynchronous navigation
     // as Stop. Do not override a user-initiated restart or a different session.
     if (self.host != emulator || self.leavingGame || self.restartPending) return;
-    [self stopGame];
+    [self finishStop];
 }
 
 - (void)azaharEmulatorDidFinish:(AzaharEmulator *)emulator {
@@ -903,6 +929,8 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     self.host = nil;
     self.circlePad.host = nil;
     self.screen.host = nil;
+    self.overlayOpen = NO;
+    self.stateWorking = NO;
     if (self.leavingGame) {
         if (self.navigationController.topViewController == self)
             [self.navigationController popViewControllerAnimated:YES];
@@ -929,7 +957,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
         [alert addAction:[UIAlertAction actionWithTitle:@"Continue playing" style:UIAlertActionStyleCancel handler:nil]];
         __weak AzaharGameViewController *weakSelf = self;
         [alert addAction:[UIAlertAction actionWithTitle:@"Stop and return to library" style:UIAlertActionStyleDefault
-            handler:^(UIAlertAction *action) { [weakSelf stopGame]; }]];
+            handler:^(UIAlertAction *action) { [weakSelf finishStop]; }]];
         [self presentViewController:alert animated:YES completion:nil];
     }
 }
@@ -940,38 +968,124 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     [self dismissViewControllerAnimated:YES completion:^{ [self settingsClosed]; }];
 }
 
-- (void)stopGame {
-    if (self.leavingGame) {
-        // A second Back is an explicit escape from a genuinely stalled teardown.
-        // The core retains ownership and the library still blocks new launches.
-        if (self.teardownDelayed && self.navigationController.topViewController == self && self.host &&
-            [AzaharEmulator hasActiveSession]) {
-            [self.navigationController popViewControllerAnimated:YES];
-        }
+- (void)finishOverlay {
+    self.overlayOpen = NO;
+    [self refreshInput];
+}
+
+- (void)showStateSlots {
+    if (self.overlayOpen || self.settingsOpen || self.leavingGame || self.restartPending ||
+        self.presentedViewController || self.stateWorking) return;
+    if (!self.host.stateSlotsReady) {
+        self.status.text = @"States need a running, supported game.";
         return;
     }
+    self.overlayOpen = YES;
+    [self refreshInput];
+    UIAlertController *slots = [UIAlertController alertControllerWithTitle:@"Save states"
+        message:@"These slots work with this game revision and app build. Keep using in-game saves for updates."
+        preferredStyle:UIAlertControllerStyleActionSheet];
+    for (NSUInteger slot = 1; slot <= 3; slot++) {
+        NSDate *date = [self.host stateDateInSlot:slot];
+        NSString *when = date ? [NSDateFormatter localizedStringFromDate:date
+            dateStyle:NSDateFormatterShortStyle timeStyle:NSDateFormatterShortStyle] : @"Empty";
+        NSString *title = [NSString stringWithFormat:@"Slot %lu  ·  %@", (unsigned long)slot, when];
+        [slots addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *a) {
+                if (date) [self showStateActions:slot];
+                else [self runState:AZStateSave slot:slot];
+            }]];
+    }
+    [slots addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+        handler:^(UIAlertAction *a) { [self finishOverlay]; }]];
+    slots.popoverPresentationController.sourceView = self.view;
+    slots.popoverPresentationController.sourceRect = CGRectMake(CGRectGetMidX(self.view.bounds), 0, 1, 1);
+    [self presentViewController:slots animated:YES completion:nil];
+}
+
+- (void)showStateActions:(NSUInteger)slot {
+    UIAlertController *menu = [UIAlertController alertControllerWithTitle:
+        [NSString stringWithFormat:@"Slot %lu", (unsigned long)slot]
+        message:@"Loading replaces your current progress. Saving replaces this slot."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Load state" style:UIAlertActionStyleDefault
+        handler:^(UIAlertAction *a) { [self runState:AZStateLoad slot:slot]; }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Overwrite state" style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *a) { [self runState:AZStateSave slot:slot]; }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Delete state" style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *a) {
+            UIAlertController *check = [UIAlertController alertControllerWithTitle:@"Delete this state?"
+                message:@"Your in-game saves will stay on this iPhone." preferredStyle:UIAlertControllerStyleAlert];
+            [check addAction:[UIAlertAction actionWithTitle:@"Delete" style:UIAlertActionStyleDestructive
+                handler:^(UIAlertAction *x) { [self runState:AZStateDelete slot:slot]; }]];
+            [check addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+                handler:^(UIAlertAction *x) { [self finishOverlay]; }]];
+            [self presentViewController:check animated:YES completion:nil];
+        }]];
+    [menu addAction:[UIAlertAction actionWithTitle:@"Cancel" style:UIAlertActionStyleCancel
+        handler:^(UIAlertAction *a) { [self finishOverlay]; }]];
+    [self presentViewController:menu animated:YES completion:nil];
+}
+
+- (void)runState:(AZStateAction)action slot:(NSUInteger)slot {
+    if (!self.host || self.leavingGame) { [self finishOverlay]; return; }
+    self.stateWorking = YES;
+    self.status.text = action == AZStateLoad ? @"Restoring state…" :
+        action == AZStateSave ? @"Saving state…" : @"Removing state…";
+    __weak AzaharGameViewController *weakSelf = self;
+    __weak AzaharEmulator *session = self.host;
+    [self.host performState:action slot:slot completion:^(BOOL ok, NSString *message) {
+        AzaharGameViewController *owner = weakSelf;
+        if (!owner || owner.leavingGame || owner.host != session) return;
+        owner.stateWorking = NO;
+        owner.status.text = message;
+        if (owner.presentedViewController) return;
+        if (ok || !owner.viewIfLoaded.window) {
+            [owner finishOverlay];
+            return;
+        }
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"State unavailable"
+            message:message preferredStyle:UIAlertControllerStyleAlert];
+        [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault
+            handler:^(UIAlertAction *item) { [owner finishOverlay]; }]];
+        [owner presentViewController:alert animated:YES completion:nil];
+    }];
+}
+
+- (void)stopGame {
+    if (self.leavingGame || self.presentedViewController) return;
+    if (!self.host) { [self finishStop]; return; }
+    self.overlayOpen = YES;
+    [self refreshInput];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Stop this game?"
+        message:@"You’ll return to the library and lose any unsaved progress."
+        preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Keep playing" style:UIAlertActionStyleCancel
+        handler:^(UIAlertAction *a) { if (!self.stateWorking) [self finishOverlay]; }]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"Stop game" style:UIAlertActionStyleDestructive
+        handler:^(UIAlertAction *a) { [self finishStop]; }]];
+    [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)finishStop {
+    if (self.leavingGame) return;
     self.restartPending = NO;
     self.pendingOptions = nil;
     self.leavingGame = YES;
-    self.teardownDelayed = NO;
     self.shaderProgressPanel.hidden = YES;
-    self.status.text = @"Stopping game and releasing core…";
-    [self.host setInputEnabled:NO];
-    [self.circlePad centerStick];
-    if (!self.host) {
-        [self.navigationController popViewControllerAnimated:YES];
-        return;
-    }
-    // Wait asynchronously for DidFinish, including dylib close. Keep the
-    // navigation controller interactive; never join the emulation thread here.
+    self.status.text = @"Closing game…";
     [self.host stop];
+    [self.circlePad centerStick];
+    if (self.presentedViewController) [self dismissViewControllerAnimated:NO completion:nil];
+    // Normal completion returns immediately via DidFinish. If the driver is
+    // blocked, the owner still retains its layer and the single-session gate.
     __weak AzaharGameViewController *weakSelf = self;
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 10 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        AzaharGameViewController *strongSelf = weakSelf;
-        if (strongSelf.leavingGame && strongSelf.host) {
-            strongSelf.teardownDelayed = YES;
-            strongSelf.status.text = @"Shutdown delayed. Back returns to library. If blocked, export logs and reopen AzaharFE.";
-        }
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, self.host ? 2 * NSEC_PER_SEC : 0),
+                   dispatch_get_main_queue(), ^{
+        AzaharGameViewController *owner = weakSelf;
+        if (!owner || !owner.leavingGame || owner.navigationController.topViewController != owner) return;
+        [owner.host recordFrontendEvent:@"STOP27 returning to library during cleanup"];
+        [owner.navigationController popViewControllerAnimated:YES];
     });
 }
 
@@ -1029,25 +1143,20 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 }
 
 - (void)azaharEmulatorDidChangeJITStatus:(NSString *)status {
-    if (self.leavingGame && [status hasPrefix:@"STOP27 "]) {
-        self.teardownDelayed = YES;
-        self.status.text = [status substringFromIndex:7];
-        return;
-    }
-    if (self.leavingGame || self.restartPending) return;
+    if (self.leavingGame || self.restartPending || self.overlayOpen) return;
     if ([status isEqual:@"cached shader preparation finished"] || [status hasPrefix:@"6/7 "] || [status containsString:@"retrying with Software"]) {
         self.shaderProgressPanel.hidden = YES;
     }
     self.status.text = status;
-    self.navigationItem.prompt = [AzaharEmulator sessionJITStatus];
+    self.navigationItem.prompt = nil;
 }
 
 - (void)azaharEmulatorDidMeasureFPS:(double)fps jitActive:(BOOL)jitActive {
     if (self.leavingGame || self.restartPending) return;
-    BOOL requested = self.host.experimentalJITEnabled;
-    NSString *mode = jitActive ? @"JIT running" : (self.host.jitActive ? @"JIT prepared" :
-                     (requested ? @"JIT unavailable (interpreter)" : @"Interpreter"));
-    self.status.text = [NSString stringWithFormat:@"%.1f FPS | %@ | %@ graphics",
+    if (self.overlayOpen || self.settingsOpen) return;
+    NSString *mode = jitActive ? @"JIT" : [AzaharEmulator sessionJITStatus];
+    if ([mode isEqual:@"JIT is inactive"]) mode = @"FastInterp";
+    self.status.text = [NSString stringWithFormat:@"%.1f FPS  ·  %@  ·  %@",
                         fps, mode, self.host.launchOptions[@"citra_graphics_api"] ?: @"Software"];
 }
 
@@ -1055,6 +1164,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     if (self.leavingGame || self.restartPending) return;
     self.shaderProgressPanel.hidden = YES;
     BOOL gpuHalted = [message hasPrefix:@"GPU session halted"];
+    if (self.presentedViewController) return;
     self.status.text = gpuHalted ? @"GPU halted; reopen AzaharFE" : @"Emulation failed";
     UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Azahar"
         message:message preferredStyle:UIAlertControllerStyleAlert];
@@ -1097,6 +1207,7 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0,0,MAX(1,self.tableView.bounds.size.width),64)];
     UIStackView *buttons = [UIStackView new];
     buttons.axis = UILayoutConstraintAxisHorizontal;
+    buttons.tag = 701;
     buttons.distribution = UIStackViewDistributionFillEqually;
     buttons.spacing = 12;
     buttons.translatesAutoresizingMaskIntoConstraints = NO;
@@ -1135,9 +1246,15 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     [super viewDidLayoutSubviews];
     UIView *header = self.tableView.tableHeaderView;
     const CGFloat width = self.tableView.bounds.size.width;
-    if (header && width > 0 && ABS(header.frame.size.width - width) > 0.5) {
+    UIStackView *stack = (UIStackView *)[header viewWithTag:701];
+    CGFloat line = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline].lineHeight;
+    BOOL vertical = width < 352 || line > 23;
+    stack.axis = vertical ? UILayoutConstraintAxisVertical : UILayoutConstraintAxisHorizontal;
+    CGFloat height = MAX(52,ceil(line)+18)*(vertical ? 2 : 1) + (vertical ? 24 : 12);
+    if (header && width > 0 && (ABS(header.frame.size.width - width) > 0.5 ||
+        ABS(header.frame.size.height - height) > 0.5)) {
         CGRect frame = header.frame;
-        frame.size.width = width;
+        frame.size = CGSizeMake(width,height);
         header.frame = frame;
         self.tableView.tableHeaderView = header;
     }
@@ -1336,8 +1453,9 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     if (self.saveTransferBusy || self.saveTransferMode != AZSaveTransferNone) return;
     if ([AzaharEmulator hasActiveSession]) {
-        UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"Previous game still stopping"
-            message:@"Wait for the previous core to finish releasing its resources before launching again. If it never finishes, export the diagnostics and reopen the app."
+        const BOOL blocked = [AzaharEmulator shutdownDelayed];
+        UIAlertController *alert = [UIAlertController alertControllerWithTitle:blocked ? @"Restart azaharFE" : @"Finishing cleanup"
+            message:blocked ? @"The previous session has not released its resources. Close and reopen azaharFE before launching another game." : @"The previous game is releasing its resources. Try again in a moment."
             preferredStyle:UIAlertControllerStyleAlert];
         [alert addAction:[UIAlertAction actionWithTitle:@"OK" style:UIAlertActionStyleDefault handler:nil]];
         [self presentViewController:alert animated:YES completion:nil];
@@ -1350,7 +1468,7 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
 }
 
 - (BOOL)tableView:(UITableView *)tableView canEditRowAtIndexPath:(NSIndexPath *)indexPath {
-    return YES;
+    return ![AzaharEmulator hasActiveSession] && !self.saveTransferBusy;
 }
 
 - (void)tableView:(UITableView *)tableView commitEditingStyle:(UITableViewCellEditingStyle)style
@@ -1397,6 +1515,10 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     jitLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleSubheadline];
     jitLabel.adjustsFontForContentSizeCategory = YES;
     jitLabel.textColor = AZBlue();
+    jitLabel.adjustsFontSizeToFitWidth = YES;
+    jitLabel.minimumScaleFactor = .74;
+    jitLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    [jitLabel.widthAnchor constraintLessThanOrEqualToConstant:142].active = YES;
     self.jitStatusItem = [[UIBarButtonItem alloc] initWithCustomView:jitLabel];
     [NSNotificationCenter.defaultCenter addObserver:self selector:@selector(jitStatusChanged:)
         name:@"AzaharSessionStatusChanged" object:nil];
@@ -1438,7 +1560,7 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
         [page didMoveToParentViewController:self];
     }
 
-    self.footer = MakeLabel([NSString stringWithFormat:@"——AzaharFE——\n%@", AZVersion()], 13);
+    self.footer = MakeLabel([NSString stringWithFormat:@"azaharFE  ·  %@", AZVersion()], 13);
     self.footer.font = [UIFont monospacedSystemFontOfSize:13 weight:UIFontWeightMedium];
     self.footer.textColor = AZBlue();
     self.tabs = [UITabBar new];
@@ -1460,8 +1582,8 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     [self.view addSubview:self.footer]; [self.view addSubview:self.tabs];
     UILayoutGuide *safe = self.view.safeAreaLayoutGuide;
     [NSLayoutConstraint activateConstraints:@[
-        [self.pager.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [self.pager.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor],
+        [self.pager.leadingAnchor constraintEqualToAnchor:safe.leadingAnchor],
+        [self.pager.trailingAnchor constraintEqualToAnchor:safe.trailingAnchor],
         [self.pager.topAnchor constraintEqualToAnchor:safe.topAnchor],
         [self.pager.bottomAnchor constraintEqualToAnchor:self.tabs.topAnchor],
         [self.tabs.bottomAnchor constraintEqualToAnchor:safe.bottomAnchor],
@@ -1517,6 +1639,9 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
     UILabel *label = (UILabel *)self.jitStatusItem.customView;
     label.text = [AzaharEmulator sessionJITStatus];
     [label sizeToFit];
+    CGRect frame = label.frame;
+    frame.size.width = MIN(frame.size.width, MIN(142.,self.view.bounds.size.width * .42));
+    label.frame = frame;
 }
 - (void)viewDidAppear:(BOOL)animated {
     [super viewDidAppear:animated];
@@ -1551,7 +1676,7 @@ typedef NS_ENUM(NSInteger, AZSaveTransferMode) {
 - (void)selectPage:(NSInteger)index {
     self.page=index;
     self.tabs.selectedItem=self.tabs.items[index];
-    self.title=self.tabs.selectedItem.title;
+    self.title = index == 0 ? nil : self.tabs.selectedItem.title;
     if ([self.pages[index] isKindOfClass:AZSettings.class])
         [((AZSettings *)self.pages[index]).tableView reloadData];
     BOOL isLibrary = self.pages[index] == self.library;

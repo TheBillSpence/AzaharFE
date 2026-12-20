@@ -11,17 +11,17 @@
     <key>CFBundleInfoDictionaryVersion</key>
     <string>6.0</string>
     <key>CFBundleName</key>
-    <string>AzaharIOS</string>
+    <string>azaharFE</string>
     <key>CFBundleDisplayName</key>
-    <string>AzaharFE SUPER</string>
+    <string>azaharFE</string>
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.2.0</string>
+    <string>1.3.0</string>
     <key>CFBundleVersion</key>
-    <string>18</string>
+    <string>97</string>
     <key>AZSupportMode</key>
-    <string>sandbox</string>
+    <string>disabled</string>
     <key>AZSupportLiveURL</key>
     <string></string>
     <key>LSRequiresIPhoneOS</key>

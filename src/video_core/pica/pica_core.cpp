@@ -12,9 +12,14 @@
 #include "core/memory.h"
 #include "video_core/debug_utils/debug_utils.h"
 #include "video_core/pica/pica_core.h"
+#ifdef IOS
+#include "video_core/pica/ios_command_plan.h"
+#endif
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/ios_perf_profile.h"
 #include "video_core/pica/ordinary_register_write.h"
+#include "citra_libretro/environment.h"
+#include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #endif
 #include "video_core/pica/vertex_loader.h"
 #include "video_core/rasterizer_interface.h"
@@ -79,6 +84,11 @@ PicaCore::PicaCore(Memory::MemorySystem& memory_, std::shared_ptr<DebugContext> 
       cover_engine{CreateEngine(false)} {
     InitializeRegs();
     dirty_regs.SetAllDirty();
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    if (LibRetro::FetchVariable("AzaharFrameCompiler", "off") == "on") {
+        command_plans = std::make_unique<CommandPlans>();
+    }
+#endif
 
     const auto submit_vertex = [this](const AttributeBuffer& buffer) {
         const auto add_triangle = [this](const OutputVertex& v0, const OutputVertex& v1,
@@ -289,6 +299,32 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
         // that's why it was decided to keep the structure like this.
         if (!debug_context) [[likely]] {
             if (!skip_fast_path) {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+                if (command_plans && cmd_list.current_index < cmd_list.length) {
+                    const auto ordinary = [&](u32 id) {
+                        return id < RegsInternal::NUM_REGS &&
+                               !reg_impl_flags_lut[id].NeedsSpecialHandling();
+                    };
+                    const auto write = [&](u32 id, u32 value, u32 mask) {
+                        if (UpdateOrdinaryRegister(regs.internal.reg_array[id], value, mask)) {
+                            dirty_regs.Set(id);
+                        } else {
+                            AzaharProfile::NotePicaRegisterNoop();
+                        }
+                    };
+                    const auto run = command_plans->Run(
+                        cmd_list.head + cmd_list.current_index,
+                        cmd_list.length - cmd_list.current_index, ExpandBitsToBytes, ordinary, write);
+                    if (run.words) {
+                        delay_generator.AddCommands(run.writes);
+                        cmd_list.current_index += run.words;
+                        auto& perf = Vulkan::RewindBoxPerf::counters;
+                        if (run.reused) perf.replayed_writes += run.writes;
+                        else ++perf.compiled_runs;
+                        continue;
+                    }
+                }
+#endif
                 constexpr u32 batch_size = 4;
                 u32 index = cmd_list.current_index;
                 u32 ids[batch_size], values[batch_size], masks[batch_size];

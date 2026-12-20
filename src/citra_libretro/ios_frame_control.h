@@ -9,6 +9,7 @@ constexpr unsigned GetFrameStopCallback = RETRO_ENVIRONMENT_PRIVATE | 0x415a;
 constexpr unsigned GetAcceptedVideoFrame = RETRO_ENVIRONMENT_PRIVATE | 0x415b;
 constexpr unsigned GetStopRequested = RETRO_ENVIRONMENT_PRIVATE | 0x415c;
 constexpr unsigned EndGameSession = RETRO_ENVIRONMENT_PRIVATE | 0x415d;
+constexpr unsigned SetGameTitle = RETRO_ENVIRONMENT_PRIVATE | 0x415e;
 struct SessionEnd {
     const char* error; // Null for a guest-requested shutdown. Borrowed for this callback only.
 };
