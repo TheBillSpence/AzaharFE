@@ -1,4 +1,7 @@
 > **Latest handoff · December 20, 2026**
+> [Build 100](#build-100) is a stability test for the Build 99 debugger interruption and a separate FastInterp freeze. The public v1.3.0 tag still points at Build 99. The new candidate needs iPhone verification. Leave long GitHub builds in the background.
+
+> **Latest handoff · December 20, 2026**
 > [Build 99](#build-99) supersedes Build 98. The Stop compilation fix is on the release branch. GitHub has accepted the new build. Publication of v1.3.0 is pending. Let long builds run in the background.
 
 > **Latest handoff · December 20, 2026**
@@ -1376,3 +1379,32 @@ On a device, test an empty slot, a changed scene, restore, relaunch and load, an
 [Commit a3f5f6c4](https://github.com/TheBillSpence/AzaharFE/commit/a3f5f6c4671a244094b8e0cd1b36a15a4ab45690) takes one strong local reference while checking both flags under the existing lock. The session registry stays weak. The Clang 19 ARM64 iOS 14 ARC test isolated the method with stub dependencies. It reproduced both errors on the previous code and reported none with this change. Local presentation tests passed 100 stop and suspend cycles in both optimized and sanitizer runs. Layout and synthetic state round trips passed again. Flight v9 and the state format are unchanged.
 
 [Build 99](https://github.com/TheBillSpence/AzaharFE/actions/runs/50588329925) is the new v1.3.0 release candidate. Check for the signed azaharFE.ipa on the release page before treating it as published. Device tests listed in the [release notes](#release-130) remain outstanding. The separate citra-format check is independent of iPhone publication.
+
+
+<a id="build-100"></a>
+
+## Build 100 · December 20, 2026 · LiveContainer startup and stalled frames
+
+[Source](https://github.com/TheBillSpence/AzaharFE/commit/0ba7a0a94d6a96fbefbee7d6d85ab25a2351f8ba) · [iPhone build and ARM64 regression](https://github.com/TheBillSpence/AzaharFE/actions/runs/50612630160) · [v1.3.0 release](https://github.com/TheBillSpence/AzaharFE/releases/tag/v1.3.0)
+
+### What Build 99 recorded
+
+The two v9 binaries and two text logs describe different incidents. The previous launch was session 2 in the process. Debugger permission appeared immediately. The 16 KiB allocation reached stage 1, detail 2, RPC count 1, and never logged a return. There were no frames and no guest JIT entry. About 2 GiB was available. There is no crash report identifying the exception or evidence that the debugger was still attached. This trace alone does not establish the cause of every cold launch.
+
+The next launch entered recovery for the interrupted JIT stage. The stored request fields remain on while effective CPU and shader JIT were off. Snake Eater USA ran at 1× on FastInterp with split Metal. Frame 3183 saw at least 20 seconds of no progress with the outer frame phase at 1. Tick 3187 was submitted, last observed completion was 3186, and no GPU failure or active timeline, shader or pipeline wait was recorded in the samples. The queue counter is refreshed on demand. The longest recorded backpressure interval was 2.514 s and the longest recorded pipeline wait was 0.656 s. Neither measurement accounts for the full stall. The session recovered, logged a 60 emulated FPS window, completed 3686 core calls and stopped cleanly in 80 ms. Flight v9 did not retain the internal phase once the blocked call unwound.
+
+### Changes and limits
+
+The iOS frontend checks its own process for a current debugger attachment in addition to the code signing flag. [Apple's flag definition](https://github.com/apple-oss-distributions/xnu/blob/main/osfmk/kern/cs_blobs.h) includes prior attachments. With a fresh connection, sample for at least 600 ms and check again before each memory request. A missing connection starts FastInterp immediately when waiting is off. An unconfirmed connection with waiting on gets a maximum of 15 seconds before FastInterp. Both paths can promote later if requested. A complete idle cache plan plus permission can be reused without a new script request. The permission flag alone cannot trigger a fresh allocation.
+
+Startup reserves the CPU caches, then any requested shader reserve. A fresh successful allocation batch uses the [universal script completion protocol](https://github.com/StikDebug/StikJIT/blob/main/INTEGRATION.md). The execution test borrows a CPU lease and scrubs the probe bytes. CPU and shader code generation can only use reserved leases. A live process check cannot identify the selected debugger script or prevent a disconnect at the instant of a call. If the debugger suspends every thread, an in-process watchdog cannot guarantee recovery. Check the real device for a genuine attachment reporting no trace flag, insufficient CPU pool capacity, and a missing completion return.
+
+FastInterp checks all bytes of multibyte transfers, validates the final byte of ARM and Thumb multiple transfers and checks mode on self chains. The common memory path splits scalar accesses across guest pages and rejects misaligned exclusive stores. iOS uses an Info filter and discards console messages when the asynchronous log queue is full. The app no longer sends every libretro message through stderr. The flight record and selected diagnostic events remain separate. These are concrete corrections to possible causes of instability. The supplied v9 evidence cannot prove which code blocked on frame 3183.
+
+### Flight v10 and validation
+
+The recorder is 1064 bytes with the original 896-byte v9 prefix layout. The offline viewer reads versions 1 through 10 and detects an unreturned memory request and STALL27 in older text logs. DebugFlags bits 0–4 indicate permission, successful trace query, traced, active and reusable CPU reserve. DebugStep values 1–6 are CPU reserve, shader reserve, debugger completion, execution check, test passed and failed. RunStage 1–3 represents pending work, scheduling or timing, and CPU execution. RunPC records slice entry. RunEvent packs the first eight bytes of the timing event in little endian order. The observer retains the longest sampled stall after clean shutdown. The scheduler, driver and Metal groups pack three 16-bit stages from low to high. LongestRunUs is the longest completed call. LogDrops is sampled at frame entry.
+
+Local optimized and ASan/UBSan builds passed the lease, debugger readiness, late promotion, saturated queue and Flight tests. An isolated guard-page harness used the production fast paths with mock guest memory for 16,384 scalar round trips, every page offset, and unmapped tails. Clang parsed the changed ARC coordinator methods with platform stubs. The viewer checks covered both uploaded log pairs and a synthetic v10 report. Raw logs and personal game data stay outside the repository.
+
+Build 100 was queued at the last check. On an iPhone test first launch with the universal script, re-open after Stop, test a detached session and late attachment, then replay the same scene on FastInterp. Check JIT27LINK, the ARM64 test result and guestJIT separately. If a stall clears, keep the new STALL27 sample and returned lines together with both binary files. No device performance or resolved-crash claim yet.
