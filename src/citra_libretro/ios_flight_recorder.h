@@ -101,6 +101,19 @@ enum Slot : unsigned {
     CompositeDrawUs,
     CompositePeakUs,
     CompositeLeases,
+    // v8. Keep late JIT confirmation separate from a request or a permission bit.
+    GameTitle,
+    JitRequested,
+    JitWaitEnabled,
+    LateJitStage,
+    LateJitChecks,
+    LateJitFrame,
+    JitExecuted,
+    BundleKind,
+    ScanTargets,
+    ScanKernels,
+    ScanJitBindings,
+    ScanInterpBindings,
     Count
 };
 constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
@@ -109,7 +122,9 @@ constexpr std::uint64_t CoreVersion = 0x415a464c00000003ULL;
 constexpr std::uint64_t GpuVersion = 0x415a464c00000004ULL;
 constexpr std::uint64_t NativeVersion = 0x415a464c00000005ULL;
 constexpr std::uint64_t RendererVersion = 0x415a464c00000006ULL;
-constexpr std::uint64_t Version = 0x415a464c00000007ULL;
+constexpr std::uint64_t CompositeVersion = 0x415a464c00000007ULL;
+constexpr std::uint64_t Version = 0x415a464c00000008ULL;
+constexpr std::size_t CompositeBytesV7 = GameTitle * sizeof(std::uint64_t);
 constexpr std::size_t RendererBytesV6 = NativeAcceleration * sizeof(std::uint64_t);
 constexpr std::size_t NativeBytesV5 = PressureTick * sizeof(std::uint64_t);
 constexpr std::size_t GpuBytesV4 = CpuStart * sizeof(std::uint64_t);
@@ -131,6 +146,7 @@ struct Record {
 };
 constexpr bool ValidRecord(std::uint64_t version, std::size_t bytes) {
     return (version == Version && bytes == sizeof(Record)) ||
+           (version == CompositeVersion && bytes == CompositeBytesV7) ||
            (version == RendererVersion && bytes == RendererBytesV6) ||
            (version == NativeVersion && bytes == NativeBytesV5) ||
            (version == GpuVersion && bytes == GpuBytesV4) ||

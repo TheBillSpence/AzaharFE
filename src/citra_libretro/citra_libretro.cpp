@@ -277,12 +277,14 @@ static void SnapshotAOT() {
 }
 
 static void ReportAOT(bool final = false) {
-    if (final)
+    if (final && Core::AOT::session.HasPack())
         SnapshotAOT();
     char line[256];
     auto& native = Core::AOT::session;
-    native.Report(line, sizeof(line));
-    LibRetro::DisplayMessage(line);
+    if (native.HasPack()) {
+        native.Report(line, sizeof(line));
+        LibRetro::DisplayMessage(line);
+    }
     using namespace AZFlight;
     const auto stat = [](AZFlight::Slot slot) {
         return static_cast<unsigned long long>(Get(core_record.load(std::memory_order_relaxed), slot));
@@ -295,7 +297,7 @@ static void ReportAOT(bool final = false) {
                   stat(CompositeDropped), stat(CompositeFallback), stat(CompositeShader),
                   stat(CompositeWaitUs), stat(CompositeDrawUs), stat(CompositePeakUs), stat(CompositeLeases));
     LibRetro::DisplayMessage(line);
-    if (final || native.frames == 300 || native.frames % 900 == 0)
+    if (native.HasPack() && (final || native.frames == 300 || native.frames % 900 == 0))
         native.ReportHints(final, [](const char* hints) { LibRetro::DisplayMessage(hints); });
 }
 
@@ -317,9 +319,13 @@ static void ReportNativeMemory() {
 void retro_run() {
 #ifdef IOS
     auto& native = Core::AOT::session;
-    if (native.HasPack()) {
-        SnapshotAOT();
-        if (++native.frames == 2 || native.frames % 300 == 0)
+    if (native.HasPack()) SnapshotAOT();
+    if (Core::NativePreview::active.load(std::memory_order_relaxed)) {
+        AZFlight::Mark(AZFlight::ScanJitBindings, Core::NativePreview::jit_hits.load());
+        AZFlight::Mark(AZFlight::ScanInterpBindings, Core::NativePreview::interp_hits.load());
+    }
+    if (++native.frames == 2 || native.frames % 300 == 0) {
+        if (native.HasPack() || AZFlight::Get(AZFlight::core_record.load(), AZFlight::CompositeMode))
             ReportAOT();
     }
     if (Core::NativePreview::measure.load(std::memory_order_relaxed) &&
@@ -942,7 +948,7 @@ void retro_unload_game() {
     LOG_DEBUG(Frontend, "Unloading game...");
     Core::System::GetInstance().Shutdown();
 #ifdef IOS
-    if (Core::AOT::session.HasPack())
+    if (Core::AOT::session.HasPack() || AZFlight::Get(AZFlight::core_record.load(), AZFlight::CompositeMode))
         ReportAOT(true);
     Core::AOT::session.Reset();
 #endif

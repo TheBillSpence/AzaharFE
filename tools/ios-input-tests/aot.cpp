@@ -16,6 +16,9 @@ struct Memory {
 int main(int argc, char** argv) {
     using namespace Core::AOT;
     assert(argc == 2);
+    assert(LibraryName(0x0004000000081e00ULL, false) == "AZNative.dylib");
+    assert(LibraryName(0x0004000000060200ULL, true) == "AZNative-0004000000060200.dylib");
+    assert(LibraryName(0x000400000f700100ULL, true) == "AZNative-000400000F700100.dylib");
     Memory memory;
     uint8_t text[8196]{};
     uint8_t ram[4096]{};

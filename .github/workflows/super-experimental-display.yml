@@ -82,6 +82,8 @@ jobs:
           "$RUNNER_TEMP/jit-pool-test"
           xcrun clang++ -std=c++17 -O2 -Isrc tools/ios-input-tests/flight_recorder.cpp -o "$RUNNER_TEMP/flight-test"
           "$RUNNER_TEMP/flight-test"
+          xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-input-tests/late_jit.cpp -o "$RUNNER_TEMP/late-jit"
+          "$RUNNER_TEMP/late-jit"
           xcrun clang++ -std=c++20 -O2 -Isrc tools/ios-video-tests/native_metal.cpp -o "$RUNNER_TEMP/native-metal"
           "$RUNNER_TEMP/native-metal"
           xcrun clang++ -std=c++20 -O2 -pthread -DIOS=1 -Isrc tools/ios-video-tests/gpu_health.cpp -o "$RUNNER_TEMP/gpu-health"
@@ -297,6 +299,9 @@ jobs:
         run: |
           set -euo pipefail
           ninja -C build-ios-libretro -j 3 \
+            src/core/CMakeFiles/citra_core.dir/core.cpp.o \
+            src/core/CMakeFiles/citra_core.dir/arm/fastinterp/fastinterp.cpp.o \
+            src/core/CMakeFiles/citra_core.dir/arm/dynarmic/arm_dynarmic.cpp.o \
             src/citra_libretro/CMakeFiles/citra_libretro.dir/ios_native_metal.mm.o \
             src/citra_libretro/CMakeFiles/citra_libretro.dir/ios_moltenvk_bridge.cpp.o \
             src/video_core/CMakeFiles/video_core.dir/renderer_software/sw_rasterizer.cpp.o \
@@ -317,7 +322,7 @@ jobs:
           exports="$RUNNER_TEMP/core-exports.txt"
           xcrun nm -gUj "$dylib" > "$exports"
           required=(
-            azahar_jit_request_halt azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
+            azahar_jit_request_halt azahar_ios_jit_promote azahar_ios_jit_set_pool azahar_ios_jit_status azahar_ios_jit_set_flight azahar_ios_vk_set_flight azahar_ios_core_set_flight
             azahar_ios_vk_native_mode azahar_ios_vk_start azahar_ios_vk_get_interface azahar_ios_vk_readback
             azahar_ios_vk_readback_frame azahar_ios_vk_readback_failed azahar_ios_vk_drain_readback
             azahar_ios_vk_shutdown azahar_ios_vk_game_loaded azahar_ios_vk_set_metal_layer

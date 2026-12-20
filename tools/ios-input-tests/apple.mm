@@ -119,6 +119,9 @@ int main() {
         AZSetValue(@"AzaharWaitForJIT", @"on", game);
         assert([AZLaunchOptions(game)[@"AzaharWaitForJIT"] isEqual:@"on"]);
         assert([AZLaunchOptions(nil)[@"AzaharWaitForJIT"] isEqual:@"off"]);
+        assert([AZLaunchOptions(game)[@"AzaharExperimentalJIT"] isEqual:@"on"]);
+        AZSetValue(@"AzaharWaitForJIT", @"off", game);
+        assert([AZLaunchOptions(game)[@"AzaharExperimentalJIT"] isEqual:@"on"]);
         AZSetValue(@"AzaharWaitForJIT", nil, game);
         AZSetValue(@"AzaharJITPreset", @"off", nil);
         assert([AZLaunchOptions(game)[@"AzaharExperimentalJIT"] isEqual:@"on"]);

@@ -179,12 +179,14 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
 
         codeset->entrypoint = codeset->CodeSegment().addr;
 #ifdef IOS
+        AZFlight::Mark(AZFlight::GameTitle, program_id);
         bool bind_native = false;
         if (!Settings::values.use_cpu_jit &&
             LibRetro::FetchVariable("AzaharAOTSelected", "off") == "on") {
             auto& native = Core::AOT::session;
             const auto bytes = codeset->CodeSegment().size;
-            const char* result = native.Open(Core::AOT::BundledLibrary(), program_id,
+            const bool indexed = LibRetro::FetchVariable("AzaharAOTIndexed", "off") == "on";
+            const char* result = native.Open(Core::AOT::BundledLibrary(program_id, indexed), program_id,
                 codeset->entrypoint, code.data(), bytes <= code.size() ? bytes : 0);
             bind_native = native.HasPack();
             native.accelerated = bind_native &&
@@ -205,10 +207,13 @@ ResultStatus AppLoader_NCCH::LoadExec(std::shared_ptr<Kernel::Process>& process)
                 code.data(), bytes <= code.size() ? bytes : 0);
             Core::NativePreview::measure.store(
                 LibRetro::FetchVariable("AzaharDeepProfile", "off") == "on");
+            AZFlight::Mark(AZFlight::ScanTargets, prepared.targets);
+            AZFlight::Mark(AZFlight::ScanKernels, prepared.entries.size());
             char report[192];
             std::snprintf(report, sizeof(report),
-                          "NATIVE27 Snake Eater targets=%u kernels=%u truncated=%u read_only=%u with_store=%u",
-                          prepared.targets, static_cast<unsigned>(prepared.entries.size()),
+                          "NATIVE27 scan title=%016llX targets=%u kernels=%u truncated=%u read_only=%u with_store=%u",
+                          static_cast<unsigned long long>(program_id), prepared.targets,
+                          static_cast<unsigned>(prepared.entries.size()),
                           static_cast<unsigned>(prepared.truncated), prepared.reads, prepared.writes);
             LibRetro::DisplayMessage(report);
             Core::NativePreview::Publish(std::move(prepared));

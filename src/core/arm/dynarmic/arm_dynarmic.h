@@ -27,7 +27,8 @@ class ARM_Dynarmic final : public ARM_Interface {
 public:
     explicit ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_, u32 core_id_,
                           std::shared_ptr<Core::Timing::Timer> timer,
-                          Core::ExclusiveMonitor& exclusive_monitor_);
+                          Core::ExclusiveMonitor& exclusive_monitor_,
+                          const std::shared_ptr<Memory::PageTable>* initial_table = nullptr);
     ~ARM_Dynarmic() override;
 
     void Run() override;

@@ -34,7 +34,7 @@ NSString *AZOptionTitle(NSString *key) {
              @"AzaharNativeLeaves":@"Native game functions",
              @"AzaharNativeMode":@"Native runtime",
              @"AzaharAOT":@"Bundled native code",
-             @"AzaharNativePreview":@"Snake Eater native preview",
+             @"AzaharNativePreview":@"Native routine scan (test)",
              @"AzaharFrameReuse":@"Cross-frame reuse",
              @"AzaharVulkanReadback":@"Vulkan framebuffer readback",
              @"AzaharPresentation":@"Vulkan presentation", @"AzaharLandscapeLayout":@"Landscape layout",

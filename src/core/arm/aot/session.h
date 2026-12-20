@@ -247,7 +247,14 @@ public:
 
 inline Session session;
 
-inline std::string BundledLibrary() {
+inline std::string LibraryName(uint64_t title, bool indexed) {
+    if (!indexed) return "AZNative.dylib";
+    char name[40];
+    std::snprintf(name, sizeof(name), "AZNative-%016llX.dylib", static_cast<unsigned long long>(title));
+    return name;
+}
+
+inline std::string BundledLibrary(uint64_t title, bool indexed) {
     Dl_info info{};
     if (!dladdr(&session, &info) || !info.dli_fname)
         return {};
@@ -255,7 +262,7 @@ inline std::string BundledLibrary() {
     const auto slash = location.rfind('/');
     if (slash == std::string::npos || location.substr(slash + 1) != "azahar_libretro.dylib")
         return {};
-    return location.substr(0, slash + 1) + "AZNative.dylib";
+    return location.substr(0, slash + 1) + LibraryName(title, indexed);
 }
 
 inline uintptr_t StackLimit() {

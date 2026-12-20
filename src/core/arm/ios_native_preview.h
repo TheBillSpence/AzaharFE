@@ -10,6 +10,7 @@
 #include <mutex>
 #include <utility>
 #include <vector>
+#include "citra_libretro/ios_game_profile.h"
 #include "dynarmic/ios_leaf_plan.h"
 #include "ios_memory_plan.h"
 
@@ -21,8 +22,7 @@ constexpr unsigned Capacity = 4096;
 constexpr unsigned MaxText = 32 * 1024 * 1024;
 
 constexpr bool Supported(std::uint64_t id) {
-    return id == 0x0004000000081e00ULL || id == 0x0004000000082400ULL ||
-           id == 0x000400000007a000ULL;
+    return LibRetro::IOSGame::Find(id) != nullptr;
 }
 
 struct Kernel {

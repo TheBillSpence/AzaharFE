@@ -336,7 +336,9 @@ struct Compositor {
     int Try(unsigned w, unsigned h, const float* rects, unsigned n) {
         if (!worker.joinable()) return -1;
         const auto& cpu = Core::AOT::session;
-        if (!cpu.accelerated || !cpu.table || cpu.Stale() || !cpu.HasPack() ||
+        // Exported screen images are independent of the CPU backend. A
+        // rejected live AOT image still disables its experimental presentation.
+        if ((cpu.HasPack() && (!cpu.accelerated || !cpu.table || cpu.Stale())) ||
             !present_scheduler || !defer_present)
             Fail(NativeMetal::InvalidPack);
         if (!failed.load()) {

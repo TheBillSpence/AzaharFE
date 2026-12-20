@@ -78,7 +78,7 @@ static void TestTransfers() {
 
 int main() {
     TestTransfers();
-    static_assert(Supported(USA) && Supported(0x0004000000082400ULL) &&
+    assert(Supported(USA) && Supported(0x0004000000082400ULL) &&
                   Supported(0x000400000007a000ULL) && !Supported(USA + 1));
     std::mt19937 rng(6381);
     for (unsigned trial = 0; trial < 100000; ++trial) {
@@ -134,6 +134,27 @@ int main() {
     assert(Scan(USA, base, page, MaxText + 4).entries.empty());
     assert(Scan(USA, base, page, 24).entries.empty());
     assert(Scan(USA, 0xfffffff0, page, sizeof(text)).entries.empty());
+    unsigned titles = 0;
+    static_assert(std::size(LibRetro::IOSGame::profiles) == 10);
+    for (const auto& profile : LibRetro::IOSGame::profiles) {
+        for (auto low : profile.titles) {
+            if (!low) continue;
+            const auto id = 0x0004000000000000ULL | low;
+            assert(Supported(id) && LibRetro::IOSGame::Find(id) == &profile);
+            const auto candidate = Scan(id, base, page, sizeof(text));
+            assert(candidate.entries.size() == 1);
+            assert(candidate.Match(pc, page).Apply(40) == 42);
+            text[4] ^= 1;
+            assert(!candidate.Match(pc, page).plan.words);
+            text[4] ^= 1;
+            assert(!Supported(0x0004000E00000000ULL | low));
+            assert(LibRetro::IOSGame::Select(id, 4, true, true, false).paths != 0);
+            assert(!LibRetro::IOSGame::Select(id, 4, true, true, true).paths);
+            assert(!LibRetro::IOSGame::Select(id, 4, false, true, false).paths);
+            ++titles;
+        }
+    }
+    std::printf("Verified ten profiles and %u regional program IDs\n", titles);
     auto image = Scan(USA, base, page, sizeof(text));
     assert(image.targets == 2 && image.entries.size() == 1);
     Publish(std::move(image));

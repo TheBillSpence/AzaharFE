@@ -511,7 +511,8 @@ public:
 
 ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_, u32 core_id_,
                            std::shared_ptr<Core::Timing::Timer> timer_,
-                           Core::ExclusiveMonitor& exclusive_monitor_)
+                           Core::ExclusiveMonitor& exclusive_monitor_,
+                           const std::shared_ptr<Memory::PageTable>* initial_table)
     : ARM_Interface(core_id_, timer_), system(system_), memory(memory_),
       cb(std::make_unique<DynarmicUserCallbacks>(*this)),
       exclusive_monitor{dynamic_cast<Core::DynarmicExclusiveMonitor&>(exclusive_monitor_)} {
@@ -531,7 +532,9 @@ ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_,
         }
     }
 #endif
-    SetPageTable(memory.GetCurrentPageTable());
+    // A late JIT starts directly in this core's address space. Inactive
+    // cores can still have a null table while another core is mapped.
+    SetPageTable(initial_table ? *initial_table : memory.GetCurrentPageTable());
 }
 
 ARM_Dynarmic::~ARM_Dynarmic() = default;

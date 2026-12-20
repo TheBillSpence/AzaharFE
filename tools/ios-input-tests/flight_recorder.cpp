@@ -13,11 +13,12 @@ int main() {
     static_assert(GpuBytesV4 == 320);
     static_assert(NativeBytesV5 == 384);
     static_assert(RendererBytesV6 == 608);
-    static_assert(sizeof(Record) == 736);
-    static_assert(RendererVersion + 1 == Version);
-    constexpr std::size_t sizes[] = {112, 136, 224, 320, 384, 608, 736};
-    for (unsigned i = 0; i < 7; ++i) {
-        for (unsigned j = 0; j < 7; ++j)
+    static_assert(CompositeBytesV7 == 736);
+    static_assert(sizeof(Record) == 832);
+    static_assert(CompositeVersion + 1 == Version);
+    constexpr std::size_t sizes[] = {112, 136, 224, 320, 384, 608, 736, 832};
+    for (unsigned i = 0; i < 8; ++i) {
+        for (unsigned j = 0; j < 8; ++j)
             assert(ValidRecord(LegacyVersion + i, sizes[j]) == (i == j));
         assert(!ValidRecord(LegacyVersion + i, sizes[i] - 1));
     }

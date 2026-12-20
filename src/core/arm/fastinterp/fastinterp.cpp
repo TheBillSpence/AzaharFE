@@ -69,6 +69,10 @@ void ARM_FastInterp::LogUnhandledInstruction(u32 pc) {
 }
 
 void ARM_FastInterp::Run() {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->Run();
+#endif
     halted_ = false;
 
     // Run until the timer slice is exhausted, flushing ticks to the timer per block so the
@@ -167,6 +171,10 @@ void ARM_FastInterp::Run() {
 }
 
 void ARM_FastInterp::Step() {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->Step();
+#endif
     u32 pc = state_.PC();
 
     // Decode single instruction block
@@ -1117,6 +1125,10 @@ u32 ARM_FastInterp::ReadMemory32(u32 addr) {
 
 void ARM_FastInterp::ClearInstructionCache() {
 #ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->ClearInstructionCache();
+#endif
+#ifdef IOS
     if (AOT::session.Active(page_table_.get()))
         AOT::session.Invalidate();
 #endif
@@ -1125,6 +1137,10 @@ void ARM_FastInterp::ClearInstructionCache() {
 
 void ARM_FastInterp::InvalidateCacheRange(u32 start_address, std::size_t length) {
 #ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->InvalidateCacheRange(start_address, length);
+#endif
+#ifdef IOS
     if (AOT::session.Active(page_table_.get()))
         AOT::session.Invalidate(start_address, length);
 #endif
@@ -1132,10 +1148,23 @@ void ARM_FastInterp::InvalidateCacheRange(u32 start_address, std::size_t length)
 }
 
 void ARM_FastInterp::ClearExclusiveState() {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->ClearExclusiveState();
+#endif
     exclusive_.valid = false;
 }
 
 void ARM_FastInterp::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_table) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire)) {
+        if (page_table_ != page_table) {
+            cpu->SetPageTable(page_table);
+            page_table_ = page_table;
+        }
+        return;
+    }
+#endif
     // The kernel calls this on every context switch, almost always with the
     // same page table. Only reset when the address space actually changes;
     // flushing the block cache every switch would re-decode all hot code.
@@ -1156,31 +1185,59 @@ std::shared_ptr<Memory::PageTable> ARM_FastInterp::GetPageTable() const {
 }
 
 void ARM_FastInterp::SetPC(u32 addr) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->SetPC(addr);
+#endif
     state_.thumb_mode = (addr & 1) != 0;
     state_.SetPC(addr & ~1u);
 }
 
 u32 ARM_FastInterp::GetPC() const {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->GetPC();
+#endif
     return state_.PC();
 }
 
 u32 ARM_FastInterp::GetReg(int index) const {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->GetReg(index);
+#endif
     return state_.regs[index];
 }
 
 void ARM_FastInterp::SetReg(int index, u32 value) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->SetReg(index, value);
+#endif
     state_.regs[index] = value;
 }
 
 u32 ARM_FastInterp::GetVFPReg(int index) const {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->GetVFPReg(index);
+#endif
     return state_.vfp_regs[index];
 }
 
 void ARM_FastInterp::SetVFPReg(int index, u32 value) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->SetVFPReg(index, value);
+#endif
     state_.vfp_regs[index] = value;
 }
 
 u32 ARM_FastInterp::GetVFPSystemReg(VFPSystemRegister reg) const {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->GetVFPSystemReg(reg);
+#endif
     switch (reg) {
     case VFP_FPSCR:
         return state_.fpscr;
@@ -1192,6 +1249,10 @@ u32 ARM_FastInterp::GetVFPSystemReg(VFPSystemRegister reg) const {
 }
 
 void ARM_FastInterp::SetVFPSystemReg(VFPSystemRegister reg, u32 value) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->SetVFPSystemReg(reg, value);
+#endif
     switch (reg) {
     case VFP_FPSCR:
         state_.fpscr = value;
@@ -1205,6 +1266,10 @@ void ARM_FastInterp::SetVFPSystemReg(VFPSystemRegister reg, u32 value) {
 }
 
 u32 ARM_FastInterp::GetCPSR() const {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->GetCPSR();
+#endif
     // Need to materialize lazy flags for const access
     LazyFlags& flags = const_cast<LazyFlags&>(state_.lazy_flags);
     u32 cpsr = flags.GetPacked() | (state_.cpsr_other & 0x0FFFFFFF);
@@ -1214,11 +1279,19 @@ u32 ARM_FastInterp::GetCPSR() const {
 }
 
 void ARM_FastInterp::SetCPSR(u32 cpsr) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->SetCPSR(cpsr);
+#endif
     state_.SetCPSR(cpsr);
     state_.thumb_mode = (cpsr >> 5) & 1;
 }
 
 u32 ARM_FastInterp::GetCP15Register(CP15Register reg) const {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->GetCP15Register(reg);
+#endif
     switch (reg) {
     case CP15_THREAD_UPRW:
         return state_.cp15_thread_uprw;
@@ -1230,6 +1303,10 @@ u32 ARM_FastInterp::GetCP15Register(CP15Register reg) const {
 }
 
 void ARM_FastInterp::SetCP15Register(CP15Register reg, u32 value) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->SetCP15Register(reg, value);
+#endif
     switch (reg) {
     case CP15_THREAD_UPRW:
         state_.cp15_thread_uprw = value;
@@ -1243,6 +1320,10 @@ void ARM_FastInterp::SetCP15Register(CP15Register reg, u32 value) {
 }
 
 void ARM_FastInterp::SaveContext(ThreadContext& ctx) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->SaveContext(ctx);
+#endif
     for (int i = 0; i < 16; i++) {
         ctx.cpu_registers[i] = state_.regs[i];
     }
@@ -1255,6 +1336,10 @@ void ARM_FastInterp::SaveContext(ThreadContext& ctx) {
 }
 
 void ARM_FastInterp::LoadContext(const ThreadContext& ctx) {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->LoadContext(ctx);
+#endif
     for (int i = 0; i < 16; i++) {
         state_.regs[i] = ctx.cpu_registers[i];
     }
@@ -1267,6 +1352,10 @@ void ARM_FastInterp::LoadContext(const ThreadContext& ctx) {
 }
 
 void ARM_FastInterp::PrepareReschedule() {
+#ifdef IOS
+    if (auto* cpu = promoted_.load(std::memory_order_acquire))
+        return cpu->PrepareReschedule();
+#endif
     halted_ = true;
 }
 

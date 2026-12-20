@@ -32,6 +32,7 @@
 #include <sys/stat.h>
 #include "../../src/citra_libretro/ios_flight_recorder.h"
 #include "../../src/core/arm/dynarmic/ios_jit_cache_sizes.h"
+#include "../../src/core/arm/ios_cpu_switch.h"
 #include "AZControllerInput.h"
 #include "AZJITMemoryPool.h"
 #include "../../src/citra_libretro/ios_frame_control.h"
@@ -50,6 +51,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
     if (fd < 0) return nil;
     struct stat info = {};
     if (fstat(fd, &info) != 0 || (info.st_size != static_cast<off_t>(sizeof(AZFlight::Record)) &&
+        info.st_size != static_cast<off_t>(AZFlight::CompositeBytesV7) &&
         info.st_size != static_cast<off_t>(AZFlight::RendererBytesV6) &&
         info.st_size != static_cast<off_t>(AZFlight::NativeBytesV5) &&
         info.st_size != static_cast<off_t>(AZFlight::GpuBytesV4) &&
@@ -147,7 +149,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
             value(AZFlight::ActualPixels), value(AZFlight::PipelinesBuilt), value(AZFlight::PipelineWaitUs),
             value(AZFlight::SubmissionWaitUs), value(AZFlight::CompletionWaitUs)];
     }
-    if (result && version == Version) {
+    if (result && version >= CompositeVersion) {
         const auto n = [r](AZFlight::Slot s) { return static_cast<unsigned long long>(AZFlight::Get(r, s)); };
         result = [result stringByAppendingFormat:
             @"\nFLIGHT27 v7 accelerated=%llu clockCalls=%llu directReads=%llu directWrites=%llu cacheRescues=%llu"
@@ -157,6 +159,15 @@ static NSString *AZDescribeFlight(NSURL *url) {
             n(CompositeMode), n(CompositeStage), n(CompositeReal), n(CompositeExtra), n(CompositeDropped),
             n(CompositeFallback), n(CompositeShader), n(CompositeWaitUs), n(CompositeDrawUs),
             n(CompositePeakUs), n(CompositeLeases)];
+    }
+    if (result && version == Version) {
+        const auto n = [r](AZFlight::Slot s) { return static_cast<unsigned long long>(AZFlight::Get(r, s)); };
+        result = [result stringByAppendingFormat:
+            @"\nFLIGHT27 v8 gameID=%016llX requestedJIT=%llu waitEnabled=%llu lateStage=%llu lateChecks=%llu lateFrame=%llu guestJIT=%llu"
+             "\nFLIGHT27 v8 bundleKind=%llu scanTargets=%llu scanKernels=%llu jitBindings=%llu interpBindings=%llu",
+            n(GameTitle), n(JitRequested), n(JitWaitEnabled), n(LateJitStage), n(LateJitChecks),
+            n(LateJitFrame), n(JitExecuted), n(BundleKind), n(ScanTargets), n(ScanKernels),
+            n(ScanJitBindings), n(ScanInterpBindings)];
     }
     munmap(mapping, bytes);
     return result;
@@ -400,6 +411,9 @@ static std::atomic<bool> sJITProbeFailed{false};
     NSURL *_bootMarker;
     std::atomic<bool> _guestRan;
     std::atomic<bool> _jitPending;
+    Core::IOSCPU::LatePermission _latePermission;
+    std::atomic<bool> _watchingPermission;
+    bool (*_promoteJIT)();
     std::atomic<unsigned> _nativeStatus;
     std::atomic<uint64_t> _completedSlices;
     std::atomic<bool> _waitingForFirstFrame;
@@ -619,10 +633,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             default: break;
         }
         if (host->_guestRan.load()) return @"JIT is active";
+        if (host->_watchingPermission.load()) return @"FastInterp · checking for StikDebug";
         return host->_jitPending.load() ? @"Checking JIT…" : @"JIT is inactive";
     }
     if (AzaharDebuggerIsEnabled())
-        return sJITProbeFailed.load() ? @"JIT unavailable" : @"JIT is active";
+        return sJITProbeFailed.load() ? @"JIT unavailable" : @"Debugger permission detected";
     sJITProbeFailed.store(false);
     return host && !host->_stopping.load() && host->_jitPending.load() ? @"Checking JIT…" : @"JIT is inactive";
 }
@@ -663,9 +678,13 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 - (void)reportJITStage:(NSString *)message {
     BOOL changed = NO;
     if (([message containsString:@"JIT27TRACE step 1/512"] ||
+         [message containsString:@"JIT27TRACE first full Dynarmic::Run"] ||
          [message containsString:@"JIT27TRACE turbo first full Run"]) &&
         [message hasSuffix:@"returned"]) {
         changed = !_guestRan.exchange(true);
+        AZFlight::Put(_flight.record, AZFlight::JitExecuted, 1);
+        if (AZFlight::Get(_flight.record, AZFlight::LateJitStage) == 4)
+            AZFlight::Put(_flight.record, AZFlight::LateJitStage, 5);
         _jitPending.store(false);
     } else if ([message containsString:@"using interpreter"] ||
                [message containsString:@"Starting FastInterp"]) {
@@ -812,10 +831,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     if (![self.launchOptions[@"AzaharAOT"] isEqual:@"on"]) return;
     NSString *folder = NSBundle.mainBundle.privateFrameworksPath;
     NSString *library = [folder stringByAppendingPathComponent:@"AZNative.dylib"];
-    if (!library || ![NSFileManager.defaultManager fileExistsAtPath:library]) return;
+    if (!folder.length) return;
     NSString *index = [NSBundle.mainBundle.bundlePath stringByAppendingPathComponent:@"AZNative.txt"];
     NSString *expected = [NSString stringWithContentsOfFile:index encoding:NSUTF8StringEncoding error:NULL];
-    if (expected.length != 16) return;
+
     FILE *rom = fopen(url.fileSystemRepresentation, "rb");
     if (!rom) return;
     uint8_t header[512]{};
@@ -830,17 +849,27 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     if (!ok || memcmp(header + 0x100, "NCCH", 4)) return;
     uint64_t title = 0;
     memcpy(&title, header + 0x118, sizeof(title));
-    if (!title || ![expected isEqual:[NSString stringWithFormat:@"%016llX", (unsigned long long)title]]) return;
+    if (!title) return;
+    NSString *gameID = [NSString stringWithFormat:@"%016llX", (unsigned long long)title];
+    NSString *named = [folder stringByAppendingPathComponent:
+        [NSString stringWithFormat:@"AZNative-%@.dylib", gameID]];
+    const bool indexed = [NSFileManager.defaultManager fileExistsAtPath:named];
+    if (!indexed && (![expected isEqual:gameID] ||
+        ![NSFileManager.defaultManager fileExistsAtPath:library])) return;
+    AZFlight::Put(_flight.record, AZFlight::BundleKind, indexed ? 2 : 1);
+    AZFlight::Put(_flight.record, AZFlight::GameTitle, title);
     NSMutableDictionary *options = [self.launchOptions mutableCopy];
     options[@"AzaharExperimentalJIT"] = @"off";
     options[@"AzaharShaderJIT"] = @"off";
     options[@"AzaharJITPreset"] = @"off";
     options[@"AzaharAOTSelected"] = @"on";
-    options[@"AzaharAOTTitle"] = expected;
+    options[@"AzaharAOTTitle"] = gameID;
+    options[@"AzaharAOTIndexed"] = indexed ? @"on" : @"off";
     @synchronized (self) { _gameOptions = [options copy]; }
     self.experimentalJITEnabled = NO;
     _jitPending.store(false);
-    [self writeDiagnostic:@"AOT27 matching bundle found, checking executable"];
+    [self writeDiagnostic:[NSString stringWithFormat:
+        @"AOT27 selected=%@ indexed=%d cpu=native precedence=bundle checking executable", gameID, indexed]];
 }
 
 - (void)prepareBoot:(NSURL *)url {
@@ -892,6 +921,9 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _frameQueued.store(false);
         _input.Enable(false);
         _guestRan.store(false);
+        _latePermission = {};
+        _watchingPermission.store(false);
+        _promoteJIT = nullptr;
         _nativeStatus.store(0);
         @synchronized (self) { _gameOptions = [options copy]; }
         _recoveringBoot = false;
@@ -953,6 +985,8 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         try {
             worker = std::thread([self, url, sessionNumber] {
                 @autoreleasepool {
+                    AZFlight::Put(_flight.record, AZFlight::JitRequested, self.experimentalJITEnabled);
+                    AZFlight::Put(_flight.record, AZFlight::JitWaitEnabled, [self.launchOptions[@"AzaharWaitForJIT"] isEqual:@"on"]);
                     [self prepareBoot:url];
                     [self selectBundledCPU:url];
                     [self writeDiagnostic:[NSString stringWithFormat:
@@ -974,7 +1008,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         if (_flightCoreRegister) _flightCoreRegister(_flight.record);
                         if (_flightJitRegister) _flightJitRegister(_flight.record);
                         if (_flightMetalRegister) _flightMetalRegister(_flight.record);
-                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=7", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
+                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=8", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
                         [self runGameAtURL:url];
                     } else if (!_stopping.load()) {
                         NSString *message = loadError.localizedDescription ?: @"Unable to load core.";
@@ -1164,12 +1198,67 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     });
 }
 
+// Runs only between retro_run calls on the emulation thread. Off means
+// no delay at launch. A foreground return triggers an immediate recheck.
+- (void)checkLateJIT:(bool)resumed {
+    if (!_latePermission.Due(std::chrono::steady_clock::now(), resumed,
+                             _paused.load(), _stopping.load())) return;
+    auto* flight = _flight.record;
+    const auto checks = AZFlight::Get(flight, AZFlight::LateJitChecks) + 1;
+    AZFlight::Put(flight, AZFlight::LateJitChecks, checks);
+    if (!AzaharDebuggerIsEnabled()) return;
+
+    _latePermission.armed = false;
+    _watchingPermission.store(false);
+    _jitPending.store(true);
+    const auto frame = _returnedFrames.load();
+    AZFlight::Put(flight, AZFlight::LateJitFrame, frame);
+    AZFlight::Put(flight, AZFlight::LateJitStage, 2);
+    AZFlight::Put(flight, AZFlight::CpuStart, AZFlight::ProbeMappings);
+    [self writeDiagnostic:[NSString stringWithFormat:
+        @"CPU27 late=permission frame=%llu checks=%llu", (unsigned long long)frame,
+        (unsigned long long)checks]];
+    [self markBoot:@"jit"];
+    void (^progress)(NSString *) = ^(NSString *message) { [self reportJITStage:message]; };
+    bool ready = AzaharProbeJITMapping(progress);
+    if (ready && !_stopping.load()) {
+        ready = AzaharPrewarmJITMappings(self.launchOptions[@"AzaharJITSpeed"],
+            [self.launchOptions[@"AzaharCompactStartup"] isEqual:@"on"], _stopping, progress);
+    }
+    if (_stopping.load()) return;
+    if (_paused.load()) {
+        _latePermission.armed = true;
+        _watchingPermission.store(true);
+        _jitPending.store(false);
+        AZFlight::Put(flight, AZFlight::LateJitStage, 1);
+        AZFlight::Put(flight, AZFlight::CpuStart, AZFlight::Interpreted);
+        [self markBoot:frame ? @"playing" : @"first-frame"];
+        return;
+    }
+    sJITProbeFailed.store(!ready);
+    if (ready && AzaharDebuggerIsEnabled()) {
+        AZFlight::Put(flight, AZFlight::LateJitStage, 3);
+        ready = _promoteJIT && _promoteJIT();
+    } else {
+        ready = false;
+    }
+    _jitEnabled.store(ready);
+    AZFlight::Put(flight, AZFlight::LateJitStage, ready ? 4 : 6);
+    AZFlight::Put(flight, AZFlight::CpuStart, ready ? AZFlight::JitReady : AZFlight::Interpreted);
+    [self markBoot:frame ? @"playing" : @"first-frame"];
+    [self writeDiagnostic:ready ? @"CPU27 backend=dynarmic late=1 shader=unchanged" :
+                                  @"CPU27 backend=fastinterp late=failed"];
+    [self reportJITStage:ready ? @"StikDebug connected. CPU JIT prepared." :
+                                 @"JIT activation failed, using interpreter (FastInterp)."];
+}
+
 - (void)runGameAtURL:(NSURL *)url {
     @autoreleasepool {
         using SetPool = bool (*)(bool (*)(size_t, void**, void**), void (*)(void*, void*, size_t));
         const auto setPool = reinterpret_cast<SetPool>(dlsym(_libraryHandle, "azahar_ios_jit_set_pool"));
         const bool poolReady = setPool && setPool(AzaharCorePoolAcquire, AzaharCorePoolRelease);
         [self writeDiagnostic:poolReady ? @"JIT27POOL frontend registered" : @"JIT27POOL bridge unavailable"];
+        _promoteJIT = reinterpret_cast<decltype(_promoteJIT)>(dlsym(_libraryHandle, "azahar_ios_jit_promote"));
         if (self.experimentalJITEnabled && poolReady) {
             // A custom speed or shader preset does not imply permission to wait.
             // Leave a separate marker so suspending here never lowers graphics
@@ -1208,7 +1297,12 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self reportJITStage:@"2/7 Debugger found; checking reusable 16 KB JIT memory"];
             } else {
                 AZFlight::Put(_flight.record, AZFlight::CpuStart, AZFlight::NoPermission);
-                [self reportJITStage:@"No debugger permission. Starting FastInterp."];
+                _latePermission.armed = _promoteJIT != nullptr;
+                _watchingPermission.store(_latePermission.armed);
+                AZFlight::Put(_flight.record, AZFlight::LateJitStage, _latePermission.armed ? 1 : 0);
+                [self reportJITStage:_latePermission.armed ?
+                    @"Starting FastInterp. JIT will be checked again during play." :
+                    @"No debugger permission. Starting FastInterp."];
             }
             // The breakpoint must be handled by universal.js. If it stalls,
             // the last durable log entry will identify this exact operation.
@@ -1513,14 +1607,14 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             NSDictionary *runtime = self.launchOptions;
             NSString *mode = runtime[@"AzaharNativeMode"];
             const bool eligible = !_recoveringBoot && _metalActive && split && asynchronous &&
-                [runtime[@"AzaharAOTSelected"] isEqual:@"on"] &&
                 [runtime[@"AzaharGameTuning"] isEqual:@"on"] &&
-                [runtime[@"AzaharAOTTitle"] isEqual:@"0004000000081E00"];
+                [runtime[@"AzaharDrawPaths"] intValue] != 0;
             const unsigned requested = !eligible ? 0 : [mode isEqual:@"smooth"] ? 2 :
                 [mode isEqual:@"metal_native"] ? 1 : 0;
             _vkNativeMode(requested);
             [self writeDiagnostic:[NSString stringWithFormat:
-                @"AOT27 mode=%@ eligible=%d compositor_requested=%u", mode, eligible, requested]];
+                @"AOT27 mode=%@ eligible=%d compositor_requested=%u bundled=%d", mode, eligible, requested,
+                [runtime[@"AzaharAOTSelected"] isEqual:@"on"]]];
         }
         if (_metalActive) _vkSetMetalLayer((__bridge void *)self.metalLayer);
         if (_vkSuspendPresentation) _vkSuspendPresentation(_paused.load());
@@ -1813,8 +1907,12 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             std::this_thread::sleep_for(std::chrono::milliseconds(20));
             continue;
         }
-        if (_pauseAcknowledged.exchange(false))
-            [self writeDiagnostic:@"LIFECYCLE resumed emulation worker"];
+        const bool resumed = _pauseAcknowledged.exchange(false);
+        if (resumed) [self writeDiagnostic:@"LIFECYCLE resumed emulation worker"];
+        if (_latePermission.armed) {
+            @autoreleasepool { [self checkLateJIT:resumed]; }
+            if (_paused.load() || _stopping.load()) continue;
+        }
         const auto runStarted = std::chrono::steady_clock::now();
         [self setGameplayPhase:1];
         @autoreleasepool {
@@ -2084,7 +2182,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                             dispatch_async(dispatch_get_main_queue(), ^{
                                 [NSNotificationCenter.defaultCenter postNotificationName:@"AzaharSessionStatusChanged" object:nil];
                             });
-                    } else if ([text hasPrefix:@"CPU27 backend="]) {
+                    } else if ([text hasPrefix:@"CPU27 backend="] || [text hasPrefix:@"NATIVE27 "]) {
                         [self writeDiagnostic:text];
                     } else if ([text hasPrefix:@"PERF27 "] || [text hasPrefix:@"SUPER27 "] ||
                                [text hasPrefix:@"SW27 "]) {
