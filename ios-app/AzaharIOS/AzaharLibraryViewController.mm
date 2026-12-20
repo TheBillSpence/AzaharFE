@@ -301,6 +301,7 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 @property (nonatomic, strong) AZCirclePad *stick;
 @property (nonatomic, strong) NSMutableDictionary<NSNumber *, AZPadButton *> *buttons;
 @property (nonatomic) BOOL landscape;
+@property (nonatomic) CGPoint cornerOrigin;
 @end
 @implementation AZControllerDeck
 - (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
@@ -309,7 +310,8 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
 }
 - (void)layoutSubviews {
     [super layoutSubviews];
-    auto layout = AZDeck::Place(self.bounds.size.width, self.bounds.size.height, self.landscape);
+    auto layout = AZDeck::Place(self.bounds.size.width, self.bounds.size.height, self.landscape,
+                                self.cornerOrigin.x, self.cornerOrigin.y);
     for (AZPadButton *button in self.buttons.allValues) {
         auto r = layout[button.position];
         button.frame = CGRectMake(r.x,r.y,r.w,r.h);
@@ -746,6 +748,12 @@ static UILabel *MakeLabel(NSString *text, CGFloat size) {
     }
     BOOL landscape = self.view.bounds.size.width > self.view.bounds.size.height;
     [self.screen configureLandscape:landscape options:options];
+    // Reserve the lower display before the first frame. Both presenters use
+    // the same normalized source dimensions in the default two-screen layout.
+    const auto screens = AZMakeDisplayGeometry(CGSizeMake(400,480),self.screen.bounds.size,landscape,options);
+    self.controls.cornerOrigin = screens.count == 2 && [options[@"AzaharLandscapeLayout"] isEqual:@"corner"]
+        ? screens.destination[1].origin : CGPointZero;
+    [self.controls setNeedsLayout];
     // Update layer bounds and physical pixel size before publishing geometry.
     [self.screen layoutIfNeeded];
     CGFloat scale = self.view.window ? self.view.window.screen.scale : UIScreen.mainScreen.scale;

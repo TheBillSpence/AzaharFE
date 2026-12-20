@@ -1,6 +1,7 @@
 #import "AZOptions.h"
 #include "AZControllerInput.h"
 #include "AZDisplayGeometry.h"
+#include "AZDeckLayout.h"
 #include "metal_progress.h"
 #include <cassert>
 
@@ -188,6 +189,22 @@ int main() {
         assert(std::abs(CGRectGetMaxX(corner.destination[1])-800) < 0.001);
         assert(std::abs(CGRectGetMaxY(corner.destination[1])-350) < 0.001);
         assert(std::abs(corner.destination[1].size.width/corner.destination[1].size.height-4.0/3) < 0.001);
+        // Include each setting and the right-hand touch area, not just the button boxes.
+        for (CGSize bounds : {CGSizeMake(568,284), CGSizeMake(667,339), CGSizeMake(736,357),
+                              CGSizeMake(724,318), CGSizeMake(808,357), CGSizeMake(852,345)}) {
+            for (NSString *size in AZChoices(@"AzaharTouchSize")) {
+                for (NSString *aspect in AZChoices(@"AzaharDisplayAspect")) {
+                    NSMutableDictionary *settings = [display mutableCopy];
+                    settings[@"AzaharTouchSize"] = size;
+                    settings[@"AzaharDisplayAspect"] = aspect;
+                    const auto screen = AZMakeDisplayGeometry(CGSizeMake(400,480), bounds, YES, settings);
+                    CGRect t = screen.destination[1];
+                    for (auto r : AZDeck::Place(bounds.width, bounds.height, true, t.origin.x, t.origin.y)) {
+                        assert(!CGRectIntersectsRect(t, CGRectMake(r.x,r.y,r.w,r.h)));
+                    }
+                }
+            }
+        }
         // Compare against the exact old corner top rectangle over many view sizes
         // and touch-size presets, including width-limited and Retina layouts.
         for (double w : {480.0, 800.0, 1200.0, 2400.0}) {
