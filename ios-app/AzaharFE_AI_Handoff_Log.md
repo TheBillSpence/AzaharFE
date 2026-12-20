@@ -1,3 +1,6 @@
+> **Latest handoff · December 19, 2026**
+> [Build 94 and Flight v7](#build-94) passed the iPhone build and all 27 ARM64 tests. Native Metal and smoothing are opt-in for Snake Eater USA. The most recent phone run remains Build 91. Earlier status notes below are historical.
+
 > **Current handoff · December 19, 2026**
 > [Build 92 and Flight v6](#build-92) passed the iPhone build and 27 ARM64 tests. The latest phone run was Build 91. Read the final entry before changing the renderer. The snapshot below and its original branch labels are historical.
 
@@ -1201,3 +1204,57 @@ The text log adds `[rb-perf] azahar disk_cache`, `warmup` and `workload`. In wor
 - An offline viewer was provided separately for flight versions 1–6 and diagnostics. Its parser and controls were exercised with real 90/91 text, a real v5 binary and generated fixtures. The v6 sample is synthetic. The viewer and the IPA still need on-device checks.
 
 For the next on-device comparison, use the same supported game revision, save position, camera route, game profile, 4× resolution, split Metal, thermal starting state and Deep Profile setting. Compare a cold launch and a second launch after a clean stop. Save the diagnostics and matching flight file after each run. Compare game speed, frame p95, largest frame, GPU span, pass starts, partial_held versus partial_folded, channel control versus actual pixels, submission versus completion, and pipeline stalls. Check for stale colors, alpha trails, HUD corruption, missing depth clears, stutter and failed restart. Use the same scene before attributing any change to this patch. No new on-device FPS result has yet been supplied for Build 92.
+
+
+<a id="build-94"></a>
+
+## Build 94 · December 19, 2026 · Native CPU services, Snake Eater presentation and Flight v7
+
+[Source](https://github.com/TheBillSpence/AzaharFE/commit/6d818c16f025ada18ac7ca65b6a6dad6c91fadf1) · [iPhone workflow](https://github.com/TheBillSpence/AzaharFE/actions/runs/50558068136) · [Native builder tests](https://github.com/TheBillSpence/AzaharFE/actions/runs/50556980478)
+
+The implementation lives on `experiment/arm64-aot`. The canonical DISPLAY branch received documentation only. The latest phone data available for this entry is still Build 91. Keep the equal-scene comparison described under Build 92. No sustained FPS, thermal, first-launch or LiveContainer result has been established for this build.
+
+### Running the experiment
+
+The personal Snake Eater 3D USA revision 0 package uses the existing ABI 8 library with 262,349 entries. The public test artifact contains only the base app. Keep personal game libraries, game files and raw phone logs out of the repository. The installed program must match the title, layout and executable fingerprint. Support for the full game still depends on the emulator.
+
+Keep **Bundled native code** and **Game performance profiles** enabled. Select Vulkan and the existing default split asynchronous Metal presentation. Change **Native runtime** for this game and reopen it for each comparison. Keep the 4× choice and the same save, camera route, profiling state and starting temperature. Recovery can use different settings temporarily after an interrupted session.
+
+| Selection | CPU | Presentation |
+| --- | --- | --- |
+| Compatibility | Existing ABI 8 dispatch | Existing presenter |
+| Automatic, the default | Two-way lookup, guarded RAM callbacks and direct clock reads with a matching native library | Existing presenter |
+| Native Metal (test) | Same as Automatic | Snake Eater USA native final screen composition |
+| Native Metal + smoothing (test) | Same as Automatic | Same compositor with optional temporal blending |
+
+The two graphics options are opt-in until tested on hardware. Other titles and incompatible settings continue with the existing presentation path. CPU fallback remains available for unsupported blocks and changed code. A suspended or interrupted boot does not change saved preferences.
+
+### What changed
+
+- Native CPU dispatch now has a second cache slot for conflicting addresses. Host memory callbacks use a live page pointer for naturally aligned, mapped, single-page access. They delegate other accesses and writes to the text segment to the memory subsystem. Generated code already has direct page access. The new read and write counters measure only the additional host callback path.
+- The fast path for SVC 0x28 retires the block, charges 340 timer ticks and reads the emulated core clock into R0 and R1. Other calls, including thread and mutex operations, use the kernel as before. Keep the service cost and register mapping synchronized with the kernel implementation.
+- The presenter uses VK_EXT_metal_objects to sample the completed Vulkan output directly in a Metal render pass. It replaces the final presentation clear and screen blits. PICA draws, the earlier screen pass, framebuffer feedback, game shaders and most services still run through emulation. The build embeds the three Metal functions az_screen, az_copy and az_midpoint in an 11,869-byte library. The compositor can compile its source at startup if the device rejects the library. If both paths fail, the standard presenter remains available.
+- A scheduled callback places a Vulkan completion fence after render submission. A dedicated thread waits on the fence and holds each source until Metal completes. Three output slots support native composition, four support history, and the standard path retains two. Always leave a writable slot. Skip presentation under pressure. Drain before frame pool destruction, fallback and shutdown. Genuine device failures retain the core's terminal safety behavior.
+- Smoothing can add a top-screen midpoint when the interval is 22–52 ms and the queue is clear. The shader reduces history on large color changes. The lower screen uses the newer image. Pauses, layout changes and long gaps disarm interpolation. This is temporal blending without motion vectors. It can blur movement or add latency. It leaves game timing and the emulated FPS counter unchanged.
+
+### Reading diagnostics
+
+Flight v7 is 736 bytes. It appends 16 fields at byte 608 and preserves the offsets for versions 1–6. The app, flight viewer and AOT27 diagnostic lines distinguish native CPU activity, real presentations, intermediate presentations and dropped presentation attempts. Read the selected mode together with the fallback reason and completion count. A nonzero mode alone only indicates a request.
+
+| Field | Meaning |
+| --- | --- |
+| accelerated, clockCalls, directReads, directWrites, cacheRescues | Enabled fast paths, clock hits, mapped callback operations and secondary dispatch hits |
+| compositeMode | 0 standard, 1 native presentation, 2 native presentation with smoothing |
+| stage | 0 idle, 1 queued, 2 waiting on Vulkan, 3 drawing or waiting on Metal |
+| shader | 0 unavailable or unused, 1 embedded library, 2 compiled at startup |
+| real, extra, dropped | Completed real frames, completed blended frames and skipped or failed native presentation attempts. These are session totals. |
+| fenceUs, drawUs, peakUs, leases | Latest Vulkan fence wait, latest and peak worker draw time including drawable waits, and source slot bit mask |
+| fallback | 0 none, 1 export unavailable, 2 pipeline unavailable, 3 native pack or path unavailable, 4 missing texture, 5 device or format mismatch, 6 drawable retries exhausted, 7 command failure, 8 worker unavailable |
+
+Compare Compatibility with Automatic first. Then compare Automatic with native Metal before enabling smoothing. Capture matching diagnostics and flight files for a cold launch and a second launch. Check gameplay speed, audio, HUD and touch alignment, pause and resume, rotating the device, stop and relaunch, skipped presentations, input delay, thermal state and frame p95. Use emulated FPS and game speed for performance conclusions. Keep generated frames separate. Completed commands can include repeated game images. They cannot establish the physical refresh rate.
+
+### Verification
+
+[Build 93](https://github.com/TheBillSpence/AzaharFE/actions/runs/50556980458) compiled the shaders but failed while loading the compiled library in Objective-C++. Build 94 uses DISPATCH_DATA_DESTRUCTOR_DEFAULT for the embedded bytes. The iPhone job, the 27 ARM64 regression tests and the separate Linux ARM64 and Windows native builder checks passed. Package checks matched both artifact digests, the base checksum, the expected branch and commit, the embedded Metal functions, the version and all base files. The personal package preserves the supplied library byte for byte. No official release was published.
+
+Local optimized and address/undefined-behavior sanitizer tests exercised CPU service, RAM and stale-code guards, renderer regressions, pacing, texture ownership and flight records. A simulated driver exercised 100,000 frame attempts across 100 sessions, pause and drain cycles, queue pressure and seven failure paths. The offline viewer parser passed real Build 90/91 logs and a v5 flight file, synthetic v1–v7 records, v7 diagnostics, truncated input and previous-session isolation. These checks do not simulate the physical Apple GPU or LiveContainer.
