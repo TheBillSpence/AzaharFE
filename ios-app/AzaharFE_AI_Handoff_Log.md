@@ -1,4 +1,7 @@
 > **Latest handoff · December 19, 2026**
+> [Build 96 and Flight v8](https://github.com/TheBillSpence/AzaharFE/blob/SUPER-EXPERIMENTAL-DISPLAY/ios-app/AzaharFE_AI_Handoff_Log.md#build-96) passed the iPhone build, all 27 ARM64 JIT tests and Windows ten-title packaging tests. The nine additional profiles can use the optional Metal compositor and routine scanner. CPU JIT can start after delayed StikDebug permission. The latest device evidence is still Build 91. Continue the canonical DISPLAY log linked above. Earlier notes are historical.
+
+> **Latest handoff · December 19, 2026**
 > [Build 94 and Flight v7](https://github.com/TheBillSpence/AzaharFE/blob/SUPER-EXPERIMENTAL-DISPLAY/ios-app/AzaharFE_AI_Handoff_Log.md#build-94) passed the iPhone build and 27 ARM64 tests. Choose Native runtime to test Snake Eater USA Metal presentation and optional smoothing. The last device evidence is Build 91. Continue the canonical DISPLAY log linked above. Earlier notes below are historical.
 
 > **Current handoff · December 19, 2026**
