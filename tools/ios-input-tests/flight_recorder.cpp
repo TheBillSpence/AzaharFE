@@ -14,11 +14,11 @@ int main() {
     static_assert(NativeBytesV5 == 384);
     static_assert(RendererBytesV6 == 608);
     static_assert(CompositeBytesV7 == 736);
-    static_assert(RoutingBytesV8 == 832 && sizeof(Record) == 896);
-    static_assert(RoutingVersion + 1 == Version);
-    constexpr std::size_t sizes[] = {112, 136, 224, 320, 384, 608, 736, 832, 896};
-    for (unsigned i = 0; i < 9; ++i) {
-        for (unsigned j = 0; j < 9; ++j)
+    static_assert(RoutingBytesV8 == 832 && StateBytesV9 == 896 && sizeof(Record) == 1064);
+    static_assert(RoutingVersion + 1 == StateVersion && StateVersion + 1 == Version);
+    constexpr std::size_t sizes[] = {112, 136, 224, 320, 384, 608, 736, 832, 896, 1064};
+    for (unsigned i = 0; i < 10; ++i) {
+        for (unsigned j = 0; j < 10; ++j)
             assert(ValidRecord(LegacyVersion + i, sizes[j]) == (i == j));
         assert(!ValidRecord(LegacyVersion + i, sizes[i] - 1));
     }
@@ -42,6 +42,25 @@ int main() {
         assert(DriverSlot() == Count && Get(&local, DriverWorker) == 0);
     }
     assert(Get(&local, CorePhase) == 0);
+    {
+        Scope phase{CorePhase, 5};
+        Scope run{RunStage, 3};
+        Scope service{RunService, 0x32};
+        Scope worker{SchedulerWorker, 8};
+        Mark(RunPC, 0x12345678);
+        Mark(CoreSlices, 317);
+        CaptureStall(&local, 3183, 4200, 640);
+        CaptureStall(&local, 3183, 21300, 615);
+    }
+    Mark(Clean, 1);
+    CaptureStall(&local, 3600, 5100, 810);
+    CaptureStall(nullptr, 3800, 99999, 0);
+    assert(!Get(&local, CorePhase) && !Get(&local, RunStage));
+    assert(Get(&local, StallPhase) == 5 && Get(&local, StallStage) == 3);
+    assert(Get(&local, StallScheduler) == (8U << 16));
+    assert(Get(&local, StallService) == 0x32 && Get(&local, StallPC) == 0x12345678);
+    assert(Get(&local, StallFrame) == 3183 && Get(&local, StallSlices) == 317);
+    assert(Get(&local, StallMs) == 21300 && Get(&local, StallAvailableMiB) == 615);
     Mark(PipelineStartNs, ClockNs());
     FinishWait(PipelineStartNs, PipelineLastUs, PipelineMaxUs, 4121700000ULL);
     FinishWait(PipelineStartNs, PipelineLastUs, PipelineMaxUs, 53001);

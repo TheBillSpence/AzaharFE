@@ -8,6 +8,10 @@
 #include "common/logging/filter.h"
 #ifdef HAVE_LIBRETRO
 #include "libretro.h"
+#ifdef IOS
+#include <atomic>
+#include <cstdint>
+#endif
 #endif
 
 namespace Common::Log {
@@ -18,6 +22,9 @@ class Filter;
 void Initialize(std::string_view log_file = "");
 #ifdef HAVE_LIBRETRO
 void LibRetroStart(retro_log_printf_t callback);
+#ifdef IOS
+inline std::atomic<std::uint64_t> dropped_messages{};
+#endif
 #endif
 
 void Start();

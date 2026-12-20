@@ -704,7 +704,8 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
     do {                                                                                           \
         const u32 _addr = (addr);                                                                  \
         const u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                          \
-        if (__builtin_expect(_page != nullptr, 1)) {                                               \
+        if (__builtin_expect(_page &&                                                              \
+                (_addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 1, 1)) {                  \
             std::memcpy(&(result), &_page[_addr & FASTINTERP_PAGE_MASK], 2);                       \
         } else {                                                                                   \
             (result) = memory_.Read16(_addr);                                                      \
@@ -715,7 +716,8 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
     do {                                                                                           \
         const u32 _addr = (addr);                                                                  \
         const u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                          \
-        if (__builtin_expect(_page != nullptr, 1)) {                                               \
+        if (__builtin_expect(_page &&                                                              \
+                (_addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 3, 1)) {                  \
             std::memcpy(&(result), &_page[_addr & FASTINTERP_PAGE_MASK], 4);                       \
         } else {                                                                                   \
             (result) = memory_.Read32(_addr);                                                      \
@@ -740,7 +742,8 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
         const u32 _addr = (addr);                                                                  \
         const u16 _val = (value);                                                                  \
         u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                                \
-        if (__builtin_expect(_page != nullptr, 1)) {                                               \
+        if (__builtin_expect(_page &&                                                              \
+                (_addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 1, 1)) {                  \
             std::memcpy(&_page[_addr & FASTINTERP_PAGE_MASK], &_val, 2);                           \
         } else {                                                                                   \
             memory_.Write16(_addr, _val);                                                          \
@@ -752,7 +755,8 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
         const u32 _addr = (addr);                                                                  \
         const u32 _val = (value);                                                                  \
         u8* _page = local_page_ptrs[_addr >> FASTINTERP_PAGE_BITS];                                \
-        if (__builtin_expect(_page != nullptr, 1)) {                                               \
+        if (__builtin_expect(_page &&                                                              \
+                (_addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 3, 1)) {                  \
             std::memcpy(&_page[_addr & FASTINTERP_PAGE_MASK], &_val, 4);                           \
         } else {                                                                                   \
             memory_.Write32(_addr, _val);                                                          \
@@ -771,7 +775,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
 
     auto MemRead16 = [this, local_page_ptrs](u32 addr) -> u16 {
         const u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
-        if (__builtin_expect(page != nullptr, 1)) {
+        if (__builtin_expect(page && (addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 1, 1)) {
             u16 value;
             std::memcpy(&value, &page[addr & FASTINTERP_PAGE_MASK], 2);
             return value;
@@ -781,7 +785,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
 
     auto MemRead32 = [this, local_page_ptrs](u32 addr) -> u32 {
         const u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
-        if (__builtin_expect(page != nullptr, 1)) {
+        if (__builtin_expect(page && (addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 3, 1)) {
             u32 value;
             std::memcpy(&value, &page[addr & FASTINTERP_PAGE_MASK], 4);
             return value;
@@ -800,7 +804,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
 
     auto MemWrite16 = [this, local_page_ptrs](u32 addr, u16 value) {
         u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
-        if (__builtin_expect(page != nullptr, 1)) {
+        if (__builtin_expect(page && (addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 1, 1)) {
             std::memcpy(&page[addr & FASTINTERP_PAGE_MASK], &value, 2);
             return;
         }
@@ -809,7 +813,7 @@ u64 ARM_FastInterp::ExecuteBlock(BasicBlock* block) {
 
     auto MemWrite32 = [this, local_page_ptrs](u32 addr, u32 value) {
         u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
-        if (__builtin_expect(page != nullptr, 1)) {
+        if (__builtin_expect(page && (addr & FASTINTERP_PAGE_MASK) <= FASTINTERP_PAGE_MASK - 3, 1)) {
             std::memcpy(&page[addr & FASTINTERP_PAGE_MASK], &value, 4);
             return;
         }
@@ -912,7 +916,7 @@ chain:
         u32 next_pc = local_pc;
 
         // Self-loop fast path: branch back to the same block (tight loops)
-        if (next_pc == block->start_pc) {
+        if (next_pc == block->start_pc && block->IsThumb() == state_.thumb_mode) {
             chain_count++;
             block->exec_count++;
             inst = block->instructions.data();

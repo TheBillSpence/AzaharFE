@@ -69,6 +69,25 @@ static void Profiles() {
 }
 
 int main() {
+    using Gate = AZJIT::Attachment;
+    Gate gate{};
+    constexpr unsigned live = Gate::Connected;
+    constexpr unsigned stale = Gate::Permission | Gate::Active | Gate::QueryOK;
+    for (unsigned f = 0; f < 16; ++f) assert(Gate::CanRequest(f) == (f == live));
+    assert(!gate.Observe(stale, 10));
+    assert(!gate.Observe(live, 100));
+    assert(!gate.Observe(live, 699));
+    assert(gate.Observe(live, 700));
+    assert(!gate.Observe(stale, 750));
+    assert(!gate.Observe(live, 900));
+    assert(!gate.Observe(live, 2500)); // a long suspension restarts the check
+    assert(!gate.Observe(live & ~Gate::Active, 2600));
+    assert(!gate.Observe(live, 2800));
+    assert(gate.Observe(live, 3400));
+    assert(!gate.Observe(Gate::Warm | Gate::Active, 3500));
+    assert(gate.Observe(Gate::Warm | stale, 3501));
+    assert(!Gate::CanRequest(Gate::Warm | stale));
+
     Profiles();
     AZJIT::MemoryPool pool;
     unsigned creates = 0, destroys = 0;
@@ -124,6 +143,17 @@ int main() {
     assert(compact.Reserve(16 * MiB, 7, arena, destroy) == Result::Ready);
     assert(compact.Reserve(64 * MiB, 1, arena, destroy) == Result::Ready);
     assert(bulkCalls == 2 && total == 176 * MiB);
+    std::array<std::size_t, 8> plan{};
+    for (unsigned i = 0; i < 8; ++i)
+        plan[i] = Core::IOSJitCoreCacheSize("fastmem", i >= 4, i % 4, true);
+    assert(compact.Covers(plan));
+    // The execution probe borrows an existing lease. It never asks the debugger.
+    assert(compact.Acquire(small, arena, a, reused, nullptr, false, true) && reused);
+    assert(!compact.Covers(plan));
+    assert(compact.Release(a.rx, a.rw, small, true, destroy));
+    assert(compact.Covers(plan));
+    assert(!compact.Acquire(large, arena, b, reused, nullptr, false, true));
+    assert(bulkCalls == 2);
     for (unsigned i = 0; i < 8; ++i) {
         auto bytes = Core::IOSJitCoreCacheSize("fastmem", i >= 4, i % 4, true);
         assert(bytes == (i == 4 ? 64 : 16) * MiB);

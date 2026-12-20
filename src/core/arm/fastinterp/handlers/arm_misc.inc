@@ -854,7 +854,8 @@ handle_Usada8: {
     CHECK_COND();                                                                                   \
     const u32 addr = state_.regs[inst->dp.rn];                                                      \
     memtype value;                                                                                  \
-    if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS]) {                                 \
+    if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];                                   \
+        page && !(addr & (sizeof(memtype) - 1))) {                                                  \
         std::memcpy(&value, &page[addr & FASTINTERP_PAGE_MASK], sizeof(memtype));                   \
     } else {                                                                                        \
         value = memory_.memread(addr);                                                              \
@@ -868,7 +869,8 @@ handle_Usada8: {
     CHECK_COND();                                                                                   \
     const u32 addr = state_.regs[inst->dp.rn];                                                      \
     bool ok = false;                                                                                \
-    if (exclusive_.valid && exclusive_.addr == addr && exclusive_.size == bits / 8) {               \
+    if (exclusive_.valid && exclusive_.addr == addr && exclusive_.size == bits / 8 &&               \
+        !(addr & (sizeof(memtype) - 1))) {                                                          \
         const memtype expected = static_cast<memtype>(exclusive_.value);                            \
         if (u8* page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS]) {                             \
             ok = Common::AtomicCompareAndSwap(                                                      \

@@ -10,6 +10,27 @@
 
 namespace AZJIT {
 
+// CS_DEBUGGED may outlive the debugger. Only make fresh script requests
+// after observing a live attachment on the active session for several samples.
+struct Attachment {
+    enum Flag : unsigned { Permission = 1, QueryOK = 2, Traced = 4, Active = 8, Warm = 16 };
+    static constexpr unsigned Connected = Permission | QueryOK | Traced | Active;
+    static constexpr std::uint64_t SettleMs = 600;
+    std::uint64_t first{}, last{};
+    unsigned samples{};
+
+    static bool CanRequest(unsigned flags) { return (flags & Connected) == Connected; }
+
+    bool Observe(unsigned flags, std::uint64_t nowMs) {
+        if (!CanRequest(flags) || nowMs < last || nowMs - last > 1100) samples = 0;
+        if ((flags & (Permission | Active | Warm)) == (Permission | Active | Warm)) return true;
+        if (!CanRequest(flags)) return false;
+        if (!samples) first = nowMs;
+        last = nowMs;
+        return ++samples >= 2 && nowMs - first >= SettleMs;
+    }
+};
+
 struct Mapping {
     void* rx = nullptr;
     void* rw = nullptr;
@@ -83,11 +104,32 @@ public:
         return ReserveResult::Ready;
     }
 
+    // Permission can persist after the script has completed a previous launch.
+    // Count individual *idle* leases. Totals alone do not guarantee a usable layout.
+    template <std::size_t N>
+    bool Covers(const std::array<std::size_t, N>& sizes) {
+        std::lock_guard<std::mutex> lock(mutex);
+        std::array<bool, MaxSlots> used{};
+        for (auto bytes : sizes) {
+            std::size_t i = 0;
+            for (; i < slots.size(); ++i) {
+                const auto& slot = slots[i];
+                if (!used[i] && !slot.shader && !slot.leased && slot.mapping.rx &&
+                    slot.mapping.capacity == bytes) {
+                    used[i] = true;
+                    break;
+                }
+            }
+            if (i == slots.size()) return false;
+        }
+        return true;
+    }
+
     // Best fit avoids consuming a large code cache for a small request.
     // Creation is serialized so simultaneous leases never alias one mapping.
     template <typename Create>
     bool Acquire(std::size_t size, Create&& create, Mapping& out, bool& reused,
-                 void (*resolved)() = nullptr, bool shader = false) {
+                 void (*resolved)() = nullptr, bool shader = false, bool reserve_only = false) {
         out = {};
         reused = false;
         if (!size) return false;
@@ -112,7 +154,7 @@ public:
         }
         // Shader requests are strictly reserve-only, including exhaustion or
         // unusual slab sizes. Never invoke the debugger during shader compilation.
-        if (shader || !empty) return false;
+        if (shader || reserve_only || !empty) return false;
         Mapping fresh = create(size);
         if (!fresh.rx || !fresh.rw || fresh.rx == fresh.rw || fresh.capacity != size) {
             if (resolved) resolved();

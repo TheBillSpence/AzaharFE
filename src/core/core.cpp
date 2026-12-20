@@ -16,6 +16,7 @@
 #ifdef IOS
 #include "citra_libretro/environment.h"
 #include "citra_libretro/ios_perf_profile.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #ifndef HAVE_FASTINTERP
 #error "AzaharFE iOS requires FastInterp"
 #endif
@@ -167,6 +168,8 @@ System::~System() = default;
 static void ExecuteCore(ARM_Interface& core, Kernel::Thread* thread, bool tight_loop) {
 #ifdef IOS
     AzaharProfile::Scope core_profile{AzaharProfile::Section::CoreExecution};
+    AZFlight::Scope running{AZFlight::RunStage, 3};
+    AZFlight::Scope address{AZFlight::RunPC, core.GetPC()};
 #endif
 #ifdef ENABLE_GDBSTUB
     if (thread->gdb_single_step) [[unlikely]] {
@@ -185,6 +188,9 @@ static void ExecuteCore(ARM_Interface& core, Kernel::Thread* thread, bool tight_
 }
 
 System::ResultStatus System::RunLoop(bool tight_loop) {
+#ifdef IOS
+    AZFlight::Scope running{AZFlight::RunStage, 1};
+#endif
     status = ResultStatus::Success;
 
     if (!IsPoweredOn()) {
@@ -307,6 +313,9 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
     // All cores should have executed the same amount of ticks. If this is not the case an event was
     // scheduled with a cycles_into_future smaller then the current downcount.
     // So we have to get those cores to the same global time first
+#ifdef IOS
+    running.Set(2);
+#endif
     u64 global_ticks = timing->GetGlobalTicks();
     s64 max_delay = 0;
     ARM_Interface* current_core_to_execute = nullptr;

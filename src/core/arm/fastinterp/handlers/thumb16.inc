@@ -882,7 +882,7 @@ handle_ThumbPush: {
     // count/base_off/wb_delta (== -count*4) precomputed at decode
     u32 addr = state_.regs[13] + inst->lsm.base_off;
     state_.regs[13] = addr;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1; // Include the last byte of the final word.
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
@@ -914,7 +914,7 @@ handle_ThumbPop: {
     // count/wb_delta (== +count*4) precomputed at decode; base_off is 0
     u32 base = state_.regs[13];
     u32 addr = base;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1; // Include the last byte of the final word.
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     const u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
@@ -956,7 +956,7 @@ handle_ThumbLdmia: {
     // count/wb_delta (== +count*4) precomputed at decode; base_off is 0
     u32 base = state_.regs[rn];
     u32 addr = base;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1; // Include the last byte of the final word.
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     const u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];
@@ -994,7 +994,7 @@ handle_ThumbStmia: {
     // count/wb_delta (== +count*4) precomputed at decode; base_off is 0
     u32 base = state_.regs[rn];
     u32 addr = base;
-    u32 end_addr = addr + inst->lsm.count * 4 - 4;
+    u32 end_addr = addr + inst->lsm.count * 4 - 1; // Include the last byte of the final word.
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     u8* base_page = local_page_ptrs[addr >> FASTINTERP_PAGE_BITS];

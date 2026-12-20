@@ -356,7 +356,14 @@ public:
                 backend.Flush();
             });
         } else {
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+            // The log consumer can stall behind device console I/O. Do not let
+            // a full queue park a producer holding a core or renderer lock.
+            if (!message_queue.TryEmplace(std::move(new_entry)))
+                dropped_messages.fetch_add(1, std::memory_order_relaxed);
+#else
             message_queue.EmplaceWait(new_entry);
+#endif
         }
     }
 

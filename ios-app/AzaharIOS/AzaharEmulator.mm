@@ -14,6 +14,7 @@
 #import <dlfcn.h>
 #import <CommonCrypto/CommonDigest.h>
 #import <os/proc.h>
+#import <os/log.h>
 #import <stdarg.h>
 #import <stdio.h>
 
@@ -31,6 +32,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <sys/stat.h>
+#include <sys/sysctl.h>
 #include "../../src/citra_libretro/ios_flight_recorder.h"
 #include "../../src/core/arm/dynarmic/ios_jit_cache_sizes.h"
 #include "../../src/core/arm/ios_cpu_switch.h"
@@ -52,6 +54,7 @@ static NSString *AZDescribeFlight(NSURL *url) {
     if (fd < 0) return nil;
     struct stat info = {};
     if (fstat(fd, &info) != 0 || (info.st_size != static_cast<off_t>(sizeof(AZFlight::Record)) &&
+        info.st_size != static_cast<off_t>(AZFlight::StateBytesV9) &&
         info.st_size != static_cast<off_t>(AZFlight::RoutingBytesV8) &&
         info.st_size != static_cast<off_t>(AZFlight::CompositeBytesV7) &&
         info.st_size != static_cast<off_t>(AZFlight::RendererBytesV6) &&
@@ -171,13 +174,24 @@ static NSString *AZDescribeFlight(NSURL *url) {
             n(LateJitFrame), n(JitExecuted), n(BundleKind), n(ScanTargets), n(ScanKernels),
             n(ScanJitBindings), n(ScanInterpBindings)];
     }
-    if (result && version == Version) {
+    if (result && version >= StateVersion) {
         const auto n = [r](AZFlight::Slot s) { return static_cast<unsigned long long>(AZFlight::Get(r, s)); };
         result = [result stringByAppendingFormat:
             @"\nFLIGHT27 v9 stateAction=%llu stateSlot=%llu stateResult=%llu stateBytes=%llu stateFrame=%llu"
              "\nFLIGHT27 v9 stopPhase=%llu stopMs=%llu stopDelayed=%llu",
             n(StateOperation), n(StateSlot), n(StateResult), n(StateBytes), n(StateFrame),
             n(StopPhase), n(StopMs), n(StopDelayed)];
+    }
+    if (result && version == Version) {
+        const auto n = [r](AZFlight::Slot s) { return static_cast<unsigned long long>(AZFlight::Get(r, s)); };
+        result = [result stringByAppendingFormat:
+            @"\nFLIGHT27 v10 debugFlags=%llu stableMs=%llu prep=%llu run=%llu entryPC=0x%08llx svc=%llu event=%016llx"
+             "\nFLIGHT27 v10 stallFrame=%llu observedMs=%llu core=%llu slices=%llu run=%llu entryPC=0x%08llx svc=%llu event=%016llx"
+             "\nFLIGHT27 v10 scheduler=%llx driver=%llx metal=%llx availableMiB=%llu longestRunUs=%llu logDrops=%llu",
+            n(DebugFlags), n(DebugStableMs), n(DebugStep), n(RunStage), n(RunPC), n(RunService), n(RunEvent),
+            n(StallFrame), n(StallMs), n(StallPhase), n(StallSlices), n(StallStage), n(StallPC),
+            n(StallService), n(StallEvent), n(StallScheduler), n(StallDriver), n(StallMetal),
+            n(StallAvailableMiB), n(LongestRunUs), n(LogDrops)];
     }
     munmap(mapping, bytes);
     return result;
@@ -211,7 +225,7 @@ public:
     }
 };
 
-// Apple's CS_DEBUGGED flag indicates that a debugger has granted JIT access.
+// CS_DEBUGGED also covers a previous connection. It cannot authorize a new script call alone.
 static bool AzaharDebuggerIsEnabled() {
     using CSOps = int (*)(pid_t, unsigned int, void *, size_t);
     auto csopsFn = reinterpret_cast<CSOps>(dlsym(RTLD_DEFAULT, "csops"));
@@ -221,10 +235,34 @@ static bool AzaharDebuggerIsEnabled() {
            (flags & kCSDebugged) != 0;
 }
 
+// Query only this process. Fail closed on a missing or short kernel response.
+static unsigned AZDebuggerFlags(bool active) {
+    using Gate = AZJIT::Attachment;
+    unsigned flags = active ? Gate::Active : 0u;
+    if (!AzaharDebuggerIsEnabled()) return flags;
+    flags |= Gate::Permission;
+    int mib[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    struct kinfo_proc process{};
+    size_t bytes = sizeof(process);
+    if (sysctl(mib, 4, &process, &bytes, nullptr, 0) == 0 && bytes == sizeof(process)) {
+        flags |= Gate::QueryOK;
+        if (process.kp_proc.p_flag & P_TRACED) flags |= Gate::Traced;
+    }
+    return flags;
+}
+
 // On iOS 27, TXM requires universal.js even on iPhone 11 / A13.
 __attribute__((noinline, optnone, naked))
 static void *AzaharUniversalJITRegion(void *, size_t) {
     __asm__ volatile("mov x16, #1\n"
+                     "brk #0xf00d\n"
+                     "ret\n");
+}
+// Finish a universal.js batch with successful preparations before guest execution.
+// Never call this on a permission observation or a pool-only launch.
+__attribute__((noinline, optnone, naked))
+static void AZFinishUniversalBatch() {
+    __asm__ volatile("mov x16, #0\n"
                      "brk #0xf00d\n"
                      "ret\n");
 }
@@ -267,14 +305,34 @@ static void AzaharDestroyMapping(AZJIT::Mapping mapping) {
     munmap(mapping.rx, mapping.capacity);
 }
 
-static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *)) {
-    if (!AzaharDebuggerIsEnabled() || !size || size % 16384) return {};
+struct AZPreparation {
+    const std::atomic<bool>& stopping;
+    const std::atomic<bool>& paused;
+    bool warm;
+    bool prepared = false;
+
+    bool Connected() const {
+        auto flags = AZDebuggerFlags(!stopping.load() && !paused.load());
+        AZFlight::Put(sAllocationFlight.load(), AZFlight::DebugFlags, flags);
+        return !warm && AZJIT::Attachment::CanRequest(flags);
+    }
+};
+
+static AZJIT::Mapping AzaharCreateMapping(size_t size, AZPreparation& batch,
+                                        void (^report)(NSString *)) {
+    if (!size || size % 16384 || !batch.Connected()) return {};
     const auto started = AZMonotonicNs();
     AZAllocationDetail(1);
     AZFlight::Put(sAllocationFlight.load(std::memory_order_relaxed), AZFlight::AllocationStartedNs, started);
     sAllocationStartedNs.store(started, std::memory_order_release);
-    AZAllocationStage(1, size);
     if (report) report([NSString stringWithFormat:@"JIT27POOL rpc-begin bytes=%zu", size]);
+    // A pause or detach may have happened while flushing the diagnostic.
+    if (!batch.Connected()) {
+        AZAllocationStage(6);
+        if (report) report(@"JIT27POOL request cancelled before dispatch");
+        return {};
+    }
+    AZAllocationStage(1, size);
     AZAllocationDetail(2);
     void *rx = AzaharUniversalJITRegion(nullptr, size);
     AZAllocationDetail(3);
@@ -312,6 +370,7 @@ static AZJIT::Mapping AzaharCreateMapping(size_t size, void (^report)(NSString *
     }
     AZAllocationDetail(6);
     AZAllocationStage(5);
+    batch.prepared = true;
     if (report) report(@"JIT27POOL alias-ready");
     return {rx, reinterpret_cast<void*>(rw), size};
 }
@@ -320,9 +379,9 @@ static bool AzaharAcquireMapping(size_t size, AZJIT::Mapping& mapping,
                                  void (^report)(NSString *), bool shader = false) {
     bool reused = false;
     if (report) report([NSString stringWithFormat:@"JIT27POOL acquire bytes=%zu", size]);
-    const bool ok = sJITMemoryPool.Acquire(size, [&](size_t bytes) {
-        return AzaharCreateMapping(bytes, report);
-    }, mapping, reused, AZAllocationResolved, shader);
+    // Code generation can only draw from preallocated leases, even on a pool miss.
+    const bool ok = sJITMemoryPool.Acquire(size, [](size_t) { return AZJIT::Mapping{}; },
+                                           mapping, reused, nullptr, shader, true);
     if (report) report([NSString stringWithFormat:@"JIT27POOL %@ bytes=%zu capacity=%zu",
         ok ? (reused ? @"reuse" : @"new") : @"failed", size, mapping.capacity]);
     return ok;
@@ -330,8 +389,7 @@ static bool AzaharAcquireMapping(size_t size, AZJIT::Mapping& mapping,
 
 // Reserve the worst-case initial and first mapped address spaces before
 // entering retro_init. Same cache-size policy as Dynarmic itself.
-static bool AzaharPrewarmJITMappings(NSString *mode, bool compact, const std::atomic<bool>& stopping,
-                                    void (^report)(NSString *)) {
+static std::array<size_t, 8> AZCachePlan(NSString *mode, bool compact) {
     const std::string_view selected = mode.UTF8String ?: "fast";
     std::array<size_t, 8> sizes{};
     for (unsigned core = 0; core < 4; ++core) {
@@ -339,21 +397,28 @@ static bool AzaharPrewarmJITMappings(NSString *mode, bool compact, const std::at
         sizes[core + 4] = Core::IOSJitCoreCacheSize(selected, true, core, compact);
     }
     std::sort(sizes.begin(), sizes.end());
+    return sizes;
+}
+
+static bool AzaharPrewarmJITMappings(const std::array<size_t, 8>& sizes, AZPreparation& batch,
+                                     void (^report)(NSString *)) {
     using Result = AZJIT::MemoryPool::ReserveResult;
     for (size_t first = 0; first < sizes.size();) {
-        if (stopping.load()) return false;
+        if (batch.stopping.load() || batch.paused.load()) return false;
         size_t last = first + 1;
         while (last < sizes.size() && sizes[last] == sizes[first]) ++last;
         if (report) report([NSString stringWithFormat:@"JIT27POOL prewarm count=%zu each=%zu", last-first, sizes[first]]);
         const auto result = sJITMemoryPool.Reserve(sizes[first], last-first,
-            [&](size_t bytes) { return AzaharCreateMapping(bytes, report); }, AzaharDestroyMapping,
+            [&](size_t bytes) { return AzaharCreateMapping(bytes, batch, report); }, AzaharDestroyMapping,
             AZAllocationResolved);
         if (result == Result::AllocationFailed) {
             if (report) report(@"JIT27POOL prewarm allocation failed; using interpreter");
             return false;
         }
-        if (result == Result::Capacity && report)
-            report(@"JIT27POOL prewarm pool capacity reached; retain normal on-demand allocation");
+        if (result == Result::Capacity) {
+            if (report) report(@"JIT27POOL insufficient reserve capacity; using interpreter");
+            return false;
+        }
         first = last;
     }
     if (report) report(@"JIT27POOL prewarm finished");
@@ -422,7 +487,11 @@ static std::atomic<bool> sJITProbeFailed{false};
     std::atomic<bool> _guestRan;
     std::atomic<bool> _jitPending;
     Core::IOSCPU::LatePermission _latePermission;
+    AZJIT::Attachment _attachment;
+    bool _reuseJIT;
+    std::atomic<bool> _stalePermission;
     std::atomic<bool> _watchingPermission;
+    std::atomic<uint64_t> _runBeganNs;
     bool (*_promoteJIT)();
     std::atomic<unsigned> _nativeStatus;
     std::atomic<uint64_t> _completedSlices;
@@ -606,23 +675,16 @@ static int16_t AzaharInputState(unsigned port, unsigned device, unsigned index, 
 }
 
 static void AzaharLog(enum retro_log_level level, const char *format, ...) {
-    if (!format) return;
+    // A redirected stderr pipe can block indefinitely in a container. Keep
+    // actionable diagnostics and route errors to the system log without stdio.
+    if (!format || level < RETRO_LOG_INFO) return;
+    char line[4096];
     va_list args;
     va_start(args, format);
-    // Keep the original console logging. Only persist explicitly selected,
-    // low-frequency renderer diagnostics; never forward every Vulkan message.
-    va_list copy;
-    va_copy(copy, args);
-    vfprintf(stderr, format, args);
+    const int length = vsnprintf(line, sizeof(line), format, args);
     va_end(args);
-    if (level < RETRO_LOG_INFO) {
-        va_end(copy);
-        return;
-    }
-    char line[4096];
-    const int length = vsnprintf(line, sizeof(line), format, copy);
-    va_end(copy);
     if (length <= 0) return;
+    if (level == RETRO_LOG_ERROR) os_log_error(OS_LOG_DEFAULT, "%{private}s", line);
     const char *selected = std::strstr(line, "[rb-perf]");
     if (!selected) selected = std::strstr(line, "Experimental FP16 TEV RGB arithmetic:");
     if (!selected) selected = std::strstr(line, "Negotiated dynamic states:");
@@ -661,13 +723,20 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             default: break;
         }
         if (host->_guestRan.load()) return @"JIT is active";
-        if (host->_watchingPermission.load()) return @"FastInterp · checking for StikDebug";
+        if (host->_watchingPermission.load()) {
+            if (host->_stalePermission.load())
+                return @"FastInterp · reconnect StikDebug";
+            return @"FastInterp · checking for StikDebug";
+        }
         return host->_jitPending.load() ? @"Checking JIT…" : @"JIT is inactive";
     }
-    if (AzaharDebuggerIsEnabled())
-        return sJITProbeFailed.load() ? @"JIT unavailable" : @"Debugger permission detected";
+    if (AzaharDebuggerIsEnabled()) {
+        if (sJITProbeFailed.load()) return @"JIT unavailable";
+        if (AZJIT::Attachment::CanRequest(AZDebuggerFlags(true))) return @"Debugger attached";
+        return @"JIT check at launch";
+    }
     sJITProbeFailed.store(false);
-    return host && !host->_stopping.load() && host->_jitPending.load() ? @"Checking JIT…" : @"JIT is inactive";
+    return @"JIT is inactive";
 }
 
 - (NSDictionary<NSString *, NSString *> *)launchOptions { @synchronized (self) { return _gameOptions; } }
@@ -687,7 +756,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 // Persist each stage before risky JIT debugger operations, because a stalled
 // breakpoint may stop every process thread before a UI message can repaint.
 - (void)writeDiagnostic:(NSString *)message {
-    NSLog(@"Azahar JIT27: %@", message);
+    os_log_info(OS_LOG_DEFAULT, "Azahar JIT27 %{private}@", message);
     @synchronized (self) {
         if (_diagnosticsFile) {
             fprintf(_diagnosticsFile, "%.3f %s\n", NSDate.date.timeIntervalSince1970,
@@ -957,6 +1026,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         _input.Enable(false);
         _guestRan.store(false);
         _latePermission = {};
+        _runBeganNs.store(0);
+        _attachment = {};
+        _reuseJIT = false;
+        _stalePermission.store(false);
         _watchingPermission.store(false);
         _promoteJIT = nullptr;
         _nativeStatus.store(0);
@@ -1043,7 +1116,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                         if (_flightCoreRegister) _flightCoreRegister(_flight.record);
                         if (_flightJitRegister) _flightJitRegister(_flight.record);
                         if (_flightMetalRegister) _flightMetalRegister(_flight.record);
-                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=9", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
+                        [self writeDiagnostic:[NSString stringWithFormat:@"FLIGHT27 enabled=%d jit=%d metal=%d core=%d version=10", _flight.record != nullptr, _flightJitRegister != nullptr, _flightMetalRegister != nullptr, _flightCoreRegister != nullptr]];
                         [self runGameAtURL:url];
                     } else if (!_stopping.load()) {
                         NSString *message = loadError.localizedDescription ?: @"Unable to load core.";
@@ -1244,13 +1317,82 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 
 // Runs only between retro_run calls on the emulation thread. Off means
 // no delay at launch. A foreground return triggers an immediate recheck.
+- (bool)observeJITAttachment {
+    using Gate = AZJIT::Attachment;
+    auto flags = AZDebuggerFlags(!_paused.load() && !_stopping.load());
+    const auto old = AZFlight::Get(_flight.record, AZFlight::DebugFlags);
+    _reuseJIT = false;
+    if ((flags & Gate::Permission) && !(flags & Gate::Traced) &&
+        sJITMemoryPool.Covers(AZCachePlan(self.launchOptions[@"AzaharJITSpeed"],
+            [self.launchOptions[@"AzaharCompactStartup"] isEqual:@"on"]))) {
+        flags |= Gate::Warm;
+        _reuseJIT = true;
+    }
+    const auto now = AZMonotonicNs() / 1000000;
+    const bool ready = _attachment.Observe(flags, now);
+    _stalePermission.store((flags & Gate::Permission) && !(flags & Gate::Traced) && !_reuseJIT);
+    AZFlight::Put(_flight.record, AZFlight::DebugFlags, flags);
+    AZFlight::Put(_flight.record, AZFlight::DebugStableMs,
+        _attachment.samples ? now - _attachment.first : 0);
+    if (flags != old || ready) {
+        [self writeDiagnostic:[NSString stringWithFormat:
+            @"JIT27LINK permission=%d query=%d attached=%d active=%d warm=%d ready=%d",
+            !!(flags & Gate::Permission), !!(flags & Gate::QueryOK), !!(flags & Gate::Traced),
+            !!(flags & Gate::Active), (int)_reuseJIT, (int)ready]];
+    }
+    return ready;
+}
+
+- (bool)prepareJITForLaunch:(bool)late {
+    if (@available(iOS 27.0, *)) {
+        using Pool = AZJIT::MemoryPool;
+        auto *flight = _flight.record;
+        AZPreparation batch{_stopping, _paused, _reuseJIT};
+        const auto sizes = AZCachePlan(self.launchOptions[@"AzaharJITSpeed"],
+            [self.launchOptions[@"AzaharCompactStartup"] isEqual:@"on"]);
+        void (^report)(NSString *) = ^(NSString *message) { [self reportJITStage:message]; };
+        AZFlight::Put(flight, AZFlight::DebugStep, 1);
+        bool ready = AzaharPrewarmJITMappings(sizes, batch, report);
+        if (ready && !late && !batch.warm && !_stopping.load() && !_paused.load() &&
+            [self.launchOptions[@"AzaharShaderJIT"] isEqual:@"on"]) {
+            AZFlight::Put(flight, AZFlight::DebugStep, 2);
+            const auto result = sJITMemoryPool.Reserve(Pool::ShaderSlab, Pool::ShaderSlabs,
+                [&](size_t bytes) { return AzaharCreateMapping(bytes, batch, report); },
+                AzaharDestroyMapping, AZAllocationResolved, true);
+            [self writeDiagnostic:result == Pool::ReserveResult::Ready
+                ? @"JIT27POOL shader reserve ready" : @"JIT27POOL shader reserve limited"];
+        }
+        if (batch.prepared && batch.Connected()) {
+            AZFlight::Put(flight, AZFlight::DebugStep, 3);
+            [self writeDiagnostic:@"JIT27LINK finishing memory preparation"];
+            if (!batch.Connected()) {
+                AZFlight::Put(flight, AZFlight::DebugStep, 6);
+                return false;
+            }
+            AZFinishUniversalBatch();
+            [self writeDiagnostic:@"JIT27LINK preparation returned"];
+        }
+        if (ready && !_stopping.load() && !_paused.load()) {
+            // The 16 KB execution check borrows a scrubbed CPU lease. No probe RPC.
+            AZFlight::Put(flight, AZFlight::DebugStep, 4);
+            ready = AzaharProbeJITMapping(report);
+        } else {
+            ready = false;
+        }
+        AZFlight::Put(flight, AZFlight::DebugStep, ready ? 5 : 6);
+        return ready;
+    }
+    return false;
+}
+
 - (void)checkLateJIT:(bool)resumed {
     if (!_latePermission.Due(std::chrono::steady_clock::now(), resumed,
                              _paused.load(), _stopping.load())) return;
     auto* flight = _flight.record;
     const auto checks = AZFlight::Get(flight, AZFlight::LateJitChecks) + 1;
     AZFlight::Put(flight, AZFlight::LateJitChecks, checks);
-    if (!AzaharDebuggerIsEnabled()) return;
+    if (resumed) _attachment = {};
+    if (![self observeJITAttachment]) return;
 
     _latePermission.armed = false;
     _watchingPermission.store(false);
@@ -1263,12 +1405,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         @"CPU27 late=permission frame=%llu checks=%llu", (unsigned long long)frame,
         (unsigned long long)checks]];
     [self markBoot:@"jit"];
-    void (^progress)(NSString *) = ^(NSString *message) { [self reportJITStage:message]; };
-    bool ready = AzaharProbeJITMapping(progress);
-    if (ready && !_stopping.load()) {
-        ready = AzaharPrewarmJITMappings(self.launchOptions[@"AzaharJITSpeed"],
-            [self.launchOptions[@"AzaharCompactStartup"] isEqual:@"on"], _stopping, progress);
-    }
+    bool ready = [self prepareJITForLaunch:true];
     if (_stopping.load()) return;
     if (_paused.load()) {
         _latePermission.armed = true;
@@ -1310,35 +1447,38 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             [self markBoot:@"permission"];
             AZFlight::Put(_flight.record, AZFlight::CpuStart, AZFlight::CheckDebugger);
             const bool allowWait = [self.launchOptions[@"AzaharWaitForJIT"] isEqual:@"on"];
-            bool debugged = AzaharDebuggerIsEnabled();
+            bool debugged = [self observeJITAttachment];
             using Clock = std::chrono::steady_clock;
             const auto start = Clock::now();
             const auto deadline = start + std::chrono::seconds(15);
             unsigned shown = 0;
-            while (!debugged && allowWait && !_stopping.load() && Clock::now() < deadline) {
+            // With waiting off, an absent debugger immediately starts FastInterp.
+            // An already attached script still gets a short stabilization window.
+            while (!debugged && !_stopping.load() && Clock::now() < deadline &&
+                   (allowWait || (_attachment.samples && Clock::now() - start < std::chrono::seconds(1)))) {
                 const auto now = Clock::now();
                 const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(now - start).count();
                 AZFlight::Put(_flight.record, AZFlight::CpuStart, AZFlight::WaitDebugger);
                 AZFlight::Put(_flight.record, AZFlight::PermissionWaitMs, ms);
                 const unsigned left = ms < 15000 ? 15u - static_cast<unsigned>(ms / 1000) : 0u;
-                if (left && left != shown) {
+                if (allowWait && left && left != shown) {
                     shown = left;
                     [self reportJITStage:[NSString stringWithFormat:
                         @"Waiting for StikDebug. FastInterp starts in %u s.", left]];
                 }
                 std::this_thread::sleep_until(std::min(deadline, now + std::chrono::milliseconds(100)));
-                debugged = AzaharDebuggerIsEnabled();
+                debugged = [self observeJITAttachment];
             }
             const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - start).count();
             AZFlight::Put(_flight.record, AZFlight::PermissionWaitMs, waited);
             if (_stopping.load()) return;
             [self writeDiagnostic:[NSString stringWithFormat:
-                @"CPU27 permission=%d waitEnabled=%d waitedMs=%lld", (int)debugged,
+                @"CPU27 connectionReady=%d waitEnabled=%d waitedMs=%lld", (int)debugged,
                 (int)allowWait, (long long)waited]];
             if (debugged) {
                 AZFlight::Put(_flight.record, AZFlight::CpuStart, AZFlight::ProbeMappings);
                 [self markBoot:@"jit"];
-                [self reportJITStage:@"2/7 Debugger found; checking reusable 16 KB JIT memory"];
+                [self reportJITStage:_reuseJIT ? @"2/7 Checking cached JIT memory" : @"2/7 Preparing JIT memory"];
             } else {
                 AZFlight::Put(_flight.record, AZFlight::CpuStart, AZFlight::NoPermission);
                 _latePermission.armed = _promoteJIT != nullptr;
@@ -1348,28 +1488,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     @"Starting FastInterp. JIT will be checked again during play." :
                     @"No debugger permission. Starting FastInterp."];
             }
-            // The breakpoint must be handled by universal.js. If it stalls,
-            // the last durable log entry will identify this exact operation.
-            _jitEnabled = debugged && AzaharProbeJITMapping(^(NSString *message) {
-                [self reportJITStage:message];
-            });
-            if (_jitEnabled && !_stopping.load()) {
-                _jitEnabled = AzaharPrewarmJITMappings(self.launchOptions[@"AzaharJITSpeed"],
-                    [self.launchOptions[@"AzaharCompactStartup"] isEqual:@"on"], _stopping, ^(NSString *message) {
-                    [self reportJITStage:message];
-                });
-            }
-            if (_jitEnabled && !_stopping.load() &&
-                [self.launchOptions[@"AzaharShaderJIT"] isEqual:@"on"]) {
-                using Pool = AZJIT::MemoryPool;
-                [self reportJITStage:@"JIT27POOL reserving 32 MiB native shader slabs"];
-                const auto result = sJITMemoryPool.Reserve(Pool::ShaderSlab, Pool::ShaderSlabs,
-                    [&](size_t bytes) { return AzaharCreateMapping(bytes, ^(NSString *message) {
-                        [self reportJITStage:message];
-                    }); }, AzaharDestroyMapping, AZAllocationResolved, true);
-                [self writeDiagnostic:result == Pool::ReserveResult::Ready
-                    ? @"JIT27POOL shader reserve ready; gameplay allocation is reserve-only"
-                    : @"JIT27POOL shader reserve incomplete; use available slabs or shader interpreter"];
+            _jitEnabled = debugged && [self prepareJITForLaunch:false];
+            if (debugged && !_jitEnabled && _paused.load() && !_stopping.load()) {
+                _latePermission.armed = _promoteJIT != nullptr;
+                _watchingPermission.store(_latePermission.armed);
+                AZFlight::Put(_flight.record, AZFlight::LateJitStage, _latePermission.armed ? 1 : 0);
             }
             if (debugged)
                 AZFlight::Put(_flight.record, AZFlight::CpuStart,
@@ -1934,6 +2057,26 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         const bool stuck = !host->_waitingForFirstFrame.load() &&
             (!paused || phase != 0) && frames == previous;
         const unsigned count = stuck ? misses + 1 : 0;
+        const auto began = host->_runBeganNs.load(std::memory_order_acquire);
+        if (began && phase && frames == host->_returnedFrames.load()) {
+            const auto ms = (AZFlight::ClockNs() - began) / 1000000;
+            if (ms >= 1000 && began == host->_runBeganNs.load(std::memory_order_acquire)) {
+                using namespace AZFlight;
+                auto *r = host->_flight.record;
+                const auto available = os_proc_available_memory() >> 20;
+                CaptureStall(r, frames, ms, available);
+                const auto n = [r](Slot s) { return static_cast<unsigned long long>(Get(r, s)); };
+                char event[9]{};
+                const auto name = n(RunEvent);
+                std::memcpy(event, &name, 8);
+                [host writeDiagnostic:[NSString stringWithFormat:
+                    @"STALL27 sample frame=%llu ms=%llu core=%llu slices=%llu run=%llu entryPC=0x%08llx svc=%llu event=%.8s scheduler=%llu/%llu driver=%llu/%llu present=%llu pressure=%llu availableMiB=%llu logDrops=%llu",
+                    (unsigned long long)frames, (unsigned long long)ms, n(CorePhase), n(CoreSlices),
+                    n(RunStage), n(RunPC), n(RunService), event, n(SchedulerProducer),
+                    n(SchedulerWorker), n(DriverProducer), n(DriverWorker), n(PresentPhase),
+                    n(PressureStage), (unsigned long long)available, n(LogDrops)]];
+            }
+        }
         const auto progress = display.Next(host->_deliveredImages.load(std::memory_order_relaxed),
             host->_metalObserved.load(std::memory_order_relaxed), frames != previous, paused);
         // Keep at most one ping queued even if UIKit is completely blocked.
@@ -2108,11 +2251,21 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (_paused.load() || _stopping.load()) continue;
         }
         const auto runStarted = std::chrono::steady_clock::now();
+        _runBeganNs.store(AZFlight::ClockNs(), std::memory_order_release);
         [self setGameplayPhase:1];
         @autoreleasepool {
             _runFrame();
             [self setGameplayPhase:5]; // Core returned; autorelease pool still draining.
         }
+        _runBeganNs.store(0, std::memory_order_release);
+        const auto runUs = static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
+            std::chrono::steady_clock::now() - runStarted).count());
+        if (runUs > AZFlight::Get(_flight.record, AZFlight::LongestRunUs))
+            AZFlight::Put(_flight.record, AZFlight::LongestRunUs, runUs);
+        if (runUs >= 1000000) [self writeDiagnostic:[NSString stringWithFormat:
+            @"STALL27 returned frame=%llu elapsedUs=%llu availableMiB=%llu",
+            (unsigned long long)_returnedFrames.load(), (unsigned long long)runUs,
+            (unsigned long long)(os_proc_available_memory() >> 20)]];
         _returnedFrames.fetch_add(1, std::memory_order_relaxed);
         [self setGameplayPhase:0];
         if (_coreEnded) {

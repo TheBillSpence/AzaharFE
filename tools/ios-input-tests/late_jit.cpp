@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cassert>
+#include "common/bounded_threadsafe_queue.h"
 #include <stdexcept>
 #include "core/arm/ios_cpu_switch.h"
 using namespace Core::IOSCPU;
@@ -11,6 +12,13 @@ struct CPU {
     ~CPU() { --live; }
 };
 int main() {
+    // A full diagnostics queue must return immediately even if no consumer runs.
+    Common::MPSCQueue<unsigned, 4> queue;
+    for (unsigned i = 0; i < 4; ++i) assert(queue.TryEmplace(i));
+    for (unsigned i = 0; i < 10000; ++i) assert(!queue.TryEmplace(i));
+    unsigned value{};
+    for (unsigned i = 0; i < 4; ++i) assert(queue.TryPop(value) && value == i);
+    assert(queue.TryEmplace(42u) && queue.TryPop(value) && value == 42u);
     LatePermission poll{};
     const auto start = LatePermission::Clock::time_point{};
     assert(!poll.Due(start, true, false, false));

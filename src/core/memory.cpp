@@ -628,12 +628,43 @@ void MemorySystem::UnmappedAccess(const VAddr vaddr, const T value, bool read) {
     }
 }
 
+// The Luma GPU register alias only accepts word operations. Never translate
+// a misaligned transfer through this range into a sequence of byte I/O calls.
+static bool IsLumaRegister(VAddr addr) {
+    const PAddr phys = addr & 0x7fffffffu;
+    return (addr & 0xf0000000u) == 0x90000000u && phys >= Memory::IO_AREA_PADDR;
+}
+
 template <typename T>
 T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr vaddr) {
     constexpr bool is_optional = is_optional_type<T>;
     using ReadType = optional_inner_or_type<T>;
 
     constexpr size_t read_size = sizeof(ReadType);
+
+    // Consecutive guest pages need not share a backing allocation. Re-enter
+    // the normal byte path to preserve cached, watched and unmapped semantics.
+    if constexpr (read_size > 1) {
+        if ((vaddr & CITRA_PAGE_MASK) > CITRA_PAGE_SIZE - read_size) [[unlikely]] {
+            if (IsLumaRegister(vaddr) || IsLumaRegister(vaddr + static_cast<VAddr>(read_size - 1))) {
+                UnmappedAccess<ReadType>(vaddr, 0, true);
+                return T{};
+            }
+            ReadType value{};
+            auto* bytes = reinterpret_cast<u8*>(&value);
+            for (size_t i = 0; i < read_size; ++i) {
+                const VAddr addr = vaddr + static_cast<VAddr>(i);
+                if constexpr (is_optional) {
+                    auto byte = Read<std::optional<u8>>(page_table, addr);
+                    if (!byte) return std::nullopt;
+                    bytes[i] = *byte;
+                } else {
+                    bytes[i] = Read<u8>(page_table, addr);
+                }
+            }
+            return value;
+        }
+    }
 
     const u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
     if (page_pointer) {
@@ -730,6 +761,18 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
 template <typename T>
 void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAddr vaddr,
                          const T data) {
+    if constexpr (sizeof(T) > 1) {
+        if ((vaddr & CITRA_PAGE_MASK) > CITRA_PAGE_SIZE - sizeof(T)) [[unlikely]] {
+            if (IsLumaRegister(vaddr) || IsLumaRegister(vaddr + static_cast<VAddr>(sizeof(T) - 1))) {
+                UnmappedAccess<T>(vaddr, data, false);
+                return;
+            }
+            const auto* bytes = reinterpret_cast<const u8*>(&data);
+            for (size_t i = 0; i < sizeof(T); ++i)
+                Write<u8>(page_table, vaddr + static_cast<VAddr>(i), bytes[i]);
+            return;
+        }
+    }
     u8* page_pointer = page_table->pointers[vaddr >> CITRA_PAGE_BITS];
     if (page_pointer) {
         // NOTE: Avoid adding any extra logic to this fast-path block
@@ -807,6 +850,9 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
 
 template <typename T>
 bool MemorySystem::WriteExclusive(const VAddr vaddr, const T data, const T expected) {
+    // Do not split an exclusive operation or issue an unaligned host atomic.
+    if ((vaddr & (sizeof(T) - 1)) != 0) [[unlikely]]
+        return false;
     u8* page_pointer = impl->current_page_table->pointers[vaddr >> CITRA_PAGE_BITS];
 
     if (page_pointer) {

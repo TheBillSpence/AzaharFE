@@ -122,6 +122,28 @@ enum Slot : unsigned {
     StopPhase,
     StopMs,
     StopDelayed,
+    // v10. Debug connection, live work and longest sampled stall (survives Stop).
+    DebugFlags,
+    DebugStableMs,
+    DebugStep,
+    RunStage,
+    RunPC,
+    RunService,
+    RunEvent,
+    StallFrame,
+    StallMs,
+    StallPhase,
+    StallSlices,
+    StallStage,
+    StallPC,
+    StallService,
+    StallEvent,
+    StallScheduler,
+    StallDriver,
+    StallMetal,
+    StallAvailableMiB,
+    LongestRunUs,
+    LogDrops,
     Count
 };
 constexpr std::uint64_t LegacyVersion = 0x415a464c00000001ULL;
@@ -132,7 +154,9 @@ constexpr std::uint64_t NativeVersion = 0x415a464c00000005ULL;
 constexpr std::uint64_t RendererVersion = 0x415a464c00000006ULL;
 constexpr std::uint64_t CompositeVersion = 0x415a464c00000007ULL;
 constexpr std::uint64_t RoutingVersion = 0x415a464c00000008ULL;
-constexpr std::uint64_t Version = 0x415a464c00000009ULL;
+constexpr std::uint64_t StateVersion = 0x415a464c00000009ULL;
+constexpr std::uint64_t Version = 0x415a464c0000000aULL;
+constexpr std::size_t StateBytesV9 = DebugFlags * sizeof(std::uint64_t);
 constexpr std::size_t RoutingBytesV8 = StateOperation * sizeof(std::uint64_t);
 constexpr std::size_t CompositeBytesV7 = GameTitle * sizeof(std::uint64_t);
 constexpr std::size_t RendererBytesV6 = NativeAcceleration * sizeof(std::uint64_t);
@@ -156,6 +180,7 @@ struct Record {
 };
 constexpr bool ValidRecord(std::uint64_t version, std::size_t bytes) {
     return (version == Version && bytes == sizeof(Record)) ||
+           (version == StateVersion && bytes == StateBytesV9) ||
            (version == RoutingVersion && bytes == RoutingBytesV8) ||
            (version == CompositeVersion && bytes == CompositeBytesV7) ||
            (version == RendererVersion && bytes == RendererBytesV6) ||
@@ -200,6 +225,27 @@ inline std::uint64_t ClockNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
         std::chrono::steady_clock::now().time_since_epoch()).count();
 }
+// The gameplay observer is the sole writer. Capture live fields before RAII
+// scopes unwind. Counters are samples, not a simultaneous thread backtrace.
+inline void CaptureStall(Record* r, std::uint64_t frame, std::uint64_t ms, std::uint64_t available) {
+    if (!r || !ms || ms <= Get(r, StallMs)) return;
+    auto pack = [r](Slot a, Slot b, Slot c) {
+        return (Get(r, a) & 0xffff) | ((Get(r, b) & 0xffff) << 16) | ((Get(r, c) & 0xffff) << 32);
+    };
+    Put(r, StallFrame, frame);
+    Put(r, StallPhase, Get(r, CorePhase));
+    Put(r, StallSlices, Get(r, CoreSlices));
+    Put(r, StallStage, Get(r, RunStage));
+    Put(r, StallPC, Get(r, RunPC));
+    Put(r, StallService, Get(r, RunService));
+    Put(r, StallEvent, Get(r, RunEvent));
+    Put(r, StallScheduler, pack(SchedulerProducer, SchedulerWorker, PressureStage));
+    Put(r, StallDriver, pack(DriverProducer, DriverWorker, PresentPhase));
+    Put(r, StallMetal, pack(MetalProducer, MetalWorker, MetalSubmit));
+    Put(r, StallAvailableMiB, available);
+    Publish(r, StallMs, ms);
+}
+
 // One writer per wait type. Leave the start time intact on a parked worker.
 inline void FinishWait(Slot start, Slot last, Slot peak, std::uint64_t elapsed_ns) {
     auto* r = core_record.load(std::memory_order_relaxed);

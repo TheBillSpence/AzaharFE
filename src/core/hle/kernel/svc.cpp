@@ -12,6 +12,9 @@
 #include "common/scm_rev.h"
 #include "common/settings.h"
 #include "core/arm/arm_interface.h"
+#ifdef IOS
+#include "citra_libretro/ios_flight_recorder.h"
+#endif
 #include "core/arm/exception_handler.h"
 #include "core/core.h"
 #include "core/core_timing.h"
@@ -2473,6 +2476,9 @@ SVCContext::SVCContext(Core::System& system) : impl(std::make_unique<SVC>(system
 SVCContext::~SVCContext() = default;
 
 void SVCContext::CallSVC(u32 immediate) {
+#ifdef IOS
+    AZFlight::Scope service{AZFlight::RunService, immediate};
+#endif
     impl->CallSVC(immediate);
 }
 

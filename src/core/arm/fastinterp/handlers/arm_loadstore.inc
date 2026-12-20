@@ -409,7 +409,7 @@ handle_Ldm: {
 
     // count/base_off/wb_delta precomputed at decode (fold increment/before)
     u32 current = addr + inst->lsm.base_off;
-    u32 end_addr = current + inst->lsm.count * 4 - 4;
+    u32 end_addr = current + inst->lsm.count * 4 - 1; // Include the last byte of the final word.
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     // This avoids per-access null checks in the loop (critical for LDM performance)
@@ -463,7 +463,7 @@ handle_Stm: {
 
     // count/base_off/wb_delta precomputed at decode (fold increment/before)
     u32 current = addr + inst->lsm.base_off;
-    u32 end_addr = current + inst->lsm.count * 4 - 4;
+    u32 end_addr = current + inst->lsm.count * 4 - 1; // Include the last byte of the final word.
 
     // Fast path: if all accesses are on the same mapped page, use direct pointer
     u8* base_page = local_page_ptrs[current >> FASTINTERP_PAGE_BITS];

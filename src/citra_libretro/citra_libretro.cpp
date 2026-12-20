@@ -88,7 +88,11 @@ extern "C" __attribute__((visibility("default"))) void azahar_jit_request_halt()
 
 class CitraLibRetro {
 public:
+#ifdef IOS
+    CitraLibRetro() : log_filter(Common::Log::Level::Info) {}
+#else
     CitraLibRetro() : log_filter(Common::Log::Level::Debug) {}
+#endif
 
     Common::Log::Filter log_filter;
     std::unique_ptr<EmuWindow_LibRetro> emu_window;
@@ -113,6 +117,7 @@ static AzaharProfile::Clock::time_point gAzaharProfileWindow;
 void retro_init() {
     emu_instance = new CitraLibRetro();
 #ifdef IOS
+    Common::Log::dropped_messages.store(0, std::memory_order_relaxed);
     emu_instance->should_stop = LibRetro::GetFrameStopHandler();
 #endif
     Common::Log::LibRetroStart(LibRetro::GetLoggingBackend());
@@ -334,6 +339,7 @@ void retro_run() {
     AZFlight::RoleScope role{AZFlight::Role::Producer};
     AZFlight::Scope flight{AZFlight::CorePhase, 1};
     AZFlight::Mark(AZFlight::CoreSlices, 0);
+    AZFlight::Mark(AZFlight::LogDrops, Common::Log::dropped_messages.load(std::memory_order_relaxed));
 #endif
 #if defined(IOS) && defined(ENABLE_VULKAN)
     Vulkan::IOSGPU::Check();

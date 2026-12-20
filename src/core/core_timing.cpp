@@ -9,6 +9,9 @@
 #include "common/logging/log.h"
 #include "common/settings.h"
 #include "core/core_timing.h"
+#ifdef IOS
+#include "citra_libretro/ios_flight_recorder.h"
+#endif
 
 namespace Core {
 
@@ -224,6 +227,16 @@ void Timing::Timer::Advance() {
         std::pop_heap(event_queue.begin(), event_queue.end(), std::greater<>());
         event_queue.pop_back();
         if (evt.type->callback != nullptr) {
+#ifdef IOS
+            // A compact event name is sufficient to distinguish timing callbacks.
+            std::uint64_t prefix{};
+            if (evt.type->name) {
+                const auto& name = *evt.type->name;
+                for (std::size_t i = 0; i < 8 && i < name.size(); ++i)
+                    prefix |= std::uint64_t(static_cast<unsigned char>(name[i])) << (8 * i);
+            }
+            AZFlight::Scope event{AZFlight::RunEvent, prefix};
+#endif
             evt.type->callback(evt.user_data, static_cast<int>(executed_ticks - evt.time));
         } else {
             LOG_ERROR(Core, "Event '{}' has no callback", *evt.type->name);
