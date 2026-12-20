@@ -1,4 +1,7 @@
 > **Latest handoff · December 20, 2026**
+> [Build 99](#build-99) supersedes Build 98. The Stop compilation fix is on the release branch. GitHub has accepted the new build. Publication of v1.3.0 is pending. Let long builds run in the background.
+
+> **Latest handoff · December 20, 2026**
 > [azaharFE 1.3.0, Build 98 and Flight v9](#release-130) are on the canonical branch. Publication was requested and is pending verification. Let long builds run in the background. The user explicitly asked to avoid prolonged GitHub Actions job inspections. Check for the release itself when needed. Earlier status notes are historical.
 
 > **Latest handoff · December 19, 2026**
@@ -1362,3 +1365,14 @@ STATE27 and STOP27 log the operation, time, error code and stage. Use the existi
 Verification included 32,516 controller layouts and 394,540 simulated corner-screen configurations, a Mac file round-trip and corruption test, isolation of per-game defaults, and simulated presentation shutdown cycles. A local harness exercised the production state buffer, compression and libretro staging code with synthetic memory across 40 round trips. It rejected corrupt, truncated, wrong-game and wrong-revision inputs. These tests do not exercise a full retail game on an iPhone. The final iPhone link, signature and release are still unconfirmed at the time of this entry. Avoid long polling loops for workflow jobs. The release pipeline handles publication on success.
 
 On a device, test an empty slot, a changed scene, restore, relaunch and load, and overwrite and delete. Repeat with JIT and FastInterp. Check audio, touch accuracy, Stop cancellation and relaunch after stopping at startup and during play. Record current and previous Flight files if a driver stalls. No new device FPS or stability claim follows from the automated tests.
+
+
+<a id="build-99"></a>
+
+## Build 99 · December 20, 2026 · Stop compilation fix
+
+[Build 98](https://github.com/TheBillSpence/AzaharFE/actions/runs/50586863425) passed the ARM64 JIT job. Xcode stopped in AzaharEmulator.mm on lines 648 and 649 because shutdownDelayed directly accessed two fields through a weak session pointer. The IPA, attestation and release did not complete.
+
+[Commit a3f5f6c4](https://github.com/TheBillSpence/AzaharFE/commit/a3f5f6c4671a244094b8e0cd1b36a15a4ab45690) takes one strong local reference while checking both flags under the existing lock. The session registry stays weak. The Clang 19 ARM64 iOS 14 ARC test isolated the method with stub dependencies. It reproduced both errors on the previous code and reported none with this change. Local presentation tests passed 100 stop and suspend cycles in both optimized and sanitizer runs. Layout and synthetic state round trips passed again. Flight v9 and the state format are unchanged.
+
+[Build 99](https://github.com/TheBillSpence/AzaharFE/actions/runs/50588329925) is the new v1.3.0 release candidate. Check for the signed azaharFE.ipa on the release page before treating it as published. Device tests listed in the [release notes](#release-130) remain outstanding. The separate citra-format check is independent of iPhone publication.
