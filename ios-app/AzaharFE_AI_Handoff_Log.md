@@ -1,4 +1,7 @@
 > **Latest handoff · December 19, 2026**
+> [Build 96 and Flight v8](#build-96) passed the iPhone build, all 27 ARM64 JIT tests and Windows ten-title packaging tests. The nine additional profiles can use the optional Metal compositor and routine scanner. CPU JIT can start after delayed StikDebug permission. The latest device evidence is still Build 91. Earlier notes are historical.
+
+> **Latest handoff · December 19, 2026**
 > [Build 94 and Flight v7](#build-94) passed the iPhone build and all 27 ARM64 tests. Native Metal and smoothing are opt-in for Snake Eater USA. The most recent phone run remains Build 91. Earlier status notes below are historical.
 
 > **Current handoff · December 19, 2026**
@@ -1258,3 +1261,55 @@ Compare Compatibility with Automatic first. Then compare Automatic with native M
 [Build 93](https://github.com/TheBillSpence/AzaharFE/actions/runs/50556980458) compiled the shaders but failed while loading the compiled library in Objective-C++. Build 94 uses DISPATCH_DATA_DESTRUCTOR_DEFAULT for the embedded bytes. The iPhone job, the 27 ARM64 regression tests and the separate Linux ARM64 and Windows native builder checks passed. Package checks matched both artifact digests, the base checksum, the expected branch and commit, the embedded Metal functions, the version and all base files. The personal package preserves the supplied library byte for byte. No official release was published.
 
 Local optimized and address/undefined-behavior sanitizer tests exercised CPU service, RAM and stale-code guards, renderer regressions, pacing, texture ownership and flight records. A simulated driver exercised 100,000 frame attempts across 100 sessions, pause and drain cycles, queue pressure and seven failure paths. The offline viewer parser passed real Build 90/91 logs and a v5 flight file, synthetic v1–v7 records, v7 diagnostics, truncated input and previous-session isolation. These checks do not simulate the physical Apple GPU or LiveContainer.
+
+
+<a id="build-96"></a>
+
+## Build 96 · December 19, 2026 · Ten game profiles, late CPU JIT and Flight v8
+
+[App source](https://github.com/TheBillSpence/AzaharFE/commit/941c0e637766041b3c58e72c1575b172738e6762) · [iPhone and ARM64 tests](https://github.com/TheBillSpence/AzaharFE/actions/runs/50563961964) · [Builder source](https://github.com/TheBillSpence/AzaharFE/commit/8aae2014015ee89ed3d4b9ec963f5896cc266994) · [Windows kit tests](https://github.com/TheBillSpence/AzaharFE/actions/runs/50583465479)
+
+Implementation remains on `experiment/arm64-aot`. The DISPLAY branch received documentation only. Build 91 is still the latest phone data reviewed. This entry supersedes the USA-only presentation restriction in Build 94. No new retail-game performance, cold-launch stability, late debugger activation or LiveContainer result has been measured on an iPhone.
+
+### What works without a game-specific library
+
+The existing ten profiles now share the on-device routine scanner and optional native Metal compositor. The exact 35 title IDs and individual renderer optimizations are in `src/citra_libretro/ios_game_profile.h`. The games are Metal Gear Solid Snake Eater 3D, Resident Evil Revelations, Monster Hunter 4 Ultimate, Monster Hunter Generations, Xenoblade Chronicles 3D, Hyrule Warriors Legends, Luigi's Mansion Dark Moon, Super Smash Bros. for Nintendo 3DS, Kid Icarus Uprising and Pokémon Ultra Sun.
+
+Keep Game performance profiles enabled, Vulkan selected and Async Metal (split, default) active. Reopen the game after changing its settings. Native runtime defaults to Automatic. Native Metal (test) composites the final screens and Native Metal + smoothing (test) can blend eligible top-screen frames. Both can run with CPU JIT or FastInterp as well as bundled code. The 3DS graphics pipeline still runs. Smoothing can add latency and ghosting. Recovery and unsupported settings use the standard presenter. Check `AOT27 mode`, `eligible`, `compositor_requested`, `bundled` and the running compositor counts before concluding the test path was used.
+
+Native routine scan (test) is opt-in. Without a usable library, it can recognize short A32 arithmetic and memory routines. Bindings check live instructions. A match count gives no percentage of the game recovered or executed. The scan does not generate a full game library.
+
+### Bundled ARM64 and the Windows kit
+
+The public workflow provides a clean unsigned IPA. The private Build 96 Snake Eater IPA retains the supplied USA revision 0 ABI 8 library with 262,349 entries, checked byte for byte. No other retail libraries were available. Keep game files, personal IPAs, native game libraries, and private diagnostics out of GitHub. The kit contains the clean base and offline tools. It has no game libraries or game data.
+
+Extract the entire kit. To retain Snake Eater, drag the private native IPA and up to nine decrypted .cci, .3ds or .cxi game files together onto AzaharFE-Native-Builder.exe. Choose a fresh output path. Later runs can import an existing multi-game IPA plus additional games. The builder accepts one revision per title and up to ten total, compiles one at a time, and copies only native libraries and their selection metadata from a trusted personal IPA. Back up saves and sign all included libraries with the app. The original cartridges are still needed.
+
+The app selects `AZNative-<title ID>.dylib` or the legacy AZNative.dylib with AZNative.txt. The loader checks ABI, title, layout and executable fingerprint against patched code before guest dispatch. A rejected selected library falls back to FastInterp. A matching library takes priority over CPU JIT. Disable Bundled native code for the game to test JIT. Unsupported blocks can still fall back to emulation.
+
+### Late StikDebug permission
+
+Previously Wait for StikDebug off checked for debugger permission only once. With CPU JIT requested and no selected library, off starts without waiting. On waits up to 15 seconds. Either way, if permission is still missing, FastInterp runs and rechecks at frame boundaries about every 500 ms and on resume. While paused or stopping it does no new checks. After permission arrives the ordinary mapping probe and cache preparation must pass. The emulator stages all cores, reuses their timers and page tables, checks integer and floating-point state and thread registers, and invalidates old exclusive reservations before switching. A failed preparation keeps FastInterp active. Shader JIT requires permission at startup. No debugger permission is granted by this change.
+
+### Reading Flight v8
+
+The 832-byte recording appends twelve 64-bit slots to v7. AzaharFE-Flight-Viewer.html accepts v1 through v8 and text diagnostics. It separates current and previous sessions. A requested CPU mode and a prepared JIT alone cannot confirm execution.
+
+| Fields | Interpretation |
+| --- | --- |
+| gameID, requestedJIT, waitEnabled | 16-digit program ID and launch choices |
+| lateStage | 0 no late switch, 1 polling, 2 permission probe, 3 preparing cores, 4 ready, 5 guest JIT returned, 6 activation failed |
+| lateChecks, lateFrame | Check count and frame when late permission was observed |
+| guestJIT | 1 confirms a guest JIT return. Use lateStage 5 to distinguish a successful late switch. |
+| bundleKind | 0 none, 1 legacy, 2 title-specific. Confirm execution with native ticks and calls. |
+| scanTargets, scanKernels, jitBindings, interpBindings | Candidate targets, eligible routines, and bindings per CPU backend. Check NATIVE27 scan for truncation. |
+
+Use CPU27 permission, late=permission, backend=dynarmic late=1 and backend=fastinterp late=failed to trace the transition. Check for “FastInterp · checking for StikDebug” then “JIT is active”. For hardware testing, compare permission before launch, delayed permission after entering the game, no permission, and CPU JIT disabled. Check game state, sound, pause and resume, stop and relaunch on both two-core and four-core games. Then compare Automatic, Native Metal and smoothing at a fixed resolution and scene. Report actual emulated FPS and frame p95 separately from blended frames, and capture paired diagnostics and flight exports.
+
+### Verification
+
+Build 95's standalone ARM64 harness failed to resolve the new shared profile header. Build 96 fixed the include and passed all 27 ARM64 JIT tests and the iPhone workflow. The clean base SHA-256 is `d25cc176cfb5358891c8b4cc3f85b307182bf7b2c7fa45d90c86e3169b70de5c`. The verified app contains the exported promotion function, Flight v8 fields and the precompiled Metal compositor. No release was published.
+
+Optimized and sanitizer checks covered late polling and staged failures, routine validation, register and memory paths, renderer guards and recorder layouts. Simulated Metal workers with and without a library each ran 100,000 frame attempts across 100 sessions with seven failure paths. Viewer parser tests included real Build 90/91 data, synthetic v1 through v8 records, late JIT success and failure, malformed input and prior-session isolation.
+
+Windows packaging tests used original ARM sample programs with ten title IDs, including a first library plus nine new ones. They checked distinct install names, preserved app files and earlier libraries, and rejected mismatches and duplicates. The ARM64 host also executed generated sample code. These tests exercise selection and packaging. Gameplay for the nine additional titles still needs device verification.
