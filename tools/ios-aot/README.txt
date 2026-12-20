@@ -17,6 +17,11 @@ Build one private IPA for several games
    Frameworks and install it as usual. Open the matching games from
    your library. You still need the cartridges. Keep this IPA private.
 
+For Build 96, keep AzaharFE-96-AOT-Base.ipa in the extracted folder.
+For example, drop AzaharFE-96-Snake-Eater-Native.ipa and your decrypted
+Revelations cartridge onto the builder together. Save the new IPA
+under a different name. You can add the other eight games the same way.
+
 To add another game later, drop your most recent personal IPA together
 with the new game. To replace a revision, rebuild from the cartridges
 without the old IPA. Repeated title IDs are rejected. Only import your
@@ -31,6 +36,12 @@ choose Native Metal or Native Metal + smoothing under Native runtime
 for the ten supported profiles. Both are tests. They can run without
 a bundled game library. Smoothing blends images and may add latency.
 Native routine scan is an optional local test when no library matches.
+
+When CPU JIT is on, turning off Wait for StikDebug skips the startup
+delay. If permission arrives later, the app can switch from FastInterp
+to CPU JIT. Look for JIT is active or guestJIT=1 in Flight v8. Connect
+before launch for shader JIT. A matching library takes priority. Turn
+off Bundled native code for that game if you want to test CPU JIT.
 
 Profiles cover Snake Eater 3D, Resident Evil Revelations, Monster Hunter
 4 Ultimate, Monster Hunter Generations, Xenoblade Chronicles 3D, Hyrule
