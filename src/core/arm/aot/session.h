@@ -7,9 +7,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
-#include <dlfcn.h>
 #include <limits>
 #include <string>
+#include <dlfcn.h>
 #ifdef __APPLE__
 #include <pthread.h>
 #endif
@@ -24,8 +24,7 @@ inline uint64_t state_title{}, state_code{};
 
 // The emulation thread owns dispatch, load and unload. Other threads may only
 // request a check of the guest code at the next instruction-cache boundary.
-inline uint64_t Fingerprint(const uint8_t* bytes, size_t len,
-                            uint64_t h = 0xcbf29ce484222325ULL) {
+inline uint64_t Fingerprint(const uint8_t* bytes, size_t len, uint64_t h = 0xcbf29ce484222325ULL) {
     for (size_t i = 0; i < len; ++i)
         h = (h ^ bytes[i]) * 0x100000001b3ULL;
     return h;
@@ -99,8 +98,8 @@ public:
 
     // Path comes only from the installed app's Frameworks directory. Identity
     // and layout checks guard against mismatched builds, not untrusted plugins.
-    const char* Open(const std::string& path, uint64_t id, uint32_t address,
-                     const uint8_t* text, size_t length) {
+    const char* Open(const std::string& path, uint64_t id, uint32_t address, const uint8_t* text,
+                     size_t length) {
         Reset();
         int flags = RTLD_NOW | RTLD_LOCAL;
 #ifdef __APPLE__
@@ -115,14 +114,13 @@ public:
         const auto* hash = Symbol<uint64_t>("az_text_hash");
         const auto* n = Symbol<uint32_t>("recomp_entry_count");
         const auto* list = Symbol<Entry>("recomp_entries");
-        if (!abi || *abi != Version || !layout || layout[0] != 1 ||
-            layout[1] != sizeof(Context) || layout[2] != sizeof(Host) ||
-            !title || !hash || !n || !list)
+        if (!abi || *abi != Version || !layout || layout[0] != 1 || layout[1] != sizeof(Context) ||
+            layout[2] != sizeof(Host) || !title || !hash || !n || !list)
             return "incompatible";
         if (*title != id || !id)
             return "wrong-title";
-        if (!text || !address || (address & 3) || address != layout[3] || !layout[4] || layout[4] > length ||
-            uint64_t(address) + layout[4] > 0x100000000ULL ||
+        if (!text || !address || (address & 3) || address != layout[3] || !layout[4] ||
+            layout[4] > length || uint64_t(address) + layout[4] > 0x100000000ULL ||
             Fingerprint(text, layout[4]) != *hash)
             return "changed-executable";
         if (!*n || *n > layout[4])
@@ -153,11 +151,21 @@ public:
         return "ready";
     }
 
-    uint32_t Count() const { return count; }
-    bool Active(const void* space) const { return table && space == table && !rejected; }
-    bool Stale() const { return rejected; }
-    bool HasPack() const { return count != 0; }
-    void Invalidate() { dirty.store(true, std::memory_order_relaxed); }
+    uint32_t Count() const {
+        return count;
+    }
+    bool Active(const void* space) const {
+        return table && space == table && !rejected;
+    }
+    bool Stale() const {
+        return rejected;
+    }
+    bool HasPack() const {
+        return count != 0;
+    }
+    void Invalidate() {
+        dirty.store(true, std::memory_order_relaxed);
+    }
     void Invalidate(uint32_t address, size_t length) {
         if (address < uint64_t(base) + size && (address >= base || length > base - address))
             Invalidate();
@@ -209,8 +217,8 @@ public:
         const auto page = (address - base) >> 12;
         const auto* first = entries + (buckets.empty() ? 0 : buckets[page]);
         const auto* end = entries + (buckets.empty() ? count : buckets[page + 1]);
-        const auto* it = std::lower_bound(first, end, address,
-            [](const Entry& e, uint32_t key) { return e.address < key; });
+        const auto* it = std::lower_bound(
+            first, end, address, [](const Entry& e, uint32_t key) { return e.address < key; });
         slot = {address, it != end && it->address == address ? it->code : nullptr};
         return slot.fn;
     }
@@ -241,19 +249,23 @@ public:
 
     void Report(char* buf, size_t capacity) const {
         std::snprintf(buf, capacity,
-            "AOT27 entries=%u calls=%llu native_ticks=%llu fallback_ticks=%llu misses=%llu svc=%llu unsupported=%llu stale=%u",
-            count, (unsigned long long)calls, (unsigned long long)ticks,
-            (unsigned long long)fallback, (unsigned long long)misses, (unsigned long long)services,
-            (unsigned long long)unsupported, unsigned(rejected));
+                      "AOT27 entries=%u calls=%llu native_ticks=%llu fallback_ticks=%llu "
+                      "misses=%llu svc=%llu unsupported=%llu stale=%u",
+                      count, (unsigned long long)calls, (unsigned long long)ticks,
+                      (unsigned long long)fallback, (unsigned long long)misses,
+                      (unsigned long long)services, (unsigned long long)unsupported,
+                      unsigned(rejected));
     }
 };
 
 inline Session session;
 
 inline std::string LibraryName(uint64_t title, bool indexed) {
-    if (!indexed) return "AZNative.dylib";
+    if (!indexed)
+        return "AZNative.dylib";
     char name[40];
-    std::snprintf(name, sizeof(name), "AZNative-%016llX.dylib", static_cast<unsigned long long>(title));
+    std::snprintf(name, sizeof(name), "AZNative-%016llX.dylib",
+                  static_cast<unsigned long long>(title));
     return name;
 }
 
@@ -283,7 +295,9 @@ inline uintptr_t StackLimit() {
 
 template <typename Memory>
 struct Bridge {
-    static Memory& Mem(Context* ctx) { return *static_cast<Memory*>(ctx->user); }
+    static Memory& Mem(Context* ctx) {
+        return *static_cast<Memory*>(ctx->user);
+    }
     // Mirror the generated ABI's ordinary page fast path for accesses
     // routed through the host. Device, tracked and split accesses must
     // still reach the memory subsystem. Never cache a page across calls.
@@ -303,8 +317,10 @@ struct Bridge {
             ++session.direct_reads;
             return v;
         }
-        if constexpr (sizeof(T) == 1) return Mem(c).Read8(a);
-        if constexpr (sizeof(T) == 2) return Mem(c).Read16(a);
+        if constexpr (sizeof(T) == 1)
+            return Mem(c).Read8(a);
+        if constexpr (sizeof(T) == 2)
+            return Mem(c).Read16(a);
         return Mem(c).Read32(a);
     }
     template <typename T>
@@ -314,13 +330,20 @@ struct Bridge {
             ++session.direct_writes;
             return;
         }
-        if constexpr (sizeof(T) == 1) Mem(c).Write8(a, v);
-        else if constexpr (sizeof(T) == 2) Mem(c).Write16(a, v);
-        else Mem(c).Write32(a, v);
+        if constexpr (sizeof(T) == 1)
+            Mem(c).Write8(a, v);
+        else if constexpr (sizeof(T) == 2)
+            Mem(c).Write16(a, v);
+        else
+            Mem(c).Write32(a, v);
     }
     static inline const Host host{
-        Read<uint8_t>, Read<uint16_t>, Read<uint32_t>,
-        Write<uint8_t>, Write<uint16_t>, Write<uint32_t>,
+        Read<uint8_t>,
+        Read<uint16_t>,
+        Read<uint32_t>,
+        Write<uint8_t>,
+        Write<uint16_t>,
+        Write<uint32_t>,
         [](Context* c, uint32_t address, uint32_t) {
             // Unwind before executing the unsupported instruction. The caller
             // must run a fallback block here, even when this PC has an entry.
@@ -329,7 +352,10 @@ struct Bridge {
             ++session.unsupported;
         },
         [](Context*, uint32_t address) -> Code { return session.Find(address); },
-        [](Context* c, uint32_t number) { c->svc = number; c->exit = EXIT_SVC; },
+        [](Context* c, uint32_t number) {
+            c->svc = number;
+            c->exit = EXIT_SVC;
+        },
     };
 };
 
@@ -378,8 +404,8 @@ Result ExecuteEntry(Code fn, Memory& memory, uint8_t* const* pages, uint32_t* re
 }
 
 template <typename Memory>
-Result Execute(Memory& memory, uint8_t* const* pages, uint32_t* regs, uint32_t& cpsr,
-               uint32_t* vfp, uint32_t& fpscr, uint32_t tls, int32_t budget) {
+Result Execute(Memory& memory, uint8_t* const* pages, uint32_t* regs, uint32_t& cpsr, uint32_t* vfp,
+               uint32_t& fpscr, uint32_t tls, int32_t budget) {
     auto fn = budget > 0 ? session.Probe(pages, regs[15] | ((cpsr >> 5) & 1)) : nullptr;
     return ExecuteEntry(fn, memory, pages, regs, cpsr, vfp, fpscr, tls, budget);
 }

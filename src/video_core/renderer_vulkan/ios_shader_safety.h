@@ -4,10 +4,10 @@
 
 #include <algorithm>
 #include <atomic>
-#include <condition_variable>
-#include <mutex>
 #include <chrono>
+#include <condition_variable>
 #include <cstdint>
+#include <mutex>
 #include <span>
 
 namespace Vulkan::ShaderSafety {
@@ -29,7 +29,9 @@ public:
     DrainBudget(Time start, Clock::duration ordinary)
         : normal{ordinary}, hard{start + std::max(ordinary, Clock::duration(CompileWaitLimit))},
           next{start + ordinary} {}
-    Time Next() const { return next; }
+    Time Next() const {
+        return next;
+    }
     Result OnTimeout(Time now, Time dependency) {
         if (now >= hard) {
             return Result::DrainExpired;
@@ -54,6 +56,7 @@ public:
         }
         return Result::DrainExpired;
     }
+
 private:
     Clock::duration normal;
     Time hard;
@@ -79,16 +82,20 @@ public:
         cv.notify_all();
     }
     template <typename Failed, typename Dependency>
-    Result Wait(std::uint64_t tick, DrainBudget::Clock::duration ordinary,
-                Failed failed, Dependency dependency) {
-        if (failed()) return Result::Failed;
-        if (IsSubmitted(tick)) return Result::Submitted;
+    Result Wait(std::uint64_t tick, DrainBudget::Clock::duration ordinary, Failed failed,
+                Dependency dependency) {
+        if (failed())
+            return Result::Failed;
+        if (IsSubmitted(tick))
+            return Result::Submitted;
         using Clock = DrainBudget::Clock;
         DrainBudget budget{Clock::now(), ordinary};
         std::unique_lock lock{mutex};
         for (;;) {
-            if (failed()) return Result::Failed;
-            if (IsSubmitted(tick)) return Result::Submitted;
+            if (failed())
+                return Result::Failed;
+            if (IsSubmitted(tick))
+                return Result::Submitted;
             const auto now = Clock::now();
             if (now >= budget.Next()) {
                 switch (budget.OnTimeout(now, dependency())) {
@@ -105,6 +112,7 @@ public:
             cv.wait_until(lock, std::min(budget.Next(), now + std::chrono::milliseconds(50)));
         }
     }
+
 private:
     std::atomic<std::uint64_t> last_submitted{0};
     std::mutex mutex;

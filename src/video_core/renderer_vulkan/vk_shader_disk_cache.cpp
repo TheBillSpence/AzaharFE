@@ -5,8 +5,8 @@
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include <algorithm>
 #include <chrono>
-#include <utility>
 #include <thread>
+#include <utility>
 #include "citra_libretro/environment.h"
 #include "citra_libretro/ios_flight_recorder.h"
 #endif
@@ -128,15 +128,16 @@ void ShaderDiskCache::Init(const std::atomic_bool& stop_loading,
     }
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     AZFlight::Mark(AZFlight::CacheRebuiltMask, rebuilt);
-    LOG_INFO(Render_Vulkan,
-             "[rb-perf] azahar disk_cache rebuild_mask={} vs=1 fs=2 gs=4 pl=8 descriptors={} stopped={}",
-             rebuilt, graphics_pipelines.size(), CacheStopRequested(stop_loading));
+    LOG_INFO(
+        Render_Vulkan,
+        "[rb-perf] azahar disk_cache rebuild_mask={} vs=1 fs=2 gs=4 pl=8 descriptors={} stopped={}",
+        rebuilt, graphics_pipelines.size(), CacheStopRequested(stop_loading));
 #endif
 }
 
 std::optional<std::pair<u64, ShaderDiskCache::VertexProgram>>
-ShaderDiskCache::UseProgrammableVertexShader(
-    const Pica::RegsInternal& regs, Pica::ShaderSetup& setup, const VertexLayout& layout) {
+ShaderDiskCache::UseProgrammableVertexShader(const Pica::RegsInternal& regs,
+                                             Pica::ShaderSetup& setup, const VertexLayout& layout) {
 
     PicaVSConfig config{regs, setup};
 
@@ -223,28 +224,29 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFragmentShader(
     if (new_shader) {
         LOG_NEW_OBJECT(Render_Vulkan, "New FS config {:016X}", fs_config_hash);
 
-        QueueShader(parent.shader_workers, shader, [fs_config, user, this, &shader, fs_config_hash]() {
-            std::vector<u32> spirv;
-            const bool use_spirv = parent.profile.vk_use_spirv_generator;
-            if (use_spirv && !fs_config.UsesSpirvIncompatibleConfig()) {
-                spirv = SPIRV::GenerateFragmentShader(fs_config, parent.profile);
-                shader.module = CompileSPV(spirv, parent.instance.GetDevice());
-            } else {
-                const std::string code =
-                    GLSL::GenerateFragmentShader(fs_config, user, parent.profile);
-                spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eFragment);
-                shader.module = CompileSPV(spirv, parent.instance.GetDevice());
-            }
-            shader.MarkDone(static_cast<bool>(shader.module));
+        QueueShader(parent.shader_workers, shader,
+                    [fs_config, user, this, &shader, fs_config_hash]() {
+                        std::vector<u32> spirv;
+                        const bool use_spirv = parent.profile.vk_use_spirv_generator;
+                        if (use_spirv && !fs_config.UsesSpirvIncompatibleConfig()) {
+                            spirv = SPIRV::GenerateFragmentShader(fs_config, parent.profile);
+                            shader.module = CompileSPV(spirv, parent.instance.GetDevice());
+                        } else {
+                            const std::string code =
+                                GLSL::GenerateFragmentShader(fs_config, user, parent.profile);
+                            spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eFragment);
+                            shader.module = CompileSPV(spirv, parent.instance.GetDevice());
+                        }
+                        shader.MarkDone(static_cast<bool>(shader.module));
 
-            if (shader.module && user.IsCacheable()) {
-                // Only cache to disk if the user config is cacheable
-                AppendFSSPIRV(fs_cache, spirv, fs_config_hash);
-                FSConfigEntry entry{.version = FSConfigEntry::EXPECTED_VERSION,
-                                    .fs_config = fs_config};
-                AppendFSConfig(fs_cache, entry, fs_config_hash);
-            }
-        });
+                        if (shader.module && user.IsCacheable()) {
+                            // Only cache to disk if the user config is cacheable
+                            AppendFSSPIRV(fs_cache, spirv, fs_config_hash);
+                            FSConfigEntry entry{.version = FSConfigEntry::EXPECTED_VERSION,
+                                                .fs_config = fs_config};
+                            AppendFSConfig(fs_cache, entry, fs_config_hash);
+                        }
+                    });
     }
 
     return std::make_pair(fs_config_hash, &shader);
@@ -278,26 +280,27 @@ std::optional<std::pair<u64, Shader* const>> ShaderDiskCache::UseFixedGeometrySh
         if (new_shader) {
             LOG_NEW_OBJECT(Render_Vulkan, "New GS config {:016X}", gs_config_hash);
 
-            QueueShader(parent.shader_workers, shader, [gs_config, this, &shader, gs_config_hash]() {
-                ExtraFixedGSConfig extra;
-                extra.use_clip_planes = parent.profile.has_clip_planes;
-                extra.separable_shader = true;
+            QueueShader(
+                parent.shader_workers, shader, [gs_config, this, &shader, gs_config_hash]() {
+                    ExtraFixedGSConfig extra;
+                    extra.use_clip_planes = parent.profile.has_clip_planes;
+                    extra.separable_shader = true;
 
-                const auto code = GLSL::GenerateFixedGeometryShader(gs_config, extra);
-                const auto spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eGeometry);
-                shader.module = CompileSPV(spirv, parent.instance.GetDevice());
-                shader.MarkDone(static_cast<bool>(shader.module));
+                    const auto code = GLSL::GenerateFixedGeometryShader(gs_config, extra);
+                    const auto spirv = CompileGLSL(code, vk::ShaderStageFlagBits::eGeometry);
+                    shader.module = CompileSPV(spirv, parent.instance.GetDevice());
+                    shader.MarkDone(static_cast<bool>(shader.module));
 
-                if (!shader.module) {
-                    return;
-                }
-                AppendGSSPIRV(gs_cache, spirv, gs_config_hash);
-                GSConfigEntry entry{
-                    .version = GSConfigEntry::EXPECTED_VERSION,
-                    .gs_config = gs_config,
-                };
-                AppendGSConfig(gs_cache, entry, gs_config_hash);
-            });
+                    if (!shader.module) {
+                        return;
+                    }
+                    AppendGSSPIRV(gs_cache, spirv, gs_config_hash);
+                    GSConfigEntry entry{
+                        .version = GSConfigEntry::EXPECTED_VERSION,
+                        .gs_config = gs_config,
+                    };
+                    AppendGSConfig(gs_cache, entry, gs_config_hash);
+                });
         }
 
         return std::make_pair(gs_config_hash, &shader);
@@ -391,10 +394,13 @@ void ShaderDiskCache::PrecompileCachedPipelines(
             AZFlight::Mark(AZFlight::WarmReady, completed);
             last_progress = std::chrono::steady_clock::now();
             if (callback)
-                callback(VideoCore::LoadCallbackStage::Build, completed, total, "Pipeline precompile");
+                callback(VideoCore::LoadCallbackStage::Build, completed, total,
+                         "Pipeline precompile");
         } else if (!pending.empty()) {
-            if (std::chrono::steady_clock::now() - last_progress >= ShaderSafety::CompileWaitLimit) {
-                LibRetro::DisplayMessage("SHADER27 pipeline warmup has made no progress for 30 seconds");
+            if (std::chrono::steady_clock::now() - last_progress >=
+                ShaderSafety::CompileWaitLimit) {
+                LibRetro::DisplayMessage(
+                    "SHADER27 pipeline warmup has made no progress for 30 seconds");
                 IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
             }
             // A completion on any other worker can free the next slot.
@@ -472,7 +478,8 @@ ShaderDiskCache::CacheEntry ShaderDiskCache::CacheFile::ReadAt(size_t position) 
 
     res.header = ReadAtHeader(position);
 
-    if (res.header.Valid() && position <= file_size && res.header.entry_size <= file_size - position) {
+    if (res.header.Valid() && position <= file_size &&
+        res.header.entry_size <= file_size - position) {
 
         // We have everything validated, read the data.
         u32 payload_size = res.header.entry_size - headers_size;

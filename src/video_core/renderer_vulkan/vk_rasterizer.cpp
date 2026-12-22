@@ -119,8 +119,8 @@ RasterizerVulkan::RasterizerVulkan(Memory::MemorySystem& memory, Pica::PicaCore&
                     LibRetro::FetchVariable("AzaharChannelReuse", "off") == "on";
     LOG_INFO(Render_Vulkan, "Framebuffer channel reuse enabled={}", channel_reuse);
     // Opt in via the existing split presentation setting.
-    async_frame_dispatch = LibRetro::FetchVariable("AzaharPresentation", "metal_sync") ==
-                           "metal_split";
+    async_frame_dispatch =
+        LibRetro::FetchVariable("AzaharPresentation", "metal_sync") == "metal_split";
     LOG_INFO(Render_Vulkan, "Frame-end asynchronous dispatch: {}", async_frame_dispatch);
 #endif
     vertex_buffers.fill(stream_buffer.Handle());
@@ -218,7 +218,8 @@ void RasterizerVulkan::ConfigureDrawPaths(u64 program_id) {
     }
     runtime.fold_partial = (draw_paths & LibRetro::IOSGame::StreamFeedback) != 0;
     fixed_upload.size = 0;
-    for (auto& entry : index_uploads) entry.size = 0;
+    for (auto& entry : index_uploads)
+        entry.size = 0;
 }
 #endif
 
@@ -669,8 +670,8 @@ bool RasterizerVulkan::SetupIndexArray() {
     const u32 source_bytes = count * (index_u8 ? 1u : 2u);
     const u32 type = index_u8 ? (native_u8 ? 1 : 2) : 3;
     auto& upload = index_uploads[((regs.pipeline.index_array.offset >> 2) ^ count) & 7];
-    const bool reuse = (draw_paths & LibRetro::IOSGame::IndexReuse) &&
-                       source_bytes && source_bytes <= upload.bytes.size();
+    const bool reuse = (draw_paths & LibRetro::IOSGame::IndexReuse) && source_bytes &&
+                       source_bytes <= upload.bytes.size();
     if (reuse) {
         if (IOSDraw::Linear(index_data, !index_u8, count, vertex_info.vs_input_index_min,
                             vertex_info.vs_input_index_max)) {
@@ -735,10 +736,11 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     const DrawCover cover = accelerate ? std::exchange(pending_cover, {}) : DrawCover{};
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     const bool ordinary = draw_paths &&
-        regs.framebuffer.output_merger.fragment_operation_mode ==
-            Pica::FramebufferRegs::FragmentOperationMode::Default &&
-        regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas &&
-        !Settings::values.custom_textures.GetValue() && !Settings::values.dump_textures.GetValue();
+                          regs.framebuffer.output_merger.fragment_operation_mode ==
+                              Pica::FramebufferRegs::FragmentOperationMode::Default &&
+                          regs.texturing.fog_mode != Pica::TexturingRegs::FogMode::Gas &&
+                          !Settings::values.custom_textures.GetValue() &&
+                          !Settings::values.dump_textures.GetValue();
     bool pass_alpha = false;
     if (ordinary && (draw_paths & LibRetro::IOSGame::FoldAlpha) &&
         regs.framebuffer.output_merger.alpha_test.enable) {
@@ -746,7 +748,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         if (result == IOSDraw::Compare::Never) {
             // Alpha discard precedes depth, stencil and color writes.
             ++RewindBoxPerf::counters.rejected_draws;
-            if (!accelerate) vertex_batch.clear();
+            if (!accelerate)
+                vertex_batch.clear();
             return true;
         }
         pass_alpha = result == IOSDraw::Compare::Always &&
@@ -814,8 +817,9 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
         fragment_config.framebuffer.alpha_test_func.Assign(IOSDraw::Compare::Always);
         ++RewindBoxPerf::counters.alpha_elided;
     }
-    const bool prune = ordinary && (draw_paths & LibRetro::IOSGame::PruneStages) &&
-                       regs.texturing.texture0.type == Pica::TexturingRegs::TextureConfig::Texture2D;
+    const bool prune =
+        ordinary && (draw_paths & LibRetro::IOSGame::PruneStages) &&
+        regs.texturing.texture0.type == Pica::TexturingRegs::TextureConfig::Texture2D;
     if (prune) {
         const auto reduced = materials.Apply(fragment_config);
         auto& counters = RewindBoxPerf::counters;
@@ -971,8 +975,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     // area, so only attachments the framebuffer covers exactly and untrimmed passes. Native drivers
     // (the load operation of the render area, Vulkan specification) and Apple's tiled GPUs (tiles
     // of the render target only) need not.
-    const bool whole_images_only = instance.GetDriverID() == vk::DriverId::eMoltenvk &&
-                                   instance.GetVendorID() != 0x106B;
+    const bool whole_images_only =
+        instance.GetDriverID() == vk::DriverId::eMoltenvk && instance.GetVendorID() != 0x106B;
     const auto fits_framebuffer = [&](VideoCore::SurfaceId id) {
         if (!id) {
             return true;
@@ -1004,8 +1008,7 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 pass_cover.depth = true;
             } else if (depth_everywhere && cover.flat && cover.depth >= 0.0f &&
                        cover.depth <= 1.0f &&
-                       raster.depthmap_enable !=
-                           Pica::RasterizerRegs::DepthBuffering::WBuffering &&
+                       raster.depthmap_enable != Pica::RasterizerRegs::DepthBuffering::WBuffering &&
                        Pica::Shader::FramebufferConfig::IsIdentityDepthMap(raster)) {
                 pass_cover.depth_clear = true;
                 pass_cover.depth_value = cover.depth;
@@ -1022,17 +1025,15 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
             // blending with these factors instead of disabling it.
             using BlendFactor = Pica::FramebufferRegs::BlendFactor;
             using BlendEquation = Pica::FramebufferRegs::BlendEquation;
-            const bool keeps_source =
-                blending.color_blend_eq == BlendEquation::Add &&
-                blending.alpha_blend_eq == BlendEquation::Add &&
-                blending.src_color_blend_factor == BlendFactor::One &&
-                blending.src_alpha_blend_factor == BlendFactor::One &&
-                blending.dst_color_blend_factor == BlendFactor::Zero &&
-                blending.dst_alpha_blend_factor == BlendFactor::Zero;
-            const bool unblended =
-                blending.blend_enable
-                    ? keeps_source
-                    : blending.logic_op == Pica::FramebufferRegs::LogicOp::Copy;
+            const bool keeps_source = blending.color_blend_eq == BlendEquation::Add &&
+                                      blending.alpha_blend_eq == BlendEquation::Add &&
+                                      blending.src_color_blend_factor == BlendFactor::One &&
+                                      blending.src_alpha_blend_factor == BlendFactor::One &&
+                                      blending.dst_color_blend_factor == BlendFactor::Zero &&
+                                      blending.dst_alpha_blend_factor == BlendFactor::Zero;
+            const bool unblended = blending.blend_enable
+                                       ? keeps_source
+                                       : blending.logic_op == Pica::FramebufferRegs::LogicOp::Copy;
             // Every covered pixel gets the colour only if the depth test cannot fail.
             const bool depth_passes =
                 !framebuffer->depth_id || !ds.depth_test_enable ||
@@ -1097,7 +1098,8 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
     bool succeeded = true;
     if (accelerate) {
         // The pass may already rely on this draw's attachment writes.
-        succeeded = AccelerateDrawBatchInternal(is_indexed, stencil_plan.writes || pass_cover.Any());
+        succeeded =
+            AccelerateDrawBatchInternal(is_indexed, stencil_plan.writes || pass_cover.Any());
     } else {
         if (pipeline_cache.BindPipeline(pipeline_info, true) != PipelineCache::BindResult::Ready) {
 #ifdef IOS
@@ -1147,17 +1149,20 @@ bool RasterizerVulkan::Draw(bool accelerate, bool is_indexed) {
                 using Equation = Pica::FramebufferRegs::BlendEquation;
                 const auto& b = pipeline_info.state.blending;
                 if (b.blend_enable && !b.rgb_blend_emulation && b.color_blend_eq == Equation::Add &&
-                    b.src_color_blend_factor == Factor::Zero && b.dst_color_blend_factor == Factor::One)
+                    b.src_color_blend_factor == Factor::Zero &&
+                    b.dst_color_blend_factor == Factor::One)
                     writes &= ~7u;
-                if (b.blend_enable && !b.alpha_blend_emulation && b.alpha_blend_eq == Equation::Add &&
-                    b.src_alpha_blend_factor == Factor::Zero && b.dst_alpha_blend_factor == Factor::One)
+                if (b.blend_enable && !b.alpha_blend_emulation &&
+                    b.alpha_blend_eq == Equation::Add && b.src_alpha_blend_factor == Factor::Zero &&
+                    b.dst_alpha_blend_factor == Factor::One)
                     writes &= ~8u;
                 if (updated.pixel_format == VideoCore::PixelFormat::RGB565 &&
                     instance.GetTraits(VideoCore::PixelFormat::RGB565).native ==
                         vk::Format::eR5G6B5UnormPack16)
                     writes &= 7;
             }
-            updated.feedback_snapshot.AfterDraw(before, updated.ModificationTick(), scissor, writes);
+            updated.feedback_snapshot.AfterDraw(before, updated.ModificationTick(), scissor,
+                                                writes);
         }
     }
 #endif
@@ -1230,24 +1235,22 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
             case TextureType::ShadowCube: {
                 const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_CUBE_ID);
                 if (instance.IsNullDescriptorSupported()) {
-                    texture_writes.Add(texture_index, 0, vk::ImageView{},
-                                       null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0, vk::ImageView{}, null_sampler.Handle());
                 } else {
                     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_CUBE_ID);
-                    texture_writes.Add(texture_index, 0,
-                                       null_surface.ImageView(), null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0, null_surface.ImageView(),
+                                       null_sampler.Handle());
                 }
                 break;
             }
             default: {
                 const Sampler& null_sampler = res_cache.GetSampler(VideoCore::NULL_SURFACE_ID);
                 if (instance.IsNullDescriptorSupported()) {
-                    texture_writes.Add(texture_index, 0, vk::ImageView{},
-                                       null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0, vk::ImageView{}, null_sampler.Handle());
                 } else {
                     Surface& null_surface = res_cache.GetSurface(VideoCore::NULL_SURFACE_ID);
-                    texture_writes.Add(texture_index, 0,
-                                       null_surface.ImageView(), null_sampler.Handle());
+                    texture_writes.Add(texture_index, 0, null_surface.ImageView(),
+                                       null_sampler.Handle());
                 }
                 break;
             }
@@ -1262,8 +1265,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
                 Surface& surface = res_cache.GetTextureSurface(texture);
                 Sampler& sampler = res_cache.GetSampler(texture.config);
                 surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
-                texture_writes.Add(texture_index, 0, surface.StorageView(),
-                                   sampler.Handle());
+                texture_writes.Add(texture_index, 0, surface.StorageView(), sampler.Handle());
                 // After StorageView(): it can give the surface new images (EnsureShaderStorage).
                 NoteBound(surface);
                 continue;
@@ -1294,9 +1296,10 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
             // Even fallback draws must repair damage deferred by previous draws.
             reads = 15;
             // A sustained feedback stream can change channel use between adjacent draws.
-            if (((draw_paths & LibRetro::IOSGame::StreamFeedback) || runtime.channel_gate.Probing()) &&
-                !blend_destination_required &&
-                !Settings::values.custom_textures.GetValue() && !Settings::values.dump_textures.GetValue()) {
+            if (((draw_paths & LibRetro::IOSGame::StreamFeedback) ||
+                 runtime.channel_gate.Probing()) &&
+                !blend_destination_required && !Settings::values.custom_textures.GetValue() &&
+                !Settings::values.dump_textures.GetValue()) {
                 reads = FeedbackReads(regs, texture_index,
                                       pipeline_info.GetFinalColorWriteMask(instance));
             }
@@ -1307,7 +1310,8 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         stream = (draw_paths & LibRetro::IOSGame::StreamFeedback) != 0;
 #endif
         const vk::ImageView texture_view = is_feedback_loop
-            ? surface.CopyImageView(std::nullopt, reads, stream) : surface.ImageView();
+                                               ? surface.CopyImageView(std::nullopt, reads, stream)
+                                               : surface.ImageView();
         texture_writes.Add(texture_index, 0, texture_view, sampler.Handle());
 #if defined(IOS) && defined(HAVE_LIBRETRO)
         if (is_feedback_loop) {
@@ -1322,9 +1326,8 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
 #endif
     }
 
-    if (!blend_destination_required &&
-        (pipeline_info.state.blending.rgb_blend_emulation ||
-         pipeline_info.state.blending.alpha_blend_emulation)) {
+    if (!blend_destination_required && (pipeline_info.state.blending.rgb_blend_emulation ||
+                                        pipeline_info.state.blending.alpha_blend_emulation)) {
         RewindBoxPerf::counters.fb_blend_elided++;
     }
     if (blend_destination_required && framebuffer->color_id) {
@@ -1333,8 +1336,7 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         // The min/max emulation shader uses texelFetch(tex_color,
         // ivec2(gl_FragCoord.xy), 0), never arbitrary texture coordinates.
         // Restrict only this destination-color snapshot, not guest texture feedback.
-        const bool region_eligible = framebuffer->Samples() == 1 &&
-                                     framebuffer->color_level == 0;
+        const bool region_eligible = framebuffer->Samples() == 1 && framebuffer->color_level == 0;
         RewindBoxPerf::counters.fb_blend_requests++;
         vk::ImageView blend_view{};
 #if defined(IOS) && defined(HAVE_LIBRETRO)
@@ -1344,8 +1346,8 @@ void RasterizerVulkan::SyncTextureUnits(const Framebuffer* framebuffer,
         }
 #endif
         if (!blend_view) {
-            blend_view = color_surface.CopyImageView(
-                region_eligible ? std::optional{scissor} : std::nullopt);
+            blend_view = color_surface.CopyImageView(region_eligible ? std::optional{scissor}
+                                                                     : std::nullopt);
         }
         texture_writes.Add(3, 0, blend_view, null_sampler.Handle());
         NoteBound(color_surface);
@@ -1426,8 +1428,7 @@ void RasterizerVulkan::BindShadowCube(const Pica::TexturingRegs::FullTextureConf
         const VideoCore::SurfaceId surface_id = res_cache.GetTextureSurface(info);
         Surface& surface = res_cache.GetSurface(surface_id);
         surface.flags |= VideoCore::SurfaceFlagBits::ShadowSource;
-        texture_writes.Add(0, binding, surface.StorageView(),
-                           sampler.Handle());
+        texture_writes.Add(0, binding, surface.StorageView(), sampler.Handle());
         NoteBound(surface); // after StorageView(), see SyncTextureUnits
     }
 }

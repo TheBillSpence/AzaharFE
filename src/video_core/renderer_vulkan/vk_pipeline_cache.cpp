@@ -14,8 +14,8 @@
 #include "common/settings.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
 #include "citra_libretro/environment.h"
-#include "citra_libretro/ios_game_profile.h"
 #include "citra_libretro/ios_flight_recorder.h"
+#include "citra_libretro/ios_game_profile.h"
 #endif
 #include "core/core.h"
 #include "core/loader/loader.h"
@@ -110,12 +110,15 @@ static unsigned CompilerThreads(bool pipeline) {
     const unsigned normal = std::max(std::thread::hardware_concurrency(), 2U) / 2;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     const auto cap = LibRetro::FetchVariable("AzaharCompilerLimit", "0");
-    const auto budget = LibRetro::IOSGame::Budget(
-        normal, cap == "1" ? 1u : cap == "2" ? 2u : 0u,
-        LibRetro::FetchVariable("AzaharPipelineBias", "off") == "on");
+    const auto budget =
+        LibRetro::IOSGame::Budget(normal,
+                                  cap == "1"   ? 1u
+                                  : cap == "2" ? 2u
+                                               : 0u,
+                                  LibRetro::FetchVariable("AzaharPipelineBias", "off") == "on");
     if (pipeline) {
-        LOG_INFO(Render_Vulkan, "[rb-perf] compiler pipelines={} shaders={}",
-                 budget.pipelines, budget.shaders);
+        LOG_INFO(Render_Vulkan, "[rb-perf] compiler pipelines={} shaders={}", budget.pipelines,
+                 budget.shaders);
     }
     return pipeline ? budget.pipelines : budget.shaders;
 #else
@@ -127,8 +130,7 @@ static unsigned CompilerThreads(bool pipeline) {
 PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
                              RenderManager& renderpass_cache_, DescriptorUpdateQueue& update_queue_)
     : instance{instance_}, scheduler{scheduler_}, renderpass_cache{renderpass_cache_},
-      update_queue{update_queue_},
-      num_worker_threads{CompilerThreads(true)},
+      update_queue{update_queue_}, num_worker_threads{CompilerThreads(true)},
       pipeline_workers{num_worker_threads, "Pipeline workers"},
       shader_workers{CompilerThreads(false), "Shader workers"},
       descriptor_heaps{
@@ -158,10 +160,9 @@ PipelineCache::PipelineCache(const Instance& instance_, Scheduler& scheduler_,
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     // Specialization can be enabled without reducing arithmetic precision.
     // Half RGB requires an independent opt-in and negotiated Float16 support.
-    profile.vk_fragment_half = instance.IsShaderFloat16Supported() &&
-                               !profile.vk_disable_spirv_optimizer &&
-                               profile.vk_use_spirv_generator &&
-                               LibRetro::FetchVariable("AzaharHalfRGB", "off") == "on";
+    profile.vk_fragment_half =
+        instance.IsShaderFloat16Supported() && !profile.vk_disable_spirv_optimizer &&
+        profile.vk_use_spirv_generator && LibRetro::FetchVariable("AzaharHalfRGB", "off") == "on";
     LOG_INFO(Render_Vulkan, "Experimental FP16 TEV RGB arithmetic: {}",
              static_cast<bool>(profile.vk_fragment_half));
 #endif
@@ -645,7 +646,8 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                       current_blending = current_info.state.blending,
                       blending = info.state.blending,
                       current_write_mask = current_info.GetFinalColorWriteMask(instance),
-                      write_mask = info.GetFinalColorWriteMask(instance)](vk::CommandBuffer cmdbuf) {
+                      write_mask =
+                          info.GetFinalColorWriteMask(instance)](vk::CommandBuffer cmdbuf) {
         if (pipeline_dirty) {
             if (!pipeline->IsDone()) {
                 const u64 wait_start = RewindBoxPerf::NowNs();
@@ -658,8 +660,8 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                 scheduler.SetWorkerDependency(deadline);
 #endif
                 const bool done = deadline == std::chrono::steady_clock::time_point{}
-                    ? pipeline->WaitDoneFor(ShaderSafety::CompileWaitLimit)
-                    : pipeline->WaitDoneUntil(deadline);
+                                      ? pipeline->WaitDoneFor(ShaderSafety::CompileWaitLimit)
+                                      : pipeline->WaitDoneUntil(deadline);
                 if (!done) {
                     IOSGPU::FailAndPark(IOSGPU::Failure::ShaderWait);
                 }
@@ -779,7 +781,6 @@ PipelineCache::BindResult PipelineCache::BindPipeline(PipelineInfo& info, bool w
                                        PicaToVK::CompareFunc(depth_stencil.stencil_compare_op));
             }
         }
-
 
         if (instance.IsVertexInputDynamicStateSupported() &&
             (std::memcmp(&vertex_layout, &current_vertex_layout, sizeof(VertexLayout)) != 0 ||
@@ -901,9 +902,9 @@ void PipelineCache::QueryBlendEmulation(const Pica::RegsInternal& regs, bool& rg
     rgb_emulation = framebuffer_config.requested_rgb_blend.RequiresMinMaxEmulation();
     alpha_emulation = framebuffer_config.requested_alpha_blend.RequiresMinMaxEmulation();
     destination_required = (rgb_emulation || alpha_emulation) &&
-        (profile.vk_disable_spirv_optimizer ||
-         framebuffer_config.requested_rgb_blend.NeedsDestinationColor() ||
-         framebuffer_config.requested_alpha_blend.NeedsDestinationColor());
+                           (profile.vk_disable_spirv_optimizer ||
+                            framebuffer_config.requested_rgb_blend.NeedsDestinationColor() ||
+                            framebuffer_config.requested_alpha_blend.NeedsDestinationColor());
 }
 
 bool PipelineCache::IsCacheValid(std::span<const u8> data) const {

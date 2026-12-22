@@ -8,7 +8,15 @@ namespace NativeMetal {
 constexpr unsigned Slots = 4;
 constexpr unsigned None = Slots;
 enum Failure : unsigned {
-    Ok, NoExport, NoPipeline, InvalidPack, NoTexture, BadDevice, Drawable, Command, NoQueue,
+    Ok,
+    NoExport,
+    NoPipeline,
+    InvalidPack,
+    NoTexture,
+    BadDevice,
+    Drawable,
+    Command,
+    NoQueue,
 };
 
 // The emulation thread is the sole producer. Leave at least one slot free
@@ -16,13 +24,13 @@ enum Failure : unsigned {
 constexpr unsigned Next(unsigned start, unsigned mask, unsigned count) {
     for (unsigned i = 0; i < count; ++i) {
         const unsigned slot = (start + i) % count;
-        if (!(mask & (1u << slot))) return slot;
+        if (!(mask & (1u << slot)))
+            return slot;
     }
     return None;
 }
 constexpr bool CanPin(unsigned slot, unsigned mask, unsigned count) {
-    return slot < count && !(mask & (1u << slot)) &&
-           Next(0, mask | (1u << slot), count) != None;
+    return slot < count && !(mask & (1u << slot)) && Next(0, mask | (1u << slot), count) != None;
 }
 struct Frame {
     void* texture{};
@@ -44,13 +52,14 @@ struct Pacer {
             return false;
         }
         credit += delta >= step * 2 - 500'000 ? step : delta - step;
-        if (credit < step) return false;
+        if (credit < step)
+            return false;
         credit -= step;
         return true;
     }
 };
 unsigned Open(void* layer);
 void Close();
-Failure Render(const Frame& frame, const Frame* previous, bool& extra,
-               unsigned& width, unsigned& height);
+Failure Render(const Frame& frame, const Frame* previous, bool& extra, unsigned& width,
+               unsigned& height);
 } // namespace NativeMetal

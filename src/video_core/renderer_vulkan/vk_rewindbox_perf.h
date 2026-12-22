@@ -7,8 +7,8 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
-#include <ctime>
 #include <cstdlib>
+#include <ctime>
 #include "common/common_types.h"
 #ifdef IOS
 #include "citra_libretro/ios_perf_profile.h"
@@ -32,34 +32,35 @@ struct Counters {
     u64 reuse_transfers{};
     u64 reuse_pixels{};
     u64 material_draws{}, material_hits{}, removed_stages{}, lights_elided{};
-    u64 alpha_elided{}, rejected_draws{}, fixed_hits{}, index_hits{}, linear_draws{}, draw_bytes_saved{};
-    u64 passes{};       ///< render passes begun (draws, blits, conversions)
-    u64 folded{};       ///< deferred clears a render pass took as its load operation
-    u64 flushed{};      ///< deferred clears recorded as separate clear commands
-    u64 partial{};      ///< clears of part of an image (a render pass of their own)
-    u64 kept{};         ///< draws that kept the other attachment of the open render pass
-    u64 uploads{};      ///< texture uploads from guest memory
-    u64 upload_bytes{}; ///< bytes of those uploads
-    u64 downloads{};    ///< surfaces read back to guest memory
-    u64 copies{};       ///< image copies
-    u64 blits{};        ///< image blits recorded as vkCmdBlitImage (scaling, conversions)
-    u64 transfers{};    ///< display transfers asked by the game (one per screen and eye)
-    u64 fills{};        ///< memory fills asked by the game (clears of its buffers)
-    u64 submits{};      ///< queue submissions
-    u64 finishes{};     ///< waits of the CPU for the GPU (Scheduler::Finish)
-    u64 finish_ns{};    ///< time of those waits
-    u64 sync_ns{};      ///< time in the frontend's wait_sync_index (GetRenderFrame)
-    u64 present_ns{};   ///< time in the frontend's video refresh (PresentWindow::Present)
-    u64 deferred{};     ///< whole-image clears held back (RenderManager::DeferClear)
-    u64 replaced{};     ///< held clears replaced by a later clear of the same image
-    u64 touched{};      ///< held clears recorded before a transfer of their own image
-    u64 held{};         ///< transfers recorded while clears of other images kept waiting
-    u64 missed{};       ///< held clears of an attachment whose render pass could not take them
-    u64 created{};      ///< surfaces whose images were allocated (Surface constructor)
+    u64 alpha_elided{}, rejected_draws{}, fixed_hits{}, index_hits{}, linear_draws{},
+        draw_bytes_saved{};
+    u64 passes{};        ///< render passes begun (draws, blits, conversions)
+    u64 folded{};        ///< deferred clears a render pass took as its load operation
+    u64 flushed{};       ///< deferred clears recorded as separate clear commands
+    u64 partial{};       ///< clears of part of an image (a render pass of their own)
+    u64 kept{};          ///< draws that kept the other attachment of the open render pass
+    u64 uploads{};       ///< texture uploads from guest memory
+    u64 upload_bytes{};  ///< bytes of those uploads
+    u64 downloads{};     ///< surfaces read back to guest memory
+    u64 copies{};        ///< image copies
+    u64 blits{};         ///< image blits recorded as vkCmdBlitImage (scaling, conversions)
+    u64 transfers{};     ///< display transfers asked by the game (one per screen and eye)
+    u64 fills{};         ///< memory fills asked by the game (clears of its buffers)
+    u64 submits{};       ///< queue submissions
+    u64 finishes{};      ///< waits of the CPU for the GPU (Scheduler::Finish)
+    u64 finish_ns{};     ///< time of those waits
+    u64 sync_ns{};       ///< time in the frontend's wait_sync_index (GetRenderFrame)
+    u64 present_ns{};    ///< time in the frontend's video refresh (PresentWindow::Present)
+    u64 deferred{};      ///< whole-image clears held back (RenderManager::DeferClear)
+    u64 replaced{};      ///< held clears replaced by a later clear of the same image
+    u64 touched{};       ///< held clears recorded before a transfer of their own image
+    u64 held{};          ///< transfers recorded while clears of other images kept waiting
+    u64 missed{};        ///< held clears of an attachment whose render pass could not take them
+    u64 created{};       ///< surfaces whose images were allocated (Surface constructor)
     u64 created_bytes{}; ///< estimated bytes of those images (all handles)
-    u64 retained{};     ///< render targets kept registered across a memory fill of all of them
-    u64 migrated{};     ///< surfaces given storage usage after their creation (shadows)
-    u64 fb_copies{};    ///< render target snapshots for a feedback loop or blending
+    u64 retained{};      ///< render targets kept registered across a memory fill of all of them
+    u64 migrated{};      ///< surfaces given storage usage after their creation (shadows)
+    u64 fb_copies{};     ///< render target snapshots for a feedback loop or blending
     u64 fb_general{}, fb_split{}, fb_split_pixels{};
     u64 fb_guest_reused{}; ///< guest snapshots used without a transfer
     u64 channel_requests{};
@@ -69,21 +70,21 @@ struct Counters {
     u64 channel_control_pixels{};
     u64 channel_actual_pixels{};
     u64 fb_texture_requests{}; ///< guest texture feedback snapshots requested
-    u64 fb_shared_blend{}; ///< blend snapshots reused from the last texture unit
-    u64 unused_textures{}; ///< enabled 2D units not read by the fragment shader
-    u64 uniform_wait_calls{}; ///< uniform subset of stream waits
+    u64 fb_shared_blend{};     ///< blend snapshots reused from the last texture unit
+    u64 unused_textures{};     ///< enabled 2D units not read by the fragment shader
+    u64 uniform_wait_calls{};  ///< uniform subset of stream waits
     u64 uniform_wait_ns{};
-    u64 stream_wait_calls{}; ///< stream-ring overlap requests not already completed
-    u64 stream_wait_ns{}; ///< inclusive scheduler wait time for stream-ring reuse
+    u64 stream_wait_calls{};  ///< stream-ring overlap requests not already completed
+    u64 stream_wait_ns{};     ///< inclusive scheduler wait time for stream-ring reuse
     u64 stream_wait_cached{}; ///< overlap requests already known completed
     u64 backpressure_calls{}; ///< outstanding-submission limit checks requiring a wait
-    u64 backpressure_ns{}; ///< inclusive submission gate and completion wait time
-    u64 fb_blend_requests{}; ///< requested destination-color snapshots for min/max blending
-    u64 fb_blend_elided{}; ///< min/max draws with no destination dependency
-    u64 fb_partial_copies{}; ///< actual snapshots using less than a full target
-    u64 fb_copy_pixels{}; ///< copied texels (all levels)
-    u64 fb_full_pixels{}; ///< equivalent full-copy texels for comparison
-    u64 worker_ns{};    ///< time the emulation thread waited for the Vulkan worker (TickFrame)
+    u64 backpressure_ns{};    ///< inclusive submission gate and completion wait time
+    u64 fb_blend_requests{};  ///< requested destination-color snapshots for min/max blending
+    u64 fb_blend_elided{};    ///< min/max draws with no destination dependency
+    u64 fb_partial_copies{};  ///< actual snapshots using less than a full target
+    u64 fb_copy_pixels{};     ///< copied texels (all levels)
+    u64 fb_full_pixels{};     ///< equivalent full-copy texels for comparison
+    u64 worker_ns{}; ///< time the emulation thread waited for the Vulkan worker (TickFrame)
     // Fifth series (29 November 2026).
     u64 rp_blits{};   ///< same-size color blits of a whole image drawn without loading it
     u64 propagated{}; ///< transfers of a held whole-image clear, held as the destination's clear
@@ -111,28 +112,28 @@ struct Counters {
     u64 split_upload{};  ///< open passes ended by a texture upload
     u64 split_surface{}; ///< open passes ended by the creation of a surface
     u64 split_other{};   ///< open passes ended by a clear, copy, blit, download or feedback copy
-    u64 stencil_virtual{};      ///< passes clearing a stencil plane of one value instead of loading it
-    u64 stencil_dropped{};      ///< of those, passes that did not store it
+    u64 stencil_virtual{}; ///< passes clearing a stencil plane of one value instead of loading it
+    u64 stencil_dropped{}; ///< of those, passes that did not store it
     u64 stencil_materialized{}; ///< such planes written into their image before a read
     u64 stencil_splits{};       ///< passes ended because a draw wrote a stencil they did not store
-    u64 trimmed{};      ///< passes begun on the extent their draws reached before (not the whole area)
-    u64 trim_pixels{};  ///< render-area pixels those passes did not load nor store
-    u64 trim_splits{};  ///< trimmed passes ended because a draw reached beyond the extent
-    u64 hoisted_copies{}; ///< independent color copies moved before the open render pass
+    u64 trimmed{}; ///< passes begun on the extent their draws reached before (not the whole area)
+    u64 trim_pixels{};          ///< render-area pixels those passes did not load nor store
+    u64 trim_splits{};          ///< trimmed passes ended because a draw reached beyond the extent
+    u64 hoisted_copies{};       ///< independent color copies moved before the open render pass
     u64 aliased_eye_resolves{}; ///< duplicate top-screen framebuffer lookups avoided
-    u64 hoisted_uploads{}; ///< uploads during a pass recorded in its prologue (pass kept open)
-    u64 hoisted_inits{};   ///< new surfaces during a pass initialised in its prologue
-    u64 held_chunks{};     ///< full command chunks held back while a prologue was open
-    u64 desc_reused{};     ///< draws binding again the last descriptor set of a heap (no writes)
-    u64 lod_free{};        ///< 2D texture units of draws sampled at a constant LOD (one level)
-    u64 xfer_drawn{};      ///< copies/blits ending a pass while reading one of its attachments
-    u64 xfer_other{};      ///< copies/blits ending a pass while reading another surface
+    u64 hoisted_uploads{};      ///< uploads during a pass recorded in its prologue (pass kept open)
+    u64 hoisted_inits{};        ///< new surfaces during a pass initialised in its prologue
+    u64 held_chunks{};          ///< full command chunks held back while a prologue was open
+    u64 desc_reused{}; ///< draws binding again the last descriptor set of a heap (no writes)
+    u64 lod_free{};    ///< 2D texture units of draws sampled at a constant LOD (one level)
+    u64 xfer_drawn{};  ///< copies/blits ending a pass while reading one of its attachments
+    u64 xfer_other{};  ///< copies/blits ending a pass while reading another surface
     // Eighth series (1 December 2026).
-    u64 scissor_excl{}; ///< draws whose PICA scissor keeps the outside of its box (shader discard)
-    u64 cover_color{};  ///< passes begun without loading colour: their first draw replaces it all
-    u64 cover_depth{};  ///< passes begun without loading depth (not loaded, or cleared to it)
+    u64 scissor_excl{};  ///< draws whose PICA scissor keeps the outside of its box (shader discard)
+    u64 cover_color{};   ///< passes begun without loading colour: their first draw replaces it all
+    u64 cover_depth{};   ///< passes begun without loading depth (not loaded, or cleared to it)
     u64 cover_stencil{}; ///< passes begun clearing the stencil to the value their first draw writes
-    u64 cover_pixels{}; ///< render-area pixels of those passes
+    u64 cover_pixels{};  ///< render-area pixels of those passes
 };
 
 inline Counters counters;

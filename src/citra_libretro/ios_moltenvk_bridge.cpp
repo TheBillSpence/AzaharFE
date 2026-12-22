@@ -77,7 +77,7 @@ std::atomic<unsigned> accepted_presentations{0};
 struct PresentStats {
     std::atomic<unsigned> busy{}, no_slot{}, requested{}, retries{}, exhausted{}, scheduled{};
     AZPresentStats Take() {
-        return {busy.exchange(0), no_slot.exchange(0), requested.exchange(0),
+        return {busy.exchange(0),    no_slot.exchange(0),   requested.exchange(0),
                 retries.exchange(0), exhausted.exchange(0), scheduled.exchange(0)};
     }
 } present_stats;
@@ -195,13 +195,16 @@ struct Compositor {
         if (failed.compare_exchange_strong(empty, reason))
             Log(AZFlight::CompositeFallback, reason);
     }
-    void Drop() { Log(AZFlight::CompositeDropped, ++dropped); }
+    void Drop() {
+        Log(AZFlight::CompositeDropped, ++dropped);
+    }
 
     void Work() {
         std::unique_lock lock{mutex};
         while (true) {
             cv.wait(lock, [&] { return ready || stop; });
-            if (!ready && stop) return;
+            if (!ready && stop)
+                return;
             const unsigned slot = queue[head];
             head = (head + 1) % NativeMetal::Slots;
             --ready;
@@ -209,8 +212,8 @@ struct Compositor {
             lock.unlock();
             Log(AZFlight::CompositeStage, 2);
             const auto before = AZFlight::ClockNs();
-            if (vkWaitForFences(state.device, 1, &state.present_slots[slot].fence,
-                                VK_TRUE, GPU::WaitNanoseconds) != VK_SUCCESS) {
+            if (vkWaitForFences(state.device, 1, &state.present_slots[slot].fence, VK_TRUE,
+                                GPU::WaitNanoseconds) != VK_SUCCESS) {
                 GPU::FailAndPark(GPU::Failure::FenceWait);
             }
             const auto start = AZFlight::ClockNs();
@@ -230,7 +233,8 @@ struct Compositor {
                 Log(AZFlight::CompositeDrawUs, cost);
                 peak = std::max<uint64_t>(peak, cost);
                 Log(AZFlight::CompositePeakUs, peak);
-                if (added) Log(AZFlight::CompositeExtra, ++extra);
+                if (added)
+                    Log(AZFlight::CompositeExtra, ++extra);
                 if (result == NativeMetal::Ok) {
                     width.store(w);
                     height.store(h);
@@ -240,15 +244,18 @@ struct Compositor {
                     accepted_presentations.fetch_add(1, std::memory_order_release);
                 } else {
                     Drop();
-                    if (result != NativeMetal::Drawable || ++timeouts >= 3) Fail(result);
+                    if (result != NativeMetal::Drawable || ++timeouts >= 3)
+                        Fail(result);
                 }
             } else {
                 Drop();
             }
             lock.lock();
-            if (history != NativeMetal::None) held &= ~(1u << history);
+            if (history != NativeMetal::None)
+                held &= ~(1u << history);
             history = keep ? slot : NativeMetal::None;
-            if (!keep) held &= ~(1u << slot);
+            if (!keep)
+                held &= ~(1u << slot);
             --pending;
             Log(AZFlight::CompositeLeases, held);
             Log(AZFlight::CompositeStage, pending ? 1 : 0);
@@ -257,7 +264,8 @@ struct Compositor {
     }
 
     void Start() {
-        if (!mode || !state.surface || !state.split_present || !state.async_present) return;
+        if (!mode || !state.surface || !state.split_present || !state.async_present)
+            return;
         Log(AZFlight::CompositeMode, mode);
         export_metal = reinterpret_cast<PFN_vkExportMetalObjectsEXT>(
             vkGetDeviceProcAddr(state.device, "vkExportMetalObjectsEXT"));
@@ -283,9 +291,11 @@ struct Compositor {
     }
 
     bool Drain(bool close) {
-        if (!worker.joinable()) return true;
+        if (!worker.joinable())
+            return true;
         std::unique_lock lock{mutex};
-        if (!cv.wait_for(lock, GPU::WaitLimit, [&] { return !pending; })) return false;
+        if (!cv.wait_for(lock, GPU::WaitLimit, [&] { return !pending; }))
+            return false;
         history = NativeMetal::None;
         held = 0;
         pacer = {};
@@ -301,7 +311,8 @@ struct Compositor {
         return true;
     }
     void Shutdown() {
-        if (!Drain(true)) GPU::FailAndPark(GPU::Failure::WorkerDrain);
+        if (!Drain(true))
+            GPU::FailAndPark(GPU::Failure::WorkerDrain);
         stop = false;
         mode = head = ready = source = timeouts = 0;
         count = 2;
@@ -313,7 +324,8 @@ struct Compositor {
         export_metal = nullptr;
     }
     unsigned Choose(unsigned start) {
-        if (!worker.joinable()) return start;
+        if (!worker.joinable())
+            return start;
         std::lock_guard lock{mutex};
         return NativeMetal::Next(start, held, count);
     }
@@ -334,7 +346,8 @@ struct Compositor {
 
     // -1 selects the existing split presenter for this and later frames.
     int Try(unsigned w, unsigned h, const float* rects, unsigned n) {
-        if (!worker.joinable()) return -1;
+        if (!worker.joinable())
+            return -1;
         const auto& cpu = Core::AOT::session;
         // Exported screen images are independent of the CPU backend. A
         // rejected live AOT image still disables its experimental presentation.
@@ -362,17 +375,20 @@ struct Compositor {
                 std::copy_n(rects, n * 8, frame.rect.begin());
                 lock.lock();
                 held |= 1u << source;
-                if (!pending++) Log(AZFlight::CompositeStage, 1);
+                if (!pending++)
+                    Log(AZFlight::CompositeStage, 1);
                 Log(AZFlight::CompositeLeases, held);
                 lock.unlock();
                 ++present_stats.scheduled;
-                azahar_ios_vk_schedule_present(present_scheduler,
+                azahar_ios_vk_schedule_present(
+                    present_scheduler,
                     [](void* p, void*, unsigned i) { static_cast<Compositor*>(p)->Submitted(i); },
                     this, nullptr, source);
                 return 1;
             }
         }
-        if (!Drain(true)) GPU::FailAndPark(GPU::Failure::WorkerDrain);
+        if (!Drain(true))
+            GPU::FailAndPark(GPU::Failure::WorkerDrain);
         return -1;
     }
 } compositor;
@@ -650,9 +666,10 @@ void AsyncPresentLoop() {
                         break;
                     }
                     lock.lock();
-                    const bool cancel = state.async_cv.wait_for(
-                        lock, std::chrono::milliseconds(delay), [] {
-                            return state.async_stop || presentation_suspended.load(std::memory_order_acquire);
+                    const bool cancel =
+                        state.async_cv.wait_for(lock, std::chrono::milliseconds(delay), [] {
+                            return state.async_stop ||
+                                   presentation_suspended.load(std::memory_order_acquire);
                         });
                     lock.unlock();
                     if (cancel)
@@ -981,7 +998,8 @@ extern "C" void azahar_ios_vk_set_async_present(bool enabled) {
 
 #if defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
 extern "C" void azahar_ios_vk_native_mode(unsigned mode) {
-    if (!state.device) compositor.mode = mode <= 2 ? mode : 0;
+    if (!state.device)
+        compositor.mode = mode <= 2 ? mode : 0;
 }
 
 extern "C" unsigned azahar_ios_vk_output_count() {
@@ -989,7 +1007,8 @@ extern "C" unsigned azahar_ios_vk_output_count() {
 }
 
 extern "C" void azahar_ios_vk_drain_compositor() {
-    if (!compositor.Drain(false)) GPU::FailAndPark(GPU::Failure::WorkerDrain);
+    if (!compositor.Drain(false))
+        GPU::FailAndPark(GPU::Failure::WorkerDrain);
 }
 #endif
 
@@ -1006,9 +1025,11 @@ extern "C" void azahar_ios_vk_set_presentation_suspended(bool suspended) {
 #if defined(__APPLE__)
     // Safe even while a driver call is blocked. Do not lock or touch Vulkan here.
     presentation_suspended.store(suspended, std::memory_order_release);
-    if (suspended) state.async_cv.notify_all();
+    if (suspended)
+        state.async_cv.notify_all();
 #ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
-    if (suspended) compositor.epoch.fetch_add(1);
+    if (suspended)
+        compositor.epoch.fetch_add(1);
 #endif
 #else
     (void)suspended;
@@ -1182,8 +1203,8 @@ extern "C" void azahar_ios_vk_begin_present(void* opaque_scheduler) {
              LibRetro::DeferReadback(state.presentation_queue == state.queue, state.async_phase));
     }
     present_scheduler = opaque_scheduler;
-    defer_render_flush = defer_present && !state.split_present &&
-                         azahar_ios_vk_can_combine(present_scheduler);
+    defer_render_flush =
+        defer_present && !state.split_present && azahar_ios_vk_can_combine(present_scheduler);
     if (!defer_render_flush) {
         azahar_ios_vk_flush_render(present_scheduler);
     }
@@ -1317,7 +1338,8 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
         return -1;
 #ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
     const auto native = compositor.Try(drawable_width, drawable_height, rectangles, count);
-    if (native >= 0) return native;
+    if (native >= 0)
+        return native;
 #endif
     Context::PresentSlot* slot = nullptr;
     uint32_t index = 0;
@@ -1494,7 +1516,8 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
             std::lock_guard lock{state.async_mutex};
             // Admission is serialized by the existing phase ownership. The
             // prior callback has finished before another slot can be ready.
-            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalCombined, 0);
+            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalCombined,
+                          0);
             AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalDirect, 0);
             state.async_phase = AsyncPhase::SubmitQueued;
             ++present_stats.scheduled;
@@ -1505,7 +1528,8 @@ extern "C" int azahar_ios_vk_present_frame(unsigned width, unsigned height, unsi
             // the acquired drawable blit. The slot fence covers both batches.
             defer_render_flush = false;
             async_submit_stage.store(7, std::memory_order_relaxed);
-            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalCombined, 1);
+            AZFlight::Put(flight_record.load(std::memory_order_relaxed), AZFlight::MetalCombined,
+                          1);
             azahar_ios_vk_schedule_combined(
                 present_scheduler, slot->command, slot->acquired, ready, slot->fence,
                 [](void* current, void* following, bool success) {
@@ -1630,8 +1654,10 @@ extern "C" void azahar_ios_vk_present_extent(unsigned* width, unsigned* height) 
 #if defined(__APPLE__)
 #ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
     if (compositor.worker.joinable()) {
-        if (width) *width = compositor.width.load();
-        if (height) *height = compositor.height.load();
+        if (width)
+            *width = compositor.width.load();
+        if (height)
+            *height = compositor.height.load();
         return;
     }
 #endif
@@ -1672,7 +1698,8 @@ extern "C" bool azahar_ios_vk_drain_readback() {
     presentation_suspended.store(true, std::memory_order_release);
     present_stage.store(20, std::memory_order_relaxed);
 #ifdef AZAHAR_IOS_MOLTENVK_BRIDGE
-    if (!compositor.Drain(false)) return false;
+    if (!compositor.Drain(false))
+        return false;
 #endif
     if (!StopAsyncWorker())
         return false;

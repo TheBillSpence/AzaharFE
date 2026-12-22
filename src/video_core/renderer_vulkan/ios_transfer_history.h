@@ -11,7 +11,9 @@ struct ReuseGate {
     static constexpr unsigned Window = 128, Cooldown = 512;
     unsigned misses{}, remaining{};
 
-    bool Probing() const { return !remaining; }
+    bool Probing() const {
+        return !remaining;
+    }
     void Record(bool saved) {
         if (remaining) {
             --remaining;

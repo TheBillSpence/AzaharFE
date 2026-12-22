@@ -38,7 +38,8 @@ public:
         const auto& om = regs.output_merger;
         const auto& p = om.alpha_blending;
         const bool enabled = om.alphablend_enable != 0;
-        const Key key{enabled, static_cast<u32>(om.logic_op.Value()),
+        const Key key{enabled,
+                      static_cast<u32>(om.logic_op.Value()),
                       static_cast<u32>(p.blend_equation_rgb.Value()),
                       static_cast<u32>(p.blend_equation_a.Value()),
                       static_cast<u32>(p.factor_source_rgb.Value()),
@@ -65,7 +66,8 @@ public:
             try {
                 program = Compile(key);
             } catch (const std::bad_alloc&) {
-                LibRetro::DisplayMessage("SUPER27 output merger allocation failed; using reference");
+                LibRetro::DisplayMessage(
+                    "SUPER27 output merger allocation failed; using reference");
             }
             it = programs.emplace(key, std::move(program)).first;
         }
@@ -79,8 +81,8 @@ public:
 
 private:
     static Color Unpack(u32 value) {
-        return {static_cast<u8>(value), static_cast<u8>(value >> 8),
-                static_cast<u8>(value >> 16), static_cast<u8>(value >> 24)};
+        return {static_cast<u8>(value), static_cast<u8>(value >> 8), static_cast<u8>(value >> 16),
+                static_cast<u8>(value >> 24)};
     }
 
     static Color Reference(const Key& key, Color src, Color dst, Color constant) {
@@ -94,9 +96,9 @@ private:
                 if (f == Factor::SourceAlphaSaturate) {
                     return c == 3 ? 255 : std::min<u8>(src.a(), 255 - dst.a());
                 }
-                const auto& color = n <= 3 || (n >= 6 && n <= 7) ? src
+                const auto& color = n <= 3 || (n >= 6 && n <= 7)   ? src
                                     : n <= 5 || (n >= 8 && n <= 9) ? dst
-                                                                    : constant;
+                                                                   : constant;
                 const u8 value = color[(n >= 6 && n <= 9) || n >= 12 ? 3 : c];
                 return n & 1 ? 255 - value : value;
             };
@@ -123,8 +125,8 @@ private:
     Program Compile(const Key& key) {
         using namespace oaknut;
         using namespace oaknut::util;
-        if (key[0] && (key[2] > 4 || key[3] > 4 || key[4] > 14 || key[5] > 14 ||
-                       key[6] > 14 || key[7] > 14)) {
+        if (key[0] && (key[2] > 4 || key[3] > 4 || key[4] > 14 || key[5] > 14 || key[6] > 14 ||
+                       key[7] > 14)) {
             return {};
         }
         std::vector<u32> code;
@@ -132,22 +134,61 @@ private:
         // W0/W1/W2 = source/destination/blend constant, W3 = result.
         if (!key[0]) {
             switch (static_cast<Logic>(key[1])) {
-            case Logic::Clear: out.MOV(W3, WZR); break;
-            case Logic::And: out.AND(W3, W0, W1); break;
-            case Logic::AndReverse: out.MVN(W8, W1); out.AND(W3, W0, W8); break;
-            case Logic::Copy: out.MOV(W3, W0); break;
-            case Logic::Set: out.MVN(W3, WZR); break;
-            case Logic::CopyInverted: out.MVN(W3, W0); break;
-            case Logic::NoOp: out.MOV(W3, W1); break;
-            case Logic::Invert: out.MVN(W3, W1); break;
-            case Logic::Nand: out.AND(W3, W0, W1); out.MVN(W3, W3); break;
-            case Logic::Or: out.ORR(W3, W0, W1); break;
-            case Logic::Nor: out.ORR(W3, W0, W1); out.MVN(W3, W3); break;
-            case Logic::Xor: out.EOR(W3, W0, W1); break;
-            case Logic::Equiv: out.EOR(W3, W0, W1); out.MVN(W3, W3); break;
-            case Logic::AndInverted: out.MVN(W8, W0); out.AND(W3, W8, W1); break;
-            case Logic::OrReverse: out.MVN(W8, W1); out.ORR(W3, W0, W8); break;
-            case Logic::OrInverted: out.MVN(W8, W0); out.ORR(W3, W8, W1); break;
+            case Logic::Clear:
+                out.MOV(W3, WZR);
+                break;
+            case Logic::And:
+                out.AND(W3, W0, W1);
+                break;
+            case Logic::AndReverse:
+                out.MVN(W8, W1);
+                out.AND(W3, W0, W8);
+                break;
+            case Logic::Copy:
+                out.MOV(W3, W0);
+                break;
+            case Logic::Set:
+                out.MVN(W3, WZR);
+                break;
+            case Logic::CopyInverted:
+                out.MVN(W3, W0);
+                break;
+            case Logic::NoOp:
+                out.MOV(W3, W1);
+                break;
+            case Logic::Invert:
+                out.MVN(W3, W1);
+                break;
+            case Logic::Nand:
+                out.AND(W3, W0, W1);
+                out.MVN(W3, W3);
+                break;
+            case Logic::Or:
+                out.ORR(W3, W0, W1);
+                break;
+            case Logic::Nor:
+                out.ORR(W3, W0, W1);
+                out.MVN(W3, W3);
+                break;
+            case Logic::Xor:
+                out.EOR(W3, W0, W1);
+                break;
+            case Logic::Equiv:
+                out.EOR(W3, W0, W1);
+                out.MVN(W3, W3);
+                break;
+            case Logic::AndInverted:
+                out.MVN(W8, W0);
+                out.AND(W3, W8, W1);
+                break;
+            case Logic::OrReverse:
+                out.MVN(W8, W1);
+                out.ORR(W3, W0, W8);
+                break;
+            case Logic::OrInverted:
+                out.MVN(W8, W0);
+                out.ORR(W3, W8, W1);
+                break;
             }
             u32 mask = 0;
             for (unsigned c = 0; c < 4; ++c) {
@@ -179,9 +220,9 @@ private:
                         out.CSEL(dst, dst, W8, Cond::LE);
                     }
                 } else {
-                    const auto reg = n <= 3 || (n >= 6 && n <= 7) ? W0
+                    const auto reg = n <= 3 || (n >= 6 && n <= 7)   ? W0
                                      : n <= 5 || (n >= 8 && n <= 9) ? W1
-                                                                     : W2;
+                                                                    : W2;
                     out.UBFX(dst, reg, ((n >= 6 && n <= 9) || n >= 12 ? 3 : c) * 8, 8);
                     if (n & 1) {
                         out.SUB(dst, W9, dst);
@@ -199,9 +240,15 @@ private:
                     out.MUL(W4, W4, W6);
                     out.MUL(W5, W5, W7);
                     switch (static_cast<Equation>(key[c == 3 ? 3 : 2])) {
-                    case Equation::Add: out.ADD(W4, W4, W5); break;
-                    case Equation::Subtract: out.SUB(W4, W4, W5); break;
-                    case Equation::ReverseSubtract: out.SUB(W4, W5, W4); break;
+                    case Equation::Add:
+                        out.ADD(W4, W4, W5);
+                        break;
+                    case Equation::Subtract:
+                        out.SUB(W4, W4, W5);
+                        break;
+                    case Equation::ReverseSubtract:
+                        out.SUB(W4, W5, W4);
+                        break;
                     case Equation::Min:
                         out.CMP(W4, W5);
                         out.CSEL(W4, W4, W5, Cond::LE);
@@ -252,7 +299,8 @@ private:
             const u32 expected =
                 IOSFragmentJit::Pack(Reference(key, Unpack(src), Unpack(dst), Unpack(constant)));
             if (program.run(src, dst, constant) != expected) {
-                LibRetro::DisplayMessage("SUPER27 output merger validation failed; using reference");
+                LibRetro::DisplayMessage(
+                    "SUPER27 output merger validation failed; using reference");
                 return {};
             }
         }

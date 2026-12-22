@@ -20,12 +20,15 @@ class CommandPlans {
         unsigned writes{};
 
         bool Matches(const Word* list, unsigned available) const {
-            if (!count || words > available || headers[0] != list[1]) return false;
+            if (!count || words > available || headers[0] != list[1])
+                return false;
             Word diff = 0;
             if (writes == count) {
-                for (unsigned i = 0; i < count; ++i) diff |= list[2 * i + 1] ^ headers[i];
+                for (unsigned i = 0; i < count; ++i)
+                    diff |= list[2 * i + 1] ^ headers[i];
             } else {
-                for (unsigned i = 0; i < count; ++i) diff |= list[offsets[i] + 1] ^ headers[i];
+                for (unsigned i = 0; i < count; ++i)
+                    diff |= list[offsets[i] + 1] ^ headers[i];
             }
             return diff == 0;
         }
@@ -43,10 +46,12 @@ public:
     template <class Ordinary, class Write>
     Result Run(const Word* list, unsigned available, const std::array<Word, 16>& masks,
                Ordinary ordinary, Write write) {
-        if (available < 4) return {};
+        if (available < 4)
+            return {};
         // Admit on the second occurrence. A changing command stream should
         // neither displace useful plans nor pay for repeated compilation.
-        if (!ordinary(list[1] & 65535)) return {};
+        if (!ordinary(list[1] & 65535))
+            return {};
         const Word second = (list[1] & 0x0ff00000) ? 0 : list[3];
         const auto tag = (std::uint64_t{list[1]} << 32) | second;
         const auto slot = ((list[1] * 0x9e3779b9u) ^ (second * 0x85ebca6bu)) >> 25;
@@ -63,10 +68,13 @@ public:
                 const unsigned id = header & 65535;
                 const unsigned extra = (header >> 20) & 255;
                 const unsigned size = 2 + extra + (extra & 1);
-                if (size > available - plan.words || (extra && !(header >> 31))) break;
+                if (size > available - plan.words || (extra && !(header >> 31)))
+                    break;
                 unsigned j = 0;
-                while (j <= extra && ordinary(id + j)) ++j;
-                if (j <= extra) break;
+                while (j <= extra && ordinary(id + j))
+                    ++j;
+                if (j <= extra)
+                    break;
                 plan.headers[plan.count] = header;
                 plan.expanded[plan.count] = masks[(header >> 16) & 15];
                 plan.offsets[plan.count++] = static_cast<unsigned short>(plan.words);

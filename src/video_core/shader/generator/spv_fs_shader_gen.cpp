@@ -1495,12 +1495,12 @@ Id FragmentModule::AppendColorCombiner(Pica::TexturingRegs::TevStageConfig::Oper
             return full(OpFma(half_rgb_id, half(color_results_1), half(color_results_2),
                               half(color_results_3)));
         case Operation::AddThenMultiply:
-            return full(OpFMul(half_rgb_id,
-                               OpFMin(half_rgb_id,
-                                      OpFAdd(half_rgb_id, half(color_results_1),
-                                             half(color_results_2)),
-                                      half(one_vec)),
-                               half(color_results_3)));
+            return full(
+                OpFMul(half_rgb_id,
+                       OpFMin(half_rgb_id,
+                              OpFAdd(half_rgb_id, half(color_results_1), half(color_results_2)),
+                              half(one_vec)),
+                       half(color_results_3)));
         default:
             break;
         }

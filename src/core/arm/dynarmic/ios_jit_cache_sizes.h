@@ -23,7 +23,7 @@ constexpr std::size_t IOSJitCacheSize(std::string_view mode) {
 }
 
 constexpr std::size_t IOSJitCoreCacheSize(std::string_view mode, bool mapped, unsigned core,
-                                         bool compact = false) {
+                                          bool compact = false) {
     constexpr std::size_t MiB = 1024 * 1024;
     if (compact && mapped && IOSJitHyper(mode))
         return (core == 0 ? 64 : 16) * MiB;

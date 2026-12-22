@@ -930,10 +930,9 @@ void FragmentModule::WriteBlending() {
     // the same min/max expression with a zero destination term. No sampler or
     // snapshot is needed. Keep other profiles and unknown cases unchanged.
     const bool source_only = profile.is_vulkan && !profile.vk_disable_spirv_optimizer &&
-        !config.framebuffer.requested_rgb_blend.NeedsDestinationColor() &&
-        !config.framebuffer.requested_alpha_blend.NeedsDestinationColor();
-    out += source_only ? "vec4 dest_color = vec4(0.0);\n"
-                       : "vec4 dest_color = destFactor;\n";
+                             !config.framebuffer.requested_rgb_blend.NeedsDestinationColor() &&
+                             !config.framebuffer.requested_alpha_blend.NeedsDestinationColor();
+    out += source_only ? "vec4 dest_color = vec4(0.0);\n" : "vec4 dest_color = destFactor;\n";
     const auto get_factor = [&](BlendFactor factor) -> std::string {
         switch (factor) {
         case BlendFactor::Zero:
@@ -1273,12 +1272,13 @@ void FragmentModule::DefineExtensions() {
             use_fragment_shader_barycentric = false;
         }
     }
-    const bool source_only_blend = profile.is_vulkan && !profile.vk_disable_spirv_optimizer &&
+    const bool source_only_blend =
+        profile.is_vulkan && !profile.vk_disable_spirv_optimizer &&
         !config.framebuffer.requested_rgb_blend.NeedsDestinationColor() &&
         !config.framebuffer.requested_alpha_blend.NeedsDestinationColor();
-    if (!source_only_blend &&
-        (config.framebuffer.requested_rgb_blend.RequiresMinMaxEmulation() ||
-         config.framebuffer.requested_alpha_blend.RequiresMinMaxEmulation())) [[unlikely]] {
+    if (!source_only_blend && (config.framebuffer.requested_rgb_blend.RequiresMinMaxEmulation() ||
+                               config.framebuffer.requested_alpha_blend.RequiresMinMaxEmulation()))
+        [[unlikely]] {
         if (profile.has_gl_ext_framebuffer_fetch) {
             out += "#extension GL_EXT_shader_framebuffer_fetch : enable\n";
             out += "#define destFactor color\n";

@@ -50,8 +50,8 @@ inline u32 FeedbackReads(const Pica::RegsInternal& regs, u32 unit, u32 writes) {
             return factor == Factor::SourceAlpha || factor == Factor::OneMinusSourceAlpha ||
                    factor >= Factor::SourceAlphaSaturate;
         };
-        if ((writes & rgb) && (uses_alpha(blend.factor_source_rgb) ||
-                               uses_alpha(blend.factor_dest_rgb))) {
+        if ((writes & rgb) &&
+            (uses_alpha(blend.factor_source_rgb) || uses_alpha(blend.factor_dest_rgb))) {
             needed.back() |= alpha;
         }
     }

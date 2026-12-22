@@ -439,10 +439,11 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         regs.rasterizer.scissor_test.mode == RasterizerRegs::ScissorMode::Exclude;
     const bool w_buffer =
         regs.rasterizer.depthmap_enable == RasterizerRegs::DepthBuffering::WBuffering;
-    const bool needs_tc0_w = !optimize_rasterization ||
-                             ((sample_mask & 1) && textures[0].enabled && textures[0].config.address != 0 &&
-                              textures[0].config.type != TexturingRegs::TextureConfig::Texture2D &&
-                              textures[0].config.type != TexturingRegs::TextureConfig::Disabled);
+    const bool needs_tc0_w =
+        !optimize_rasterization ||
+        ((sample_mask & 1) && textures[0].enabled && textures[0].config.address != 0 &&
+         textures[0].config.type != TexturingRegs::TextureConfig::Texture2D &&
+         textures[0].config.type != TexturingRegs::TextureConfig::Disabled);
     const auto& output_merger = regs.framebuffer.output_merger;
     const bool color_write = regs.framebuffer.framebuffer.allow_color_write != 0;
     const auto& framebuffer = regs.framebuffer.framebuffer;
@@ -514,9 +515,8 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
         std::array<Common::Vec4<u8>, 4> vector_colors{};
         u16 vector_start = 0;
         bool vector_valid = false;
-        const bool vector_candidate =
-            needs_primary && incremental && !early_depth && !exclude_scissor && !w_buffer &&
-            optimize_rasterization;
+        const bool vector_candidate = needs_primary && incremental && !early_depth &&
+                                      !exclude_scissor && !w_buffer && optimize_rasterization;
 #endif
         for (u16 x = first_x; x < end_x;
              x += 0x10, ew0 += e0.step, ew1 += e1.step, ew2 += e2.step) {
@@ -723,7 +723,8 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
             // Sample bound texture units.
             const f24 tc0_w = needs_tc0_w ? get_interpolated_attribute(v0.tc0_w, v1.tc0_w, v2.tc0_w)
                                           : f24::Zero();
-            const auto texture_color = TextureColor(uv, textures, tc0_w, prepared_textures, sample_mask);
+            const auto texture_color =
+                TextureColor(uv, textures, tc0_w, prepared_textures, sample_mask);
 
             Common::Vec4<u8> primary_fragment_color = {0, 0, 0, 0};
             Common::Vec4<u8> secondary_fragment_color = {0, 0, 0, 0};
@@ -788,7 +789,7 @@ void RasterizerSoftware::ProcessTriangle(const Vertex& v0, const Vertex& v1, con
 #if defined(IOS) && defined(AZAHAR_SUPER_EXPERIMENTAL) && defined(__aarch64__)
                 const auto result =
                     native_output ? IOSOutputJit::Run(*native_output, combiner_output,
-                                                     fb.GetPixel(x >> 4, y >> 4), blend_constant)
+                                                      fb.GetPixel(x >> 4, y >> 4), blend_constant)
                                   : PixelColor(x, y, combiner_output);
 #else
                 const auto result = PixelColor(x, y, combiner_output);

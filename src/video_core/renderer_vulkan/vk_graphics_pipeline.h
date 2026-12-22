@@ -15,8 +15,8 @@
 #include "video_core/pica/regs_pipeline.h"
 #include "video_core/pica/regs_rasterizer.h"
 #include "video_core/rasterizer_cache/pixel_format.h"
-#include "video_core/renderer_vulkan/vk_common.h"
 #include "video_core/renderer_vulkan/vk_async_handle.h"
+#include "video_core/renderer_vulkan/vk_common.h"
 
 #define LAYOUT_HASH static_cast<u64>(sizeof(T)), static_cast<u64>(alignof(T))
 #define FIELD_HASH(x) static_cast<u64>(offsetof(T, x)), static_cast<u64>(sizeof(x))
@@ -323,7 +323,9 @@ public:
     bool Build(bool fail_on_compile_required = false);
 #ifdef IOS
     // Assigned by the producer before queueing the build, immutable thereafter.
-    std::chrono::steady_clock::time_point BuildDeadline() const { return build_deadline; }
+    std::chrono::steady_clock::time_point BuildDeadline() const {
+        return build_deadline;
+    }
 #endif
 
     [[nodiscard]] vk::Pipeline Handle() const noexcept {

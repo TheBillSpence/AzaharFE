@@ -646,7 +646,8 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
     // the normal byte path to preserve cached, watched and unmapped semantics.
     if constexpr (read_size > 1) {
         if ((vaddr & CITRA_PAGE_MASK) > CITRA_PAGE_SIZE - read_size) [[unlikely]] {
-            if (IsLumaRegister(vaddr) || IsLumaRegister(vaddr + static_cast<VAddr>(read_size - 1))) {
+            if (IsLumaRegister(vaddr) ||
+                IsLumaRegister(vaddr + static_cast<VAddr>(read_size - 1))) {
                 UnmappedAccess<ReadType>(vaddr, 0, true);
                 return T{};
             }
@@ -656,7 +657,8 @@ T MemorySystem::Read(const std::shared_ptr<PageTable>& page_table, const VAddr v
                 const VAddr addr = vaddr + static_cast<VAddr>(i);
                 if constexpr (is_optional) {
                     auto byte = Read<std::optional<u8>>(page_table, addr);
-                    if (!byte) return std::nullopt;
+                    if (!byte)
+                        return std::nullopt;
                     bytes[i] = *byte;
                 } else {
                     bytes[i] = Read<u8>(page_table, addr);
@@ -763,7 +765,8 @@ void MemorySystem::Write(const std::shared_ptr<PageTable>& page_table, const VAd
                          const T data) {
     if constexpr (sizeof(T) > 1) {
         if ((vaddr & CITRA_PAGE_MASK) > CITRA_PAGE_SIZE - sizeof(T)) [[unlikely]] {
-            if (IsLumaRegister(vaddr) || IsLumaRegister(vaddr + static_cast<VAddr>(sizeof(T) - 1))) {
+            if (IsLumaRegister(vaddr) ||
+                IsLumaRegister(vaddr + static_cast<VAddr>(sizeof(T) - 1))) {
                 UnmappedAccess<T>(vaddr, data, false);
                 return;
             }

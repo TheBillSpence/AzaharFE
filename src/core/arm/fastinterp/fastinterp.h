@@ -4,8 +4,8 @@
 
 #pragma once
 
-#include <memory>
 #include <atomic>
+#include <memory>
 #include "core/arm/arm_interface.h"
 #include "core/arm/fastinterp/fastinterp_cache.h"
 #include "core/arm/fastinterp/fastinterp_types.h"

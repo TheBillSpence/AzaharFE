@@ -31,9 +31,8 @@ RenderManager::~RenderManager() {
 }
 
 void RenderManager::BeginRendering(const Framebuffer* framebuffer,
-                                   Common::Rectangle<u32> render_rect,
-                                   const StencilPlan& stencil, Common::Rectangle<u32> draw_rect,
-                                   const PassCover& cover) {
+                                   Common::Rectangle<u32> render_rect, const StencilPlan& stencil,
+                                   Common::Rectangle<u32> draw_rect, const PassCover& cover) {
     // RewindBox (tiled GPUs): the render area is the rectangle of the targets, the whole
     // framebuffer when they fill it, instead of the draw rectangle (which stays the scissor of
     // each draw). A draw with another viewport into the same targets then continues the open
@@ -161,9 +160,8 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
             // A virtual stencil plane keeps its own clear (BeginRenderingVirtualStencil).
             const bool clear_stencil = depth_format == VideoCore::PixelFormat::D24S8 &&
                                        cover.stencil_clear && !stencil.virtual_plane;
-            cover_mode = (drop_color ? 1u : 0u) | (drop_depth ? 2u : 0u) |
-                         (clear_depth ? 4u : 0u) | (clear_stencil ? 8u : 0u) |
-                         (clear_color ? 16u : 0u);
+            cover_mode = (drop_color ? 1u : 0u) | (drop_depth ? 2u : 0u) | (clear_depth ? 4u : 0u) |
+                         (clear_stencil ? 8u : 0u) | (clear_color ? 16u : 0u);
             if (clear_color) {
                 cover_clears[0].color = vk::ClearColorValue{cover.color_value};
             }
@@ -189,20 +187,20 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
     if (cover_mode) {
         RewindBoxPerf::counters.passes++;
         const u32 clear_count = (cover_mode & (4u | 8u | 16u)) ? (images[0] ? 2u : 1u) : 0u;
-        scheduler.Record([render_pass = GetRenderpassCover(
-                              framebuffer->Format(VideoCore::SurfaceType::Color),
-                              framebuffer->Format(VideoCore::SurfaceType::Depth), cover_mode),
-                          begin_fb, begin_area, clears = cover_clears,
-                          clear_count](vk::CommandBuffer cmdbuf) {
-            const vk::RenderPassBeginInfo renderpass_begin_info = {
-                .renderPass = render_pass,
-                .framebuffer = begin_fb,
-                .renderArea = begin_area,
-                .clearValueCount = clear_count,
-                .pClearValues = clears.data(),
-            };
-            cmdbuf.beginRenderPass(renderpass_begin_info, vk::SubpassContents::eInline);
-        });
+        scheduler.Record(
+            [render_pass =
+                 GetRenderpassCover(framebuffer->Format(VideoCore::SurfaceType::Color),
+                                    framebuffer->Format(VideoCore::SurfaceType::Depth), cover_mode),
+             begin_fb, begin_area, clears = cover_clears, clear_count](vk::CommandBuffer cmdbuf) {
+                const vk::RenderPassBeginInfo renderpass_begin_info = {
+                    .renderPass = render_pass,
+                    .framebuffer = begin_fb,
+                    .renderArea = begin_area,
+                    .clearValueCount = clear_count,
+                    .pClearValues = clears.data(),
+                };
+                cmdbuf.beginRenderPass(renderpass_begin_info, vk::SubpassContents::eInline);
+            });
         // Later draws continue it as the framebuffer's own render pass.
         pass = new_pass;
         return;
@@ -212,17 +210,17 @@ void RenderManager::BeginRendering(const Framebuffer* framebuffer,
         return;
     }
     RewindBoxPerf::counters.passes++;
-    scheduler.Record([render_pass = new_pass.render_pass, begin_fb,
-                      begin_area](vk::CommandBuffer cmdbuf) {
-        const vk::RenderPassBeginInfo renderpass_begin_info = {
-            .renderPass = render_pass,
-            .framebuffer = begin_fb,
-            .renderArea = begin_area,
-            .clearValueCount = 0,
-            .pClearValues = nullptr,
-        };
-        cmdbuf.beginRenderPass(renderpass_begin_info, vk::SubpassContents::eInline);
-    });
+    scheduler.Record(
+        [render_pass = new_pass.render_pass, begin_fb, begin_area](vk::CommandBuffer cmdbuf) {
+            const vk::RenderPassBeginInfo renderpass_begin_info = {
+                .renderPass = render_pass,
+                .framebuffer = begin_fb,
+                .renderArea = begin_area,
+                .clearValueCount = 0,
+                .pClearValues = nullptr,
+            };
+            cmdbuf.beginRenderPass(renderpass_begin_info, vk::SubpassContents::eInline);
+        });
     // Later draws continue it as the framebuffer's own render pass, within the trimmed extent.
     pass = new_pass;
 }
@@ -235,13 +233,13 @@ void RenderManager::BeginRenderingVirtualStencil(
     // stencil bit), the same clear of the plane and the same store.
     cover_mode &= 1u | 2u | 4u | 16u;
     const vk::RenderPass render_pass =
-        cover_mode ? GetRenderpassCover(framebuffer->Format(VideoCore::SurfaceType::Color),
+        cover_mode
+            ? GetRenderpassCover(framebuffer->Format(VideoCore::SurfaceType::Color),
+                                 framebuffer->Format(VideoCore::SurfaceType::DepthStencil),
+                                 cover_mode | 8u | (stencil.store ? 0u : 32u))
+            : GetRenderpassStencilClear(framebuffer->Format(VideoCore::SurfaceType::Color),
                                         framebuffer->Format(VideoCore::SurfaceType::DepthStencil),
-                                        cover_mode | 8u | (stencil.store ? 0u : 32u))
-                   : GetRenderpassStencilClear(
-                         framebuffer->Format(VideoCore::SurfaceType::Color),
-                         framebuffer->Format(VideoCore::SurfaceType::DepthStencil), 0,
-                         stencil.store);
+                                        0, stencil.store);
     std::array<vk::ClearValue, 2> clears = cover_clears;
     const u32 ds_index = images[0] ? 1 : 0;
     clears[ds_index].depthStencil = vk::ClearDepthStencilValue{
@@ -299,22 +297,25 @@ bool RenderManager::BeginRenderingWithClears(const Framebuffer* framebuffer,
         if (!images[i]) {
             continue;
         }
-        const auto it = std::find_if(deferred_clears.begin(), deferred_clears.end(),
-                                     [&](const DeferredClear& clear) {
-                                         return (!clear.partial_command || !stencil.virtual_plane) &&
-                                                clear.image == images[i] &&
-                                                clear.aspect == aspects[i] &&
-                                                clear.width == width && clear.height == height;
-                                     });
+        const auto it = std::find_if(
+            deferred_clears.begin(), deferred_clears.end(), [&](const DeferredClear& clear) {
+                return (!clear.partial_command || !stencil.virtual_plane) &&
+                       clear.image == images[i] && clear.aspect == aspects[i] &&
+                       clear.width == width && clear.height == height;
+            });
         if (it != deferred_clears.end()) {
             const bool is_color = i == 0;
             if (it->partial_command) {
                 // Load the original attachment, preserving every pixel outside this rect.
                 partial[num_partial] = vk::ClearAttachment{
-                    .aspectMask = it->aspect, .colorAttachment = 0, .clearValue = it->value,
+                    .aspectMask = it->aspect,
+                    .colorAttachment = 0,
+                    .clearValue = it->value,
                 };
                 rects[num_partial++] = vk::ClearRect{
-                    .rect = it->rect, .baseArrayLayer = 0, .layerCount = 1,
+                    .rect = it->rect,
+                    .baseArrayLayer = 0,
+                    .layerCount = 1,
                 };
             } else {
                 clear_mask |= 1u << i;
@@ -432,14 +433,16 @@ bool RenderManager::BeginRenderingWithClears(const Framebuffer* framebuffer,
 }
 
 const DeferredClear* RenderManager::FindDeferredClear(vk::Image image) const noexcept {
-    const auto it = std::find_if(deferred_clears.begin(), deferred_clears.end(),
-                                 [image](const DeferredClear& clear) { return clear.image == image; });
+    const auto it =
+        std::find_if(deferred_clears.begin(), deferred_clears.end(),
+                     [image](const DeferredClear& clear) { return clear.image == image; });
     return it != deferred_clears.end() ? &*it : nullptr;
 }
 
 bool RenderManager::DiscardDeferredClear(vk::Image image) {
-    const auto it = std::find_if(deferred_clears.begin(), deferred_clears.end(),
-                                 [image](const DeferredClear& clear) { return clear.image == image; });
+    const auto it =
+        std::find_if(deferred_clears.begin(), deferred_clears.end(),
+                     [image](const DeferredClear& clear) { return clear.image == image; });
     if (it == deferred_clears.end()) {
         return false;
     }
@@ -473,9 +476,8 @@ void RenderManager::DeferClear(const DeferredClear& clear) {
 void RenderManager::RecordDeferredClear(const DeferredClear& clear) {
     if (clear.partial_command) {
         ++RewindBoxPerf::counters.partial;
-        scheduler.RecordIndependent([command = clear.partial_command](vk::CommandBuffer cmdbuf) {
-            command(cmdbuf);
-        });
+        scheduler.RecordIndependent(
+            [command = clear.partial_command](vk::CommandBuffer cmdbuf) { command(cmdbuf); });
         return;
     }
     // As TextureRuntime::ClearTexture recorded it before. No render pass is open while clears
@@ -747,8 +749,7 @@ vk::RenderPass RenderManager::GetRenderpassWithClears(VideoCore::PixelFormat col
             ? NumDepthFormats
             : (static_cast<u32>(depth - VideoCore::PixelFormat::NumColorFormat));
 
-    ASSERT_MSG(color_index <= NumColorFormats && depth_index <= NumDepthFormats &&
-                   clear_mask < 4,
+    ASSERT_MSG(color_index <= NumColorFormats && depth_index <= NumDepthFormats && clear_mask < 4,
                "Invalid color index {}, depth_index {} and/or clear mask {}", color_index,
                depth_index, clear_mask);
 
@@ -821,8 +822,7 @@ vk::RenderPass RenderManager::GetRenderpassCover(VideoCore::PixelFormat color,
             (mode & 1)    ? vk::AttachmentLoadOp::eDontCare
             : (mode & 16) ? vk::AttachmentLoadOp::eClear
                           : vk::AttachmentLoadOp::eLoad,
-            depth_load_op,
-            (mode & 8) ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
+            depth_load_op, (mode & 8) ? vk::AttachmentLoadOp::eClear : vk::AttachmentLoadOp::eLoad,
             (mode & 32) ? vk::AttachmentStoreOp::eDontCare : vk::AttachmentStoreOp::eStore);
     }
     return *renderpass;

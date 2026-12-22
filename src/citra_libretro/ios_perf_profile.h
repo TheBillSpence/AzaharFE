@@ -56,7 +56,8 @@ inline thread_local unsigned pica_wait_depth = 0;
 
 inline std::uint64_t ThreadCpuNs() {
     timespec ts{};
-    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0)
+        return 0;
     return static_cast<std::uint64_t>(ts.tv_sec) * 1'000'000'000ULL +
            static_cast<std::uint64_t>(ts.tv_nsec);
 }
@@ -72,7 +73,8 @@ inline bool Enabled() {
 }
 
 inline void NotePicaRegisterNoop() {
-    if (Enabled()) ++pica_register_noops;
+    if (Enabled())
+        ++pica_register_noops;
 }
 
 inline void Configure(bool enabled) {
@@ -94,15 +96,18 @@ inline void Configure(bool enabled) {
 class Scope final {
 public:
     explicit Scope(Section section_) : section(section_), active(Enabled()) {
-        if (!active) return;
+        if (!active)
+            return;
         started = Clock::now();
         if (section == Section::PicaCommands) {
             outer_pica = pica_depth++ == 0;
-            if (outer_pica) cpu_started = ThreadCpuNs();
+            if (outer_pica)
+                cpu_started = ThreadCpuNs();
         }
     }
     ~Scope() {
-        if (!active) return;
+        if (!active)
+            return;
         const auto elapsed = static_cast<std::uint64_t>(
             std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count());
         AddSample(section, elapsed);
@@ -132,19 +137,26 @@ private:
 class PicaWaitScope final {
 public:
     explicit PicaWaitScope(Section section_) : section(section_) {
-        if (pica_depth == 0) return;
+        if (pica_depth == 0)
+            return;
         active = true;
         outer = pica_wait_depth++ == 0;
-        if (outer) started = Clock::now();
+        if (outer)
+            started = Clock::now();
     }
     ~PicaWaitScope() {
-        if (!active) return;
+        if (!active)
+            return;
         --pica_wait_depth;
-        if (outer) AddSample(section, static_cast<std::uint64_t>(
-            std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - started).count()));
+        if (outer)
+            AddSample(section, static_cast<std::uint64_t>(
+                                   std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                       Clock::now() - started)
+                                       .count()));
     }
     PicaWaitScope(const PicaWaitScope&) = delete;
     PicaWaitScope& operator=(const PicaWaitScope&) = delete;
+
 private:
     Section section;
     bool active = false;

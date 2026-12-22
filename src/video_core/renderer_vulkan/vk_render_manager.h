@@ -67,9 +67,9 @@ struct StencilPlan {
 /// RewindBox: the first draw of a pass about to begin overwrites part of its targets everywhere
 /// in `rect` (framebuffer pixels): the old contents need not be loaded (clear by draw).
 struct PassCover {
-    bool color{};       ///< every colour channel written, unblended, no discard: DONT_CARE
-    bool depth{};       ///< depth written everywhere, no clipping possible: DONT_CARE
-    bool depth_clear{}; ///< depth written everywhere with `depth_value`: CLEAR to it
+    bool color{};         ///< every colour channel written, unblended, no discard: DONT_CARE
+    bool depth{};         ///< depth written everywhere, no clipping possible: DONT_CARE
+    bool depth_clear{};   ///< depth written everywhere with `depth_value`: CLEAR to it
     bool stencil_clear{}; ///< stencil written everywhere with `stencil_value`: CLEAR to it
     bool color_clear{};   ///< colour written everywhere with `color_value`: CLEAR to it
     std::array<float, 4> color_value{};

@@ -16,10 +16,10 @@
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_perf_profile.h"
 #include "core/arm/dynarmic/ios_jit_budget.h"
-#include "core/arm/dynarmic/ios_leaf_ir.h"
 #include "core/arm/dynarmic/ios_jit_microbench.h"
 #include "core/arm/dynarmic/ios_jit_optimizations.h"
 #include "core/arm/dynarmic/ios_jit_run_registry.h"
+#include "core/arm/dynarmic/ios_leaf_ir.h"
 #endif
 #include <dynarmic/interface/A32/a32.h>
 #include <dynarmic/interface/optimization_flags.h>
@@ -203,11 +203,15 @@ public:
     unsigned translated_leaves{};
 
     bool PreCodeReadHook(bool thumb, VAddr pc, Dynarmic::A32::IREmitter& ir) override {
-        if (thumb || !native_leaves) return true;
+        if (thumb || !native_leaves)
+            return true;
         const auto table = memory.GetCurrentPageTable();
-        if (!table) return true;
-        const auto words = Core::NativeLeaf::Emit(ir, *this, pc, table->GetPointerArray()[pc >> 12]);
-        if (!words) return true;
+        if (!table)
+            return true;
+        const auto words =
+            Core::NativeLeaf::Emit(ir, *this, pc, table->GetPointerArray()[pc >> 12]);
+        if (!words)
+            return true;
         ++translated_leaves;
         if ((translated_leaves & (translated_leaves - 1)) == 0) {
             char message[128];
@@ -526,8 +530,8 @@ ARM_Dynarmic::ARM_Dynarmic(Core::System& system_, Memory::MemorySystem& memory_,
         gAzaharJITFullRunStarted.store(false, std::memory_order_relaxed);
         gAzaharVideoStarted.store(false, std::memory_order_relaxed);
         gJITRuns.ResetCounters();
-        for (auto* value : {&gJITLastCore, &gJITLastPC, &gJITCompiled, &gJITCleared,
-                            &gJITCacheUsed, &gJITCacheCapacity}) {
+        for (auto* value : {&gJITLastCore, &gJITLastPC, &gJITCompiled, &gJITCleared, &gJITCacheUsed,
+                            &gJITCacheCapacity}) {
             value->store(0, std::memory_order_relaxed);
         }
     }

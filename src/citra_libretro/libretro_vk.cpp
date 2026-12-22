@@ -195,8 +195,8 @@ bool CreateVulkanDevice(struct retro_vulkan_context* context, VkInstance instanc
     const bool has_dynamic_vertex = AddExtensionIfAvailable(
         enabled_exts, available_exts, VK_EXT_VERTEX_INPUT_DYNAMIC_STATE_EXTENSION_NAME);
 #if defined(IOS) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
-    const bool has_float16 = AddExtensionIfAvailable(
-        enabled_exts, available_exts, VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
+    const bool has_float16 = AddExtensionIfAvailable(enabled_exts, available_exts,
+                                                     VK_KHR_SHADER_FLOAT16_INT8_EXTENSION_NAME);
 #else
     const bool has_float16 = false;
 #endif
@@ -533,7 +533,8 @@ LibRetroVKInstance::LibRetroVKInstance(Frontend::EmuWindow& window,
         }
     }
 
-    dynamic_blend_equation &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorBlendEquationEXT != nullptr;
+    dynamic_blend_equation &=
+        VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorBlendEquationEXT != nullptr;
     dynamic_color_write_mask &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetColorWriteMaskEXT != nullptr;
     vertex_input_dynamic_state &= VULKAN_HPP_DEFAULT_DISPATCHER.vkCmdSetVertexInputEXT != nullptr;
     LOG_INFO(Render_Vulkan, "Negotiated dynamic states: EDS1={} blend={} mask={} vertex={}",
@@ -669,7 +670,8 @@ void PresentWindow::AllocateOutputTexture(u32 width, u32 height, vk::Image& imag
     };
 
 #if defined(IOS) && defined(__APPLE__) && defined(AZAHAR_IOS_MOLTENVK_BRIDGE)
-    VkExportMetalObjectCreateInfoEXT export_info{VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
+    VkExportMetalObjectCreateInfoEXT export_info{
+        VK_STRUCTURE_TYPE_EXPORT_METAL_OBJECT_CREATE_INFO_EXT};
     if (azahar_ios_vk_output_count() > 2) {
         export_info.exportObjectType = VK_EXPORT_METAL_OBJECT_TYPE_METAL_TEXTURE_BIT_EXT;
         image_info.pNext = &export_info;
@@ -1123,8 +1125,8 @@ void MasterSemaphoreLibRetro::Refresh() {
 }
 
 #ifdef IOS
-void MasterSemaphoreLibRetro::WaitForSubmission(
-    u64 tick, const std::atomic<std::int64_t>& dependency_ns) {
+void MasterSemaphoreLibRetro::WaitForSubmission(u64 tick,
+                                                const std::atomic<std::int64_t>& dependency_ns) {
     IOSGPU::Check();
     if (IsFree(tick) || submission_gate.IsSubmitted(tick)) {
         return;
@@ -1139,12 +1141,12 @@ void MasterSemaphoreLibRetro::WaitForSubmission(
     IOSGPU::waiting_tick.store(tick, std::memory_order_relaxed);
     using Gate = ShaderSafety::SubmissionGate;
     using Budget = ShaderSafety::DrainBudget;
-    const auto result = submission_gate.Wait(tick, IOSGPU::WaitLimit, [] {
-        return IOSGPU::Failed();
-    }, [&] {
-        return Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
-            std::chrono::nanoseconds(dependency_ns.load(std::memory_order_acquire)))};
-    });
+    const auto result = submission_gate.Wait(
+        tick, IOSGPU::WaitLimit, [] { return IOSGPU::Failed(); },
+        [&] {
+            return Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
+                std::chrono::nanoseconds(dependency_ns.load(std::memory_order_acquire)))};
+        });
     if (result == Gate::Result::DependencyExpired) {
         IOSGPU::Latch(IOSGPU::Failure::ShaderWait, tick, IOSGPU::DrainPhase::Submission);
     } else if (result == Gate::Result::SubmitExpired) {
@@ -1249,7 +1251,8 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
     }
 #ifdef IOS
     flight.Set(5);
-    if (blit) AZFlight::Mark(AZFlight::MetalCombined, 2);
+    if (blit)
+        AZFlight::Mark(AZFlight::MetalCombined, 2);
 #endif
     struct QueueLock {
         QueueLock() {
@@ -1265,12 +1268,14 @@ bool MasterSemaphoreLibRetro::SubmitTimeline(vk::CommandBuffer render, vk::Comma
     } lock;
 #ifdef IOS
     flight.Set(6);
-    if (blit) AZFlight::Mark(AZFlight::MetalCombined, 3);
+    if (blit)
+        AZFlight::Mark(AZFlight::MetalCombined, 3);
     IOSGPU::submit_stage.store(2, std::memory_order_relaxed);
 #endif
     const vk::Result result = vk::Queue{vulkan_intf->queue}.submit(count, submits.data(), fence);
 #ifdef IOS
-    if (blit) AZFlight::Mark(AZFlight::MetalCombined, 4);
+    if (blit)
+        AZFlight::Mark(AZFlight::MetalCombined, 4);
     if (result == vk::Result::eSuccess) {
         IOSGPU::submitted_tick.store(tick, std::memory_order_relaxed);
         submission_gate.Publish(tick);

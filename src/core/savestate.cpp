@@ -259,7 +259,8 @@ std::vector<u8> System::SaveStateBuffer() const {
     const auto data = std::span<const u8>{reinterpret_cast<const u8*>(str.data()), str.size()};
     auto buffer = Common::Compression::CompressDataZSTDDefault(data);
     std::string{}.swap(str);
-    if (buffer.empty()) throw std::runtime_error("Save state compression failed");
+    if (buffer.empty())
+        throw std::runtime_error("Save state compression failed");
 
     CSTHeader header{};
     header.filetype = header_magic_bytes;
@@ -323,7 +324,8 @@ bool System::LoadStateBuffer(std::vector<u8> buffer) {
         return false;
 #endif
     auto decompressed = Common::Compression::DecompressDataZSTD(state);
-    if (decompressed.empty()) return false;
+    if (decompressed.empty())
+        return false;
     std::vector<u8>{}.swap(buffer);
     std::istringstream sstream{
         std::string{reinterpret_cast<char*>(decompressed.data()), decompressed.size()},

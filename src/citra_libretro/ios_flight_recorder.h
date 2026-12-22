@@ -163,13 +163,30 @@ constexpr std::size_t RendererBytesV6 = NativeAcceleration * sizeof(std::uint64_
 constexpr std::size_t NativeBytesV5 = PressureTick * sizeof(std::uint64_t);
 constexpr std::size_t GpuBytesV4 = CpuStart * sizeof(std::uint64_t);
 enum CpuChoice : unsigned {
-    Opening, CheckDebugger, WaitDebugger, ProbeMappings, JitReady,
-    NoPermission, Interpreted, CheckBundle, BundleReady, BundleRunning, BundleRejected
+    Opening,
+    CheckDebugger,
+    WaitDebugger,
+    ProbeMappings,
+    JitReady,
+    NoPermission,
+    Interpreted,
+    CheckBundle,
+    BundleReady,
+    BundleRunning,
+    BundleRejected
 };
 inline const char* CpuName(std::uint64_t choice) {
-    constexpr const char* names[] = {"opening", "checking", "waiting", "mapping", "jit",
-        "fastinterp-no-permission", "fastinterp", "checking-bundle", "bundle-ready",
-        "native", "bundle-rejected"};
+    constexpr const char* names[] = {"opening",
+                                     "checking",
+                                     "waiting",
+                                     "mapping",
+                                     "jit",
+                                     "fastinterp-no-permission",
+                                     "fastinterp",
+                                     "checking-bundle",
+                                     "bundle-ready",
+                                     "native",
+                                     "bundle-rejected"};
     return choice <= BundleRejected ? names[choice] : "unknown";
 }
 constexpr std::size_t CoreBytesV3 = FailureContextReady * sizeof(std::uint64_t);
@@ -223,12 +240,15 @@ inline void Mark(Slot slot, std::uint64_t value) {
 
 inline std::uint64_t ClockNs() {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(
-        std::chrono::steady_clock::now().time_since_epoch()).count();
+               std::chrono::steady_clock::now().time_since_epoch())
+        .count();
 }
 // The gameplay observer is the sole writer. Capture live fields before RAII
 // scopes unwind. Counters are samples, not a simultaneous thread backtrace.
-inline void CaptureStall(Record* r, std::uint64_t frame, std::uint64_t ms, std::uint64_t available) {
-    if (!r || !ms || ms <= Get(r, StallMs)) return;
+inline void CaptureStall(Record* r, std::uint64_t frame, std::uint64_t ms,
+                         std::uint64_t available) {
+    if (!r || !ms || ms <= Get(r, StallMs))
+        return;
     auto pack = [r](Slot a, Slot b, Slot c) {
         return (Get(r, a) & 0xffff) | ((Get(r, b) & 0xffff) << 16) | ((Get(r, c) & 0xffff) << 32);
     };

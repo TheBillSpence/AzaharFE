@@ -186,8 +186,8 @@ public:
         // A hole between regions may still contain deferred channel writes.
         // Drop those only when an actual copy covers their entire rectangle.
         const auto copy = split && FeedbackCopy::Area(needed.second)
-                            ? FeedbackCopy::Both(needed.first, needed.second)
-                            : FeedbackCopy::Single(needed.bounds);
+                              ? FeedbackCopy::Both(needed.first, needed.second)
+                              : FeedbackCopy::Single(needed.bounds);
         pending = other;
         for (u32 i = 0; i < copy.count; ++i) {
             if (Contains(copy.regions[i], other.bounds)) {

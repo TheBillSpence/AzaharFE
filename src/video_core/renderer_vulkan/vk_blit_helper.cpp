@@ -461,8 +461,7 @@ bool BlitHelper::BlitColor(Surface& source, Surface& dest, const VideoCore::Text
 
     scheduler.RecordIndependent([this, pipeline, render_pass, framebuffer, descriptor_set,
                                  push_constants, width, height, src_image = source.Image(),
-                                 dst_image = dest.Image(),
-                                 src_stages = source.PipelineStageFlags(),
+                                 dst_image = dest.Image(), src_stages = source.PipelineStageFlags(),
                                  src_access = source.AccessFlags(),
                                  dst_stages = dest.PipelineStageFlags(),
                                  dst_access = dest.AccessFlags()](vk::CommandBuffer cmdbuf) {
@@ -599,81 +598,81 @@ bool BlitHelper::BlitColorCompute(Surface& source, Surface& dest,
     // From now on compute shaders also write the image: later barriers cover that use.
     dest.is_storage = true;
 
-    scheduler.RecordIndependent([this, descriptor_set, info, width, height,
-                                 src_image = source.Image(), dst_image = dest.Image(),
-                                 src_stages = source.PipelineStageFlags(),
-                                 src_access = source.AccessFlags(),
-                                 dst_stages = dest.PipelineStageFlags(),
-                                 dst_access = dest.AccessFlags()](vk::CommandBuffer cmdbuf) {
-        const vk::ImageSubresourceRange src_range = {
-            .aspectMask = vk::ImageAspectFlagBits::eColor,
-            .baseMipLevel = 0,
-            .levelCount = VK_REMAINING_MIP_LEVELS,
-            .baseArrayLayer = 0,
-            .layerCount = VK_REMAINING_ARRAY_LAYERS,
-        };
-        const vk::ImageSubresourceRange dst_range = {
-            .aspectMask = vk::ImageAspectFlagBits::eColor,
-            .baseMipLevel = 0,
-            .levelCount = 1,
-            .baseArrayLayer = 0,
-            .layerCount = 1,
-        };
-        const std::array pre_barriers = {
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = src_access,
-                .dstAccessMask = vk::AccessFlagBits::eShaderRead,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = src_image,
-                .subresourceRange = src_range,
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = dst_access,
-                .dstAccessMask = vk::AccessFlagBits::eShaderWrite,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = dst_image,
-                .subresourceRange = dst_range,
-            },
-        };
-        const std::array post_barriers = {
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eNone,
-                .dstAccessMask = src_access,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = src_image,
-                .subresourceRange = src_range,
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
-                .dstAccessMask = dst_access,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = dst_image,
-                .subresourceRange = dst_range,
-            },
-        };
-        cmdbuf.pipelineBarrier(src_stages | dst_stages, vk::PipelineStageFlagBits::eComputeShader,
-                               {}, {}, {}, pre_barriers);
-        cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, compute_pipeline_layout, 0,
-                                  descriptor_set, {});
-        cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, blit_color_pipeline);
-        cmdbuf.pushConstants(compute_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
-                             sizeof(info), &info);
-        cmdbuf.dispatch(static_cast<u32>(width + 7) / 8, static_cast<u32>(height + 7) / 8, 1);
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader, src_stages | dst_stages,
-                               {}, {}, {}, post_barriers);
-    });
+    scheduler.RecordIndependent(
+        [this, descriptor_set, info, width, height, src_image = source.Image(),
+         dst_image = dest.Image(), src_stages = source.PipelineStageFlags(),
+         src_access = source.AccessFlags(), dst_stages = dest.PipelineStageFlags(),
+         dst_access = dest.AccessFlags()](vk::CommandBuffer cmdbuf) {
+            const vk::ImageSubresourceRange src_range = {
+                .aspectMask = vk::ImageAspectFlagBits::eColor,
+                .baseMipLevel = 0,
+                .levelCount = VK_REMAINING_MIP_LEVELS,
+                .baseArrayLayer = 0,
+                .layerCount = VK_REMAINING_ARRAY_LAYERS,
+            };
+            const vk::ImageSubresourceRange dst_range = {
+                .aspectMask = vk::ImageAspectFlagBits::eColor,
+                .baseMipLevel = 0,
+                .levelCount = 1,
+                .baseArrayLayer = 0,
+                .layerCount = 1,
+            };
+            const std::array pre_barriers = {
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = src_access,
+                    .dstAccessMask = vk::AccessFlagBits::eShaderRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = src_image,
+                    .subresourceRange = src_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = dst_access,
+                    .dstAccessMask = vk::AccessFlagBits::eShaderWrite,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = dst_image,
+                    .subresourceRange = dst_range,
+                },
+            };
+            const std::array post_barriers = {
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eNone,
+                    .dstAccessMask = src_access,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = src_image,
+                    .subresourceRange = src_range,
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eShaderWrite,
+                    .dstAccessMask = dst_access,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = dst_image,
+                    .subresourceRange = dst_range,
+                },
+            };
+            cmdbuf.pipelineBarrier(src_stages | dst_stages,
+                                   vk::PipelineStageFlagBits::eComputeShader, {}, {}, {},
+                                   pre_barriers);
+            cmdbuf.bindDescriptorSets(vk::PipelineBindPoint::eCompute, compute_pipeline_layout, 0,
+                                      descriptor_set, {});
+            cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, blit_color_pipeline);
+            cmdbuf.pushConstants(compute_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
+                                 sizeof(info), &info);
+            cmdbuf.dispatch(static_cast<u32>(width + 7) / 8, static_cast<u32>(height + 7) / 8, 1);
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eComputeShader,
+                                   src_stages | dst_stages, {}, {}, {}, post_barriers);
+        });
     return true;
 }
 

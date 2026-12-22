@@ -131,10 +131,10 @@ struct PicaVSConfigState {
                                    LAYOUT_HASH,
 
                                    // fields
-                                   FIELD_HASH(lighting_disable), FIELD_HASH(bool_uniforms), FIELD_HASH(program_hash),
-                                   FIELD_HASH(swizzle_hash), FIELD_HASH(main_offset),
-                                   FIELD_HASH(num_outputs), FIELD_HASH(output_map),
-                                   FIELD_HASH(used_input_vertex_attributes),
+                                   FIELD_HASH(lighting_disable), FIELD_HASH(bool_uniforms),
+                                   FIELD_HASH(program_hash), FIELD_HASH(swizzle_hash),
+                                   FIELD_HASH(main_offset), FIELD_HASH(num_outputs),
+                                   FIELD_HASH(output_map), FIELD_HASH(used_input_vertex_attributes),
                                    FIELD_HASH(input_vertex_attributes), FIELD_HASH(gs_state),
 
                                    // nested layout

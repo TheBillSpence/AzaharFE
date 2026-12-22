@@ -485,7 +485,8 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
     // RewindBox: the render pass begins and ends in this command; held clears of other images
     // keep waiting.
     ResolveClears({&surface});
-    auto record_clear = [params, is_color, clear, render_pass, framebuffer](vk::CommandBuffer cmdbuf) {
+    auto record_clear = [params, is_color, clear, render_pass,
+                         framebuffer](vk::CommandBuffer cmdbuf) {
         const vk::AccessFlags access_flag =
             is_color ? vk::AccessFlagBits::eColorAttachmentRead |
                            vk::AccessFlagBits::eColorAttachmentWrite
@@ -559,8 +560,8 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
         !surface.IsCustom() && !surface.is_storage && surface.levels == 1 &&
         surface.texture_type != VideoCore::TextureType::CubeMap &&
         surface.pixel_format != PixelFormat::D24S8 && !surface.stencil_virtual &&
-        clear.texture_level == 0 && clear.texture_layer == 0 &&
-        r.left < r.right && r.bottom < r.top && r.right <= surface.GetScaledWidth() &&
+        clear.texture_level == 0 && clear.texture_layer == 0 && r.left < r.right &&
+        r.bottom < r.top && r.right <= surface.GetScaledWidth() &&
         r.top <= surface.GetScaledHeight()) {
         renderpass_cache.DeferClear(DeferredClear{
             .image = params.src_image,
@@ -570,10 +571,11 @@ void TextureRuntime::ClearTextureWithRenderpass(Surface& surface,
             .value = MakeClearValue(clear.value),
             .width = surface.GetScaledWidth(),
             .height = surface.GetScaledHeight(),
-            .rect = vk::Rect2D{
-                .offset = {static_cast<s32>(r.left), static_cast<s32>(r.bottom)},
-                .extent = {r.GetWidth(), r.GetHeight()},
-            },
+            .rect =
+                vk::Rect2D{
+                    .offset = {static_cast<s32>(r.left), static_cast<s32>(r.bottom)},
+                    .extent = {r.GetWidth(), r.GetHeight()},
+                },
             .partial_command = std::move(record_clear),
         });
         ++RewindBoxPerf::counters.partial_held;
@@ -603,8 +605,7 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     const bool whole_dest =
         copies.size() == 1 &&
         CoversWholeImage(dest, copies[0].dst_level, copies[0].dst_layer, copies[0].dst_offset.x,
-                         copies[0].dst_offset.y, copies[0].extent.width,
-                         copies[0].extent.height);
+                         copies[0].dst_offset.y, copies[0].extent.width, copies[0].extent.height);
     MaterializeStencil(source);
     MaterializeStencil(dest);
     if (whole_dest && PropagateClear(source, dest, copies[0].src_level, copies[0].src_layer)) {
@@ -615,13 +616,11 @@ bool TextureRuntime::CopyTextures(Surface& source, Surface& dest,
     // copies involving pending clears, stencil, multisampling or self copies.
     bool hoistable = false;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    hoistable = instance.GetVendorID() == 0x106B &&
-                source.Image() != dest.Image() && !source.IsCustom() && !dest.IsCustom() &&
-                source.sample_count == 1 && dest.sample_count == 1 &&
-                source.Aspect() == vk::ImageAspectFlagBits::eColor &&
+    hoistable = instance.GetVendorID() == 0x106B && source.Image() != dest.Image() &&
+                !source.IsCustom() && !dest.IsCustom() && source.sample_count == 1 &&
+                dest.sample_count == 1 && source.Aspect() == vk::ImageAspectFlagBits::eColor &&
                 dest.Aspect() == vk::ImageAspectFlagBits::eColor &&
-                source.traits.native == dest.traits.native &&
-                !scheduler.IsBeforeRecordPending() &&
+                source.traits.native == dest.traits.native && !scheduler.IsBeforeRecordPending() &&
                 renderpass_cache.CanHoist(source.Image()) &&
                 renderpass_cache.CanHoist(dest.Image()) &&
                 renderpass_cache.CanHoist(source.Image(Type::Base)) &&
@@ -775,7 +774,8 @@ void NoteBlitShape(std::string_view path, const Surface& source, const Surface& 
         .src_level = blit.src_level,
         .dst_level = blit.dst_level,
     };
-    if (seen.size() == seen.capacity() || std::find(seen.begin(), seen.end(), shape) != seen.end()) {
+    if (seen.size() == seen.capacity() ||
+        std::find(seen.begin(), seen.end(), shape) != seen.end()) {
         return;
     }
     seen.push_back(shape);
@@ -813,9 +813,9 @@ void TextureRuntime::Transfer(Surface& source, Surface& dest, const VideoCore::T
         execute();
         return;
     }
-    if (!reuse_transfers || !plain(source) || !plain(dest) ||
-        source.Image() == dest.Image() || source.Overlaps(dest.addr, dest.size) ||
-        shape.src_level || shape.src_layer || dst.right <= dst.left || dst.top <= dst.bottom ||
+    if (!reuse_transfers || !plain(source) || !plain(dest) || source.Image() == dest.Image() ||
+        source.Overlaps(dest.addr, dest.size) || shape.src_level || shape.src_layer ||
+        dst.right <= dst.left || dst.top <= dst.bottom ||
         !CoversWholeImage(dest, shape.dst_level, shape.dst_layer, dst.left, dst.bottom,
                           dst.right - dst.left, dst.top - dst.bottom) ||
         src.GetWidth() != dst.GetWidth() || src.GetHeight() != dst.GetHeight() ||
@@ -828,9 +828,11 @@ void TextureRuntime::Transfer(Surface& source, Surface& dest, const VideoCore::T
         return;
     }
     ++RewindBoxPerf::counters.reuse_candidates;
-    if (!source.transfer_serial) source.transfer_serial = ++next_transfer_serial;
-    const TransferHistory::Input key{source.transfer_serial, source.ModificationTick(),
-                                     src.left, src.top, src.right, src.bottom, copy != nullptr};
+    if (!source.transfer_serial)
+        source.transfer_serial = ++next_transfer_serial;
+    const TransferHistory::Input key{
+        source.transfer_serial, source.ModificationTick(), src.left, src.top, src.right, src.bottom,
+        copy != nullptr};
     const bool hit = dest.transfer_history.Matches(key, dest.ModificationTick(), transfer_frame) &&
                      dest.IsRegionValid(dest.GetInterval());
     transfer_gate.Record(hit);
@@ -852,10 +854,10 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
     const u32 src_width = src.right > src.left ? src.right - src.left : src.left - src.right;
     const u32 src_height = src.top > src.bottom ? src.top - src.bottom : src.bottom - src.top;
     // RewindBox: an unflipped destination rectangle that is the whole first level.
-    const bool whole_dest = dst.right > dst.left && dst.top > dst.bottom &&
-                            CoversWholeImage(dest, blit.dst_level, blit.dst_layer, dst.left,
-                                             dst.bottom, dst.right - dst.left,
-                                             dst.top - dst.bottom);
+    const bool whole_dest =
+        dst.right > dst.left && dst.top > dst.bottom &&
+        CoversWholeImage(dest, blit.dst_level, blit.dst_layer, dst.left, dst.bottom,
+                         dst.right - dst.left, dst.top - dst.bottom);
     // RewindBox: a source holding nothing but a held whole-image clear (a buffer the game filled
     // and transfers without drawing into it) gives the destination the same held clear: no read,
     // no write now, and the destination's render pass may still take it as its load operation.
@@ -871,9 +873,8 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         !dest.IsCustom() && source.Aspect() == vk::ImageAspectFlagBits::eColor &&
         dest.Aspect() == vk::ImageAspectFlagBits::eColor &&
         dest.traits.native == source.traits.native && source.Image() != dest.Image() &&
-        src.right > src.left && src.top > src.bottom &&
-        dst.right > dst.left && dst.top > dst.bottom &&
-        src.right - src.left == dst.right - dst.left &&
+        src.right > src.left && src.top > src.bottom && dst.right > dst.left &&
+        dst.top > dst.bottom && src.right - src.left == dst.right - dst.left &&
         src.top - src.bottom == dst.top - dst.bottom) {
         const VideoCore::TextureCopy copy = {
             .src_level = blit.src_level,
@@ -898,9 +899,9 @@ bool TextureRuntime::BlitTextures(Surface& source, Surface& dest,
         !dest.IsCustom() && source.Image() != dest.Image() &&
         (source.type == VideoCore::SurfaceType::Color ||
          source.type == VideoCore::SurfaceType::Texture) &&
-        dest.type == VideoCore::SurfaceType::Color && blit.src_level == 0 &&
-        blit.src_layer == 0 && source.texture_type != VideoCore::TextureType::CubeMap &&
-        dst.right > dst.left && dst.top > dst.bottom && src_width == dst.right - dst.left &&
+        dest.type == VideoCore::SurfaceType::Color && blit.src_level == 0 && blit.src_layer == 0 &&
+        source.texture_type != VideoCore::TextureType::CubeMap && dst.right > dst.left &&
+        dst.top > dst.bottom && src_width == dst.right - dst.left &&
         src_height == dst.top - dst.bottom &&
         std::max(src.left, src.right) <= source.GetScaledWidth() &&
         std::max(src.bottom, src.top) <= source.GetScaledHeight();
@@ -1173,8 +1174,7 @@ bool TextureRuntime::CoversWholeImage(const Surface& surface, u32 level, u32 lay
            surface.texture_type != VideoCore::TextureType::CubeMap;
 }
 
-bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_level,
-                                    u32 src_layer) {
+bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_level, u32 src_layer) {
     if (!scheduler.IsBeforeRecordPending() || src_level != 0 || src_layer != 0 ||
         source.Image() == dest.Image() || source.sample_count != 1 || dest.sample_count != 1 ||
         source.IsCustom() || dest.IsCustom() ||
@@ -1187,8 +1187,9 @@ bool TextureRuntime::PropagateClear(Surface& source, Surface& dest, u32 src_leve
     // still holds only the clear value. The same Vulkan format encodes that value as the same
     // bits in the destination, which a copy or a nearest blit of it would write there.
     const DeferredClear* const held = renderpass_cache.FindDeferredClear(source.Image());
-    if (held == nullptr || held->partial_command || held->aspect != vk::ImageAspectFlagBits::eColor ||
-        held->width != source.GetScaledWidth() || held->height != source.GetScaledHeight()) {
+    if (held == nullptr || held->partial_command ||
+        held->aspect != vk::ImageAspectFlagBits::eColor || held->width != source.GetScaledWidth() ||
+        held->height != source.GetScaledHeight()) {
         return false;
     }
     const vk::ClearValue value = held->value; // DeferClear may move the held clears
@@ -1229,7 +1230,7 @@ void TextureRuntime::Retire(Handle&& handle) {
 
 namespace {
 u64 StorageHintKey(PAddr addr, u32 width, u32 height) {
-    return (u64{addr} << 32) ^ (u64{width} << 16) ^ u64{height};
+    return (u64{addr} << 32) ^ (u64{width} << 16) ^ u64 { height };
 }
 } // Anonymous namespace
 
@@ -1309,9 +1310,8 @@ bool Surface::EnsureShaderStorage() {
 
         scheduler.RecordIndependent([src_image = handles[type].image, dst_image = fresh.image,
                                      width = handles[type].width, height = handles[type].height,
-                                     levels = handles[type].levels,
-                                     layers = handles[type].layers, aspect, pipeline_flags,
-                                     access](vk::CommandBuffer cmdbuf) {
+                                     levels = handles[type].levels, layers = handles[type].layers,
+                                     aspect, pipeline_flags, access](vk::CommandBuffer cmdbuf) {
             const vk::ImageSubresourceRange range = {
                 .aspectMask = aspect,
                 .baseMipLevel = 0,
@@ -1449,9 +1449,8 @@ Surface::Surface(TextureRuntime& runtime_, const VideoCore::SurfaceParams& param
     if (sample_count > 1) {
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, format,
-            vk::SampleCountFlagBits(sample_count),
-            traits.usage & ~vk::ImageUsageFlagBits::eStorage, flags, traits.aspect,
-            need_format_list, DebugName(true, false, sample_count));
+            vk::SampleCountFlagBits(sample_count), traits.usage & ~vk::ImageUsageFlagBits::eStorage,
+            flags, traits.aspect, need_format_list, DebugName(true, false, sample_count));
         raw_images.emplace_back(handles[Type::MultiSampled].image);
     }
 
@@ -1901,8 +1900,7 @@ void Surface::ScaleUp(u32 new_scale, u8 new_sample_count) {
         handles[Type::MultiSampled].Create(
             GetScaledWidth(), GetScaledHeight(), levels, texture_type, traits.native,
             vk::SampleCountFlagBits(sample_count), traits.usage & ~vk::ImageUsageFlagBits::eStorage,
-            flags, traits.aspect, need_format_list,
-            DebugName(res_scale != 1, false, sample_count));
+            flags, traits.aspect, need_format_list, DebugName(res_scale != 1, false, sample_count));
 
         // The multi-sampled image is just a transient image that is almost always immediately
         // resolved into the current image, and should not be representative of the entire surface!
@@ -1958,9 +1956,9 @@ vk::PipelineStageFlags Surface::PipelineStageFlags() const noexcept {
                        : vk::PipelineStageFlagBits::eNone);
 }
 
-vk::ImageView Surface::CopyImageView(
-    std::optional<Common::Rectangle<u32>> blend_rect, std::optional<u32> channel_reads,
-    bool stream_feedback) noexcept {
+vk::ImageView Surface::CopyImageView(std::optional<Common::Rectangle<u32>> blend_rect,
+                                     std::optional<u32> channel_reads,
+                                     bool stream_feedback) noexcept {
     auto& copy_handle = handles[Type::Copy];
     vk::ImageLayout copy_layout = vk::ImageLayout::eGeneral;
     if (!copy_handle) {
@@ -2004,7 +2002,8 @@ vk::ImageView Surface::CopyImageView(
         // Split damage is independent of channel reuse (all channels if off).
         keep_general = stream_feedback && copy_layout == vk::ImageLayout::eGeneral;
         if (channel_reads || stream_feedback) {
-            copy = feedback_snapshot.Request(version, full, channel_reads.value_or(15), stream_feedback);
+            copy = feedback_snapshot.Request(version, full, channel_reads.value_or(15),
+                                             stream_feedback);
             if (channel_reads)
                 runtime.channel_gate.Record(copy.Pixels() < FeedbackCopy::Area(control));
         } else {
@@ -2045,12 +2044,11 @@ vk::ImageView Surface::CopyImageView(
     // the transfer extent for single-level, single-sample ordinary color
     // targets with an in-bounds nonempty scissor. The shader only reads
     // pixels inside that same scissor, so outside texels need not be refreshed.
-    if (instance.GetVendorID() == 0x106B && blend_rect && levels == 1 &&
-        sample_count == 1 && !IsCustom() &&
-        texture_type != VideoCore::TextureType::CubeMap &&
-        Aspect() == vk::ImageAspectFlagBits::eColor &&
-        blend_rect->left < blend_rect->right && blend_rect->bottom < blend_rect->top &&
-        blend_rect->right <= width && blend_rect->top <= height) {
+    if (instance.GetVendorID() == 0x106B && blend_rect && levels == 1 && sample_count == 1 &&
+        !IsCustom() && texture_type != VideoCore::TextureType::CubeMap &&
+        Aspect() == vk::ImageAspectFlagBits::eColor && blend_rect->left < blend_rect->right &&
+        blend_rect->bottom < blend_rect->top && blend_rect->right <= width &&
+        blend_rect->top <= height) {
         copy = FeedbackCopy::Single(*blend_rect);
     }
 #else
@@ -2067,7 +2065,8 @@ vk::ImageView Surface::CopyImageView(
             counters.fb_full_pixels += FeedbackCopy::Area(full);
         } else {
             for (u32 level = 0; level < levels; ++level) {
-                const u64 pixels = u64{std::max(width >> level, 1u)} * std::max(height >> level, 1u);
+                const u64 pixels =
+                    u64{std::max(width >> level, 1u)} * std::max(height >> level, 1u);
                 counters.fb_copy_pixels += pixels;
                 counters.fb_full_pixels += pixels;
             }
@@ -2075,101 +2074,102 @@ vk::ImageView Surface::CopyImageView(
     }
     runtime.renderpass_cache.EndRendering();
     runtime.ResolveClears({this});
-    scheduler.RecordIndependent([params, copy_layout, levels = this->levels,
-                                 copy, keep_general](vk::CommandBuffer cmdbuf) {
-        std::array pre_barriers = {
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .dstAccessMask = vk::AccessFlagBits::eTransferRead,
-                .oldLayout = vk::ImageLayout::eGeneral,
-                .newLayout = vk::ImageLayout::eTransferSrcOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = params.src_image,
-                .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eShaderRead,
-                .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .oldLayout = copy_layout,
-                .newLayout = vk::ImageLayout::eTransferDstOptimal,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = params.dst_image,
-                .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
-            },
-        };
-        std::array post_barriers = {
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eTransferRead,
-                .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
-                .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = params.src_image,
-                .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
-            },
-            vk::ImageMemoryBarrier{
-                .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
-                .dstAccessMask = vk::AccessFlagBits::eShaderRead,
-                .oldLayout = vk::ImageLayout::eTransferDstOptimal,
-                .newLayout = vk::ImageLayout::eGeneral,
-                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
-                .image = params.dst_image,
-                .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
-            },
-        };
-
-        boost::container::small_vector<vk::ImageCopy, 3> image_copies;
-        // Multiple regions are possible only on single-level color images.
-        const u32 count = levels == 1 ? copy.count : levels;
-        for (u32 i = 0; i < count; ++i) {
-            const u32 level = levels == 1 ? 0 : i;
-            const auto rect = copy.regions[levels == 1 ? i : 0];
-            const vk::Offset3D offset{static_cast<s32>(rect.left), static_cast<s32>(rect.bottom), 0};
-            image_copies.push_back(vk::ImageCopy{
-                .srcSubresource{
-                    .aspectMask = vk::ImageAspectFlagBits::eColor,
-                    .mipLevel = level,
-                    .baseArrayLayer = 0,
-                    .layerCount = 1,
+    scheduler.RecordIndependent(
+        [params, copy_layout, levels = this->levels, copy, keep_general](vk::CommandBuffer cmdbuf) {
+            std::array pre_barriers = {
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .oldLayout = vk::ImageLayout::eGeneral,
+                    .newLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = params.src_image,
+                    .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
                 },
-                .srcOffset = offset,
-                .dstSubresource{
-                    .aspectMask = vk::ImageAspectFlagBits::eColor,
-                    .mipLevel = level,
-                    .baseArrayLayer = 0,
-                    .layerCount = 1,
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eShaderRead,
+                    .dstAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .oldLayout = copy_layout,
+                    .newLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = params.dst_image,
+                    .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
                 },
-                .dstOffset = offset,
-                .extent = {std::max(rect.GetWidth() >> level, 1u),
-                           std::max(rect.GetHeight() >> level, 1u), 1},
-            });
-        }
+            };
+            std::array post_barriers = {
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferRead,
+                    .dstAccessMask = vk::AccessFlagBits::eColorAttachmentWrite,
+                    .oldLayout = vk::ImageLayout::eTransferSrcOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = params.src_image,
+                    .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
+                },
+                vk::ImageMemoryBarrier{
+                    .srcAccessMask = vk::AccessFlagBits::eTransferWrite,
+                    .dstAccessMask = vk::AccessFlagBits::eShaderRead,
+                    .oldLayout = vk::ImageLayout::eTransferDstOptimal,
+                    .newLayout = vk::ImageLayout::eGeneral,
+                    .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                    .image = params.dst_image,
+                    .subresourceRange = MakeSubresourceRange(params.aspect, 0, levels),
+                },
+            };
 
-        if (keep_general) {
-            // Both images are already in GENERAL, which permits copies. Keep
-            // image-scoped hazards, including transfer writes from clears,
-            // shader reads of the old snapshot, and destination blending.
-            for (auto& barrier : pre_barriers)
-                barrier.newLayout = vk::ImageLayout::eGeneral;
-            for (auto& barrier : post_barriers)
-                barrier.oldLayout = vk::ImageLayout::eGeneral;
-            pre_barriers[0].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
-            pre_barriers[1].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
-            post_barriers[0].dstAccessMask |= vk::AccessFlagBits::eColorAttachmentRead;
-        }
-        cmdbuf.pipelineBarrier(params.pipeline_flags, vk::PipelineStageFlagBits::eTransfer,
-                               vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
+            boost::container::small_vector<vk::ImageCopy, 3> image_copies;
+            // Multiple regions are possible only on single-level color images.
+            const u32 count = levels == 1 ? copy.count : levels;
+            for (u32 i = 0; i < count; ++i) {
+                const u32 level = levels == 1 ? 0 : i;
+                const auto rect = copy.regions[levels == 1 ? i : 0];
+                const vk::Offset3D offset{static_cast<s32>(rect.left),
+                                          static_cast<s32>(rect.bottom), 0};
+                image_copies.push_back(vk::ImageCopy{
+                    .srcSubresource{
+                        .aspectMask = vk::ImageAspectFlagBits::eColor,
+                        .mipLevel = level,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    },
+                    .srcOffset = offset,
+                    .dstSubresource{
+                        .aspectMask = vk::ImageAspectFlagBits::eColor,
+                        .mipLevel = level,
+                        .baseArrayLayer = 0,
+                        .layerCount = 1,
+                    },
+                    .dstOffset = offset,
+                    .extent = {std::max(rect.GetWidth() >> level, 1u),
+                               std::max(rect.GetHeight() >> level, 1u), 1},
+                });
+            }
 
-        cmdbuf.copyImage(params.src_image, pre_barriers[0].newLayout, params.dst_image,
-                         pre_barriers[1].newLayout, image_copies);
+            if (keep_general) {
+                // Both images are already in GENERAL, which permits copies. Keep
+                // image-scoped hazards, including transfer writes from clears,
+                // shader reads of the old snapshot, and destination blending.
+                for (auto& barrier : pre_barriers)
+                    barrier.newLayout = vk::ImageLayout::eGeneral;
+                for (auto& barrier : post_barriers)
+                    barrier.oldLayout = vk::ImageLayout::eGeneral;
+                pre_barriers[0].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
+                pre_barriers[1].srcAccessMask |= vk::AccessFlagBits::eTransferWrite;
+                post_barriers[0].dstAccessMask |= vk::AccessFlagBits::eColorAttachmentRead;
+            }
+            cmdbuf.pipelineBarrier(params.pipeline_flags, vk::PipelineStageFlagBits::eTransfer,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, pre_barriers);
 
-        cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
-                               vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
-    });
+            cmdbuf.copyImage(params.src_image, pre_barriers[0].newLayout, params.dst_image,
+                             pre_barriers[1].newLayout, image_copies);
+
+            cmdbuf.pipelineBarrier(vk::PipelineStageFlagBits::eTransfer, params.pipeline_flags,
+                                   vk::DependencyFlagBits::eByRegion, {}, {}, post_barriers);
+        });
 
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     if (track_guest_snapshot && !channel_reads) {

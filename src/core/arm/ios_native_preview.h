@@ -30,18 +30,25 @@ struct Kernel {
     unsigned source{};
     Word Apply(Word x) const {
         switch (plan.op) {
-        case Op::Constant: return plan.value;
-        case Op::Add: return x + plan.value;
-        case Op::Bits: return (x & plan.mask) ^ plan.value;
-        case Op::SignedByte: return ((x & 255u) ^ 128u) - 128u;
-        case Op::SignedHalf: return ((x & 65535u) ^ 32768u) - 32768u;
-        default: return x;
+        case Op::Constant:
+            return plan.value;
+        case Op::Add:
+            return x + plan.value;
+        case Op::Bits:
+            return (x & plan.mask) ^ plan.value;
+        case Op::SignedByte:
+            return ((x & 255u) ^ 128u) - 128u;
+        case Op::SignedHalf:
+            return ((x & 65535u) ^ 32768u) - 32768u;
+        default:
+            return x;
         }
     }
 };
 
 inline Kernel Compile(const Word* input, unsigned count) {
-    if (count < 2) return {};
+    if (count < 2)
+        return {};
     std::array<Word, MaxWords> code{};
     count = std::min(count, MaxWords);
     std::copy_n(input, count, code.begin());
@@ -57,15 +64,21 @@ inline Kernel Compile(const Word* input, unsigned count) {
             code[0] = 0xe2200000; // EOR r0, r0, #0
     } else {
         switch (first & 0xfff0f000u) {
-        case 0xe2800000: case 0xe2400000: case 0xe2000000:
-        case 0xe2200000: case 0xe3800000: case 0xe3c00000:
+        case 0xe2800000:
+        case 0xe2400000:
+        case 0xe2000000:
+        case 0xe2200000:
+        case 0xe3800000:
+        case 0xe3c00000:
             source = (first >> 16) & 15;
             code[0] &= ~0xf0000u;
             break;
-        default: break;
+        default:
+            break;
         }
     }
-    if (source > 12) return {};
+    if (source > 12)
+        return {};
     return {Decode(code.data(), count, true), source};
 }
 
@@ -74,7 +87,9 @@ struct Entry {
     Kernel kernel;
     std::array<Word, MaxWords> original;
     MemoryPlan memory{};
-    unsigned Words() const { return memory.count ? memory.count + 1 : kernel.plan.words; }
+    unsigned Words() const {
+        return memory.count ? memory.count + 1 : kernel.plan.words;
+    }
 };
 struct Image {
     std::vector<Entry> entries;
@@ -82,13 +97,15 @@ struct Image {
     bool truncated{};
 
     Kernel Match(Word pc, const std::uint8_t* page, MemoryPlan* memory = nullptr) const {
-        if (!page || (pc & 3)) return {};
+        if (!page || (pc & 3))
+            return {};
         const auto it = std::lower_bound(entries.begin(), entries.end(), pc,
-            [](const Entry& e, Word addr) { return e.pc < addr; });
+                                         [](const Entry& e, Word addr) { return e.pc < addr; });
         if (it == entries.end() || it->pc != pc ||
             std::memcmp(page + (pc & 4095), it->original.data(), 4 * it->Words()))
             return {};
-        if (memory) *memory = it->memory;
+        if (memory)
+            *memory = it->memory;
         return it->kernel;
     }
 };
@@ -97,36 +114,43 @@ struct Image {
 // Every entry is within one 4 KiB page. Never retain a pointer into guest RAM.
 inline Image Scan(std::uint64_t id, Word base, const std::uint8_t* text, std::size_t size) {
     Image out;
-    if (!Supported(id) || !text || (base & 3) || size < 8 || size > MaxText ||
-        (size & 3) || base > 0xffffffffu - size) return out;
+    if (!Supported(id) || !text || (base & 3) || size < 8 || size > MaxText || (size & 3) ||
+        base > 0xffffffffu - size)
+        return out;
     std::vector<bool> called(size / 4);
     for (unsigned i = 0; i < size; i += 4) {
         Word op;
         std::memcpy(&op, text + i, 4);
-        if ((op & 0x0f000000u) != 0x0b000000u || op >> 28 == 15) continue;
+        if ((op & 0x0f000000u) != 0x0b000000u || op >> 28 == 15)
+            continue;
         const Word delta = ((op & 0xffffff) ^ 0x800000u) - 0x800000u;
         const Word offset = i + 8u + 4u * delta;
-        if (offset < size) called[offset / 4] = true;
+        if (offset < size)
+            called[offset / 4] = true;
     }
     for (unsigned i = 0; i < size; i += 4) {
-        if (!called[i / 4]) continue;
+        if (!called[i / 4])
+            continue;
         ++out.targets;
         const Word pc = base + i;
-        const unsigned n = std::min({MaxWords, unsigned((size - i) / 4),
-                                     (4096u - (pc & 4095)) / 4});
+        const unsigned n =
+            std::min({MaxWords, unsigned((size - i) / 4), (4096u - (pc & 4095)) / 4});
         Entry entry{pc, {}, {}};
         std::memcpy(entry.original.data(), text + i, n * 4);
         entry.kernel = Compile(entry.original.data(), n);
         if (!entry.kernel.plan.words)
             entry.memory = PrepareMemory(entry.original.data(), n);
-        if (!entry.Words()) continue;
+        if (!entry.Words())
+            continue;
         if (out.entries.size() == Capacity) {
             out.truncated = true;
             break;
         }
         if (entry.memory.count) {
-            if (entry.memory.writes) ++out.writes;
-            else ++out.reads;
+            if (entry.memory.writes)
+                ++out.writes;
+            else
+                ++out.reads;
         }
         out.entries.push_back(entry);
     }
@@ -142,8 +166,12 @@ inline std::atomic<unsigned> jit_hits{}, interp_hits{};
 inline std::atomic<bool> measure{};
 inline std::atomic<unsigned> memory_jit{}, memory_interp{}, frames{};
 inline std::atomic<std::uint64_t> read_runs{}, write_runs{};
-inline void CountRead() { read_runs.fetch_add(1, std::memory_order_relaxed); }
-inline void CountWrite() { write_runs.fetch_add(1, std::memory_order_relaxed); }
+inline void CountRead() {
+    read_runs.fetch_add(1, std::memory_order_relaxed);
+}
+inline void CountWrite() {
+    write_runs.fetch_add(1, std::memory_order_relaxed);
+}
 inline void Reset() {
     std::lock_guard lock(image_mutex);
     active.store(false);
@@ -164,8 +192,10 @@ inline void Publish(Image data) {
     active.store(enabled);
 }
 inline Kernel Lookup(Word pc, const std::uint8_t* page, MemoryPlan* memory = nullptr) {
-    if (memory) memory->count = 0;
-    if (!active.load(std::memory_order_relaxed)) return {};
+    if (memory)
+        memory->count = 0;
+    if (!active.load(std::memory_order_relaxed))
+        return {};
     std::lock_guard lock(image_mutex);
     return image.Match(pc, page, memory);
 }

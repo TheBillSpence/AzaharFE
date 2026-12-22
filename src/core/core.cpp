@@ -15,8 +15,8 @@
 #include "common/tar_file.h"
 #ifdef IOS
 #include "citra_libretro/environment.h"
-#include "citra_libretro/ios_perf_profile.h"
 #include "citra_libretro/ios_flight_recorder.h"
+#include "citra_libretro/ios_perf_profile.h"
 #ifndef HAVE_FASTINTERP
 #error "AzaharFE iOS requires FastInterp"
 #endif
@@ -30,8 +30,8 @@
 #if CITRA_ARCH(x86_64) || CITRA_ARCH(arm64)
 #include "core/arm/dynarmic/arm_dynarmic.h"
 #ifdef IOS
-#include "core/arm/dynarmic/arm_exclusive_monitor.h"
 #include "core/arm/aot/session.h"
+#include "core/arm/dynarmic/arm_exclusive_monitor.h"
 #include "core/arm/ios_cpu_switch.h"
 #endif
 #endif
@@ -84,42 +84,48 @@ bool FastInterp::ARM_FastInterp::PromoteAll(Core::System& system) {
     if (!system.IsPoweredOn() || Settings::values.use_cpu_jit || AOT::session.HasPack())
         return false;
     const auto n = system.GetNumCores();
-    if (n == 0 || n > 4) return false;
+    if (n == 0 || n > 4)
+        return false;
     std::scoped_lock lock{system.Kernel().GetHLELock()};
     std::array<ARM_FastInterp*, 4> current{};
     for (u32 i = 0; i < n; ++i) {
         current[i] = dynamic_cast<ARM_FastInterp*>(&system.GetCore(i));
-        if (!current[i] || current[i]->late_backend_) return false;
+        if (!current[i] || current[i]->late_backend_)
+            return false;
     }
     auto monitor = std::make_shared<DynarmicExclusiveMonitor>(system.Memory(), n);
     // Nothing is published until all cores have accepted the register file.
-    const bool ready = IOSCPU::StageAll<ARM_Interface>(n, [&](unsigned i) {
-        auto& old = *current[i];
-        auto next = std::make_unique<ARM_Dynarmic>(system, system.Memory(), i, old.timer,
-                                                   *monitor, &old.page_table_);
-        ThreadContext ctx{}, verify{};
-        old.SaveContext(ctx);
-        next->LoadContext(ctx);
-        next->SetCP15Register(CP15_THREAD_UPRW, old.GetCP15Register(CP15_THREAD_UPRW));
-        next->SetCP15Register(CP15_THREAD_URO, old.GetCP15Register(CP15_THREAD_URO));
-        next->SaveContext(verify);
-        if (ctx.cpu_registers != verify.cpu_registers || ctx.cpsr != verify.cpsr ||
-            ctx.fpu_registers != verify.fpu_registers || ctx.fpscr != verify.fpscr ||
-            ctx.fpexc != verify.fpexc ||
-            next->GetCP15Register(CP15_THREAD_UPRW) != old.GetCP15Register(CP15_THREAD_UPRW) ||
-            next->GetCP15Register(CP15_THREAD_URO) != old.GetCP15Register(CP15_THREAD_URO))
-            next.reset();
-        return next;
-    }, [&](unsigned i, std::unique_ptr<ARM_Interface> next) noexcept {
-        auto& old = *current[i];
-        // Crossing a CPU boundary may invalidate a reservation. A following
-        // STREX must fail and retry, never succeed using a stale reservation.
-        old.exclusive_.valid = false;
-        old.late_monitor_ = monitor;
-        old.late_backend_ = std::move(next);
-        old.promoted_.store(old.late_backend_.get(), std::memory_order_release);
-    });
-    if (ready) Settings::values.use_cpu_jit = true;
+    const bool ready = IOSCPU::StageAll<ARM_Interface>(
+        n,
+        [&](unsigned i) {
+            auto& old = *current[i];
+            auto next = std::make_unique<ARM_Dynarmic>(system, system.Memory(), i, old.timer,
+                                                       *monitor, &old.page_table_);
+            ThreadContext ctx{}, verify{};
+            old.SaveContext(ctx);
+            next->LoadContext(ctx);
+            next->SetCP15Register(CP15_THREAD_UPRW, old.GetCP15Register(CP15_THREAD_UPRW));
+            next->SetCP15Register(CP15_THREAD_URO, old.GetCP15Register(CP15_THREAD_URO));
+            next->SaveContext(verify);
+            if (ctx.cpu_registers != verify.cpu_registers || ctx.cpsr != verify.cpsr ||
+                ctx.fpu_registers != verify.fpu_registers || ctx.fpscr != verify.fpscr ||
+                ctx.fpexc != verify.fpexc ||
+                next->GetCP15Register(CP15_THREAD_UPRW) != old.GetCP15Register(CP15_THREAD_UPRW) ||
+                next->GetCP15Register(CP15_THREAD_URO) != old.GetCP15Register(CP15_THREAD_URO))
+                next.reset();
+            return next;
+        },
+        [&](unsigned i, std::unique_ptr<ARM_Interface> next) noexcept {
+            auto& old = *current[i];
+            // Crossing a CPU boundary may invalidate a reservation. A following
+            // STREX must fail and retry, never succeed using a stale reservation.
+            old.exclusive_.valid = false;
+            old.late_monitor_ = monitor;
+            old.late_backend_ = std::move(next);
+            old.promoted_.store(old.late_backend_.get(), std::memory_order_release);
+        });
+    if (ready)
+        Settings::values.use_cpu_jit = true;
     return ready;
 }
 
@@ -133,7 +139,6 @@ extern "C" __attribute__((visibility("default"))) bool azahar_ios_jit_promote() 
     }
 }
 #endif
-
 
 /*static*/ System System::s_instance;
 
@@ -726,8 +731,8 @@ System::ResultStatus System::Init(Frontend::EmuWindow& emu_window,
 #endif
     {
         for (u32 i = 0; i < num_cores; ++i) {
-            cpu_cores.push_back(std::make_shared<FastInterp::ARM_FastInterp>(
-                *this, *memory, i, timing->GetTimer(i)));
+            cpu_cores.push_back(std::make_shared<FastInterp::ARM_FastInterp>(*this, *memory, i,
+                                                                             timing->GetTimer(i)));
         }
         LibRetro::DisplayMessage("CPU27 backend=fastinterp");
     }
@@ -1154,7 +1159,8 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         auto& native = AOT::session;
         if (native.HasPack()) {
             for (const auto& restored : kernel->GetProcessList()) {
-                if (restored && restored->codeset && restored->codeset->program_id == AOT::state_title) {
+                if (restored && restored->codeset &&
+                    restored->codeset->program_id == AOT::state_title) {
                     native.table = restored->vm_manager.page_table.get();
                     native.Invalidate();
                     break;

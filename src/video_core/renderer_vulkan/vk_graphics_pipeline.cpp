@@ -14,8 +14,8 @@
 #include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
 #ifdef IOS
-#include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_blend_key.h"
+#include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_safety.h"
 #include "video_core/renderer_vulkan/ios_shader_trace.h"
 #endif
@@ -110,9 +110,9 @@ u64 StaticPipelineInfo::OptimizedHash(const Instance& instance, u64 vertex_progr
     // canonicalize an active logic op (NoOp affects the final mask).
     if (static_blending.blend_enable)
         static_blending.logic_op = Pica::FramebufferRegs::LogicOp::Copy;
-    static_blending.value = IOSPipeline::EquationKey(
-        blending.value, blending.blend_enable, blending.color_write_mask,
-        instance.IsDynamicColorWriteMaskSupported());
+    static_blending.value =
+        IOSPipeline::EquationKey(blending.value, blending.blend_enable, blending.color_write_mask,
+                                 instance.IsDynamicColorWriteMaskSupported());
 #endif
     if (instance.IsDynamicBlendEquationSupported()) {
         static_blending.value = 0;
@@ -218,14 +218,16 @@ bool GraphicsPipeline::TryBuild(bool wait_built) {
     if (!shaders_pending && instance.IsPipelineCreationCacheControlSupported()) {
 #ifdef IOS
         try {
-            if (Build(true)) return true;
+            if (Build(true))
+                return true;
         } catch (...) {
             IOSGPU::Latch(IOSGPU::Failure::PipelineCompile);
             MarkDone(false);
             return true; // Terminal result, not an optional compile miss.
         }
 #else
-        if (Build(true)) return true;
+        if (Build(true))
+            return true;
 #endif
     }
     if (IsDone()) {
@@ -395,8 +397,8 @@ bool GraphicsPipeline::Build(bool fail_on_compile_required) {
             IOSShaderTrace::Scope trace{IOSShaderTrace::Stage::ShaderWait};
             const auto deadline = build_deadline;
             const bool done = deadline == std::chrono::steady_clock::time_point{}
-                ? shader->WaitDoneFor(ShaderSafety::CompileWaitLimit)
-                : shader->WaitDoneUntil(deadline);
+                                  ? shader->WaitDoneFor(ShaderSafety::CompileWaitLimit)
+                                  : shader->WaitDoneUntil(deadline);
             if (!done) {
                 IOSGPU::Latch(IOSGPU::Failure::ShaderWait);
                 MarkDone(false);

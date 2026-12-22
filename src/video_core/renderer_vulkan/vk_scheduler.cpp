@@ -4,8 +4,8 @@
 
 #include <algorithm>
 #include <mutex>
-#include "common/logging/log.h"
 #include <utility>
+#include "common/logging/log.h"
 #include "common/microprofile.h"
 #include "common/thread.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
@@ -15,8 +15,8 @@
 #include "citra_libretro/libretro_vk.h"
 #endif
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-#include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/environment.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #include "video_core/renderer_vulkan/ios_gpu_health.h"
 #include "video_core/renderer_vulkan/ios_shader_safety.h"
 #endif
@@ -123,8 +123,8 @@ void Scheduler::FlushWithSubmit(std::function<void(vk::CommandBuffer, u64)> subm
 }
 
 void Scheduler::SetWorkerDependency(std::chrono::steady_clock::time_point deadline) {
-    const auto ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
-                        deadline.time_since_epoch()).count();
+    const auto ns =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(deadline.time_since_epoch()).count();
     worker_dependency_ns.store(ns, std::memory_order_release);
     AZFlight::Mark(AZFlight::WorkerDependencyDeadline, static_cast<std::uint64_t>(ns));
 }
@@ -147,8 +147,8 @@ bool Scheduler::WaitDispatchedWorkFor(std::chrono::milliseconds timeout) {
         if (outcome == Budget::Result::Wait) {
             return true;
         }
-        IOSGPU::Latch(outcome == Budget::Result::DependencyExpired
-                          ? IOSGPU::Failure::ShaderWait : IOSGPU::Failure::WorkerDrain,
+        IOSGPU::Latch(outcome == Budget::Result::DependencyExpired ? IOSGPU::Failure::ShaderWait
+                                                                   : IOSGPU::Failure::WorkerDrain,
                       CurrentTick(), phase);
         return false;
     };
@@ -223,7 +223,8 @@ void Scheduler::DispatchWork() {
                 ql.unlock();
                 IOSGPU::FailAndPark(result == Budget::Result::DependencyExpired
                                         ? IOSGPU::Failure::ShaderWait
-                                        : IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+                                        : IOSGPU::Failure::WorkerBackpressure,
+                                    CurrentTick());
             }
         }
 #endif
@@ -232,14 +233,16 @@ void Scheduler::DispatchWork() {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
             while (!event_cv.wait_until(ql, budget.Next(),
                                         [this] { return work_queue.size() < max_queued_chunks; })) {
-                const auto dep = Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
-                    std::chrono::nanoseconds(worker_dependency_ns.load(std::memory_order_acquire)))};
+                const auto dep = Budget::Time{
+                    std::chrono::duration_cast<Budget::Clock::duration>(std::chrono::nanoseconds(
+                        worker_dependency_ns.load(std::memory_order_acquire)))};
                 const auto result = budget.OnTimeout(Budget::Clock::now(), dep);
                 if (IOSGPU::Failed() || result != Budget::Result::Wait) {
                     ql.unlock();
                     IOSGPU::FailAndPark(result == Budget::Result::DependencyExpired
                                             ? IOSGPU::Failure::ShaderWait
-                                            : IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+                                            : IOSGPU::Failure::WorkerBackpressure,
+                                        CurrentTick());
                 }
             }
 #endif
@@ -250,14 +253,16 @@ void Scheduler::DispatchWork() {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
             while (!event_cv.wait_until(ql, budget.Next(),
                                         [this] { return work_queue.size() < max_queued_chunks; })) {
-                const auto dep = Budget::Time{std::chrono::duration_cast<Budget::Clock::duration>(
-                    std::chrono::nanoseconds(worker_dependency_ns.load(std::memory_order_acquire)))};
+                const auto dep = Budget::Time{
+                    std::chrono::duration_cast<Budget::Clock::duration>(std::chrono::nanoseconds(
+                        worker_dependency_ns.load(std::memory_order_acquire)))};
                 const auto result = budget.OnTimeout(Budget::Clock::now(), dep);
                 if (IOSGPU::Failed() || result != Budget::Result::Wait) {
                     ql.unlock();
                     IOSGPU::FailAndPark(result == Budget::Result::DependencyExpired
                                             ? IOSGPU::Failure::ShaderWait
-                                            : IOSGPU::Failure::WorkerBackpressure, CurrentTick());
+                                            : IOSGPU::Failure::WorkerBackpressure,
+                                        CurrentTick());
                 }
             }
 #endif
@@ -270,7 +275,8 @@ void Scheduler::DispatchWork() {
 #if defined(IOS) && defined(HAVE_LIBRETRO)
     flight.Set(4);
 #endif
-    if (!chunk) AcquireNewChunk();
+    if (!chunk)
+        AcquireNewChunk();
 }
 
 void Scheduler::DispatchFullChunk() {
@@ -286,7 +292,8 @@ void Scheduler::DispatchFullChunk() {
 void Scheduler::ReleaseHeldChunks() {
     // Use the same bounded dispatch path on iOS; also sends the current partial
     // chunk in order. The pass prologue is already closed.
-    if (!held_chunks.empty()) DispatchWork();
+    if (!held_chunks.empty())
+        DispatchWork();
 }
 
 void Scheduler::RecordPrologue() {
@@ -299,7 +306,8 @@ void Scheduler::RecordPrologue() {
             slot->executed = true;
             commands.swap(slot->commands);
         }
-        for (const auto& command : commands) command(cmdbuf);
+        for (const auto& command : commands)
+            command(cmdbuf);
     });
     prologue = std::move(slot);
 }
@@ -403,10 +411,10 @@ void Scheduler::InitializeGpuProfile(const Instance& instance) {
             return;
         }
         gpu_profile_bits = families[family].timestampValidBits;
-        gpu_profile_period =
-            instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
+        gpu_profile_period = instance.GetPhysicalDevice().getProperties().limits.timestampPeriod;
         if (gpu_profile_bits > 64 || !(gpu_profile_period > 0)) {
-            LOG_INFO(Render_Vulkan, "[rb-perf] gpu-timestamp unavailable: invalid timestamp properties");
+            LOG_INFO(Render_Vulkan,
+                     "[rb-perf] gpu-timestamp unavailable: invalid timestamp properties");
             return;
         }
         gpu_profile_device = instance.GetDevice();
@@ -419,7 +427,8 @@ void Scheduler::InitializeGpuProfile(const Instance& instance) {
         LOG_INFO(Render_Vulkan, "[rb-perf] gpu-timestamp enabled bits={} period_ns={}",
                  gpu_profile_bits, gpu_profile_period);
     } catch (...) {
-        LOG_WARNING(Render_Vulkan, "[rb-perf] gpu-timestamp unavailable: query initialization failed");
+        LOG_WARNING(Render_Vulkan,
+                    "[rb-perf] gpu-timestamp unavailable: query initialization failed");
     }
 }
 
@@ -453,10 +462,9 @@ void Scheduler::BeginGpuProfile() {
             ++gpu_profile_missed;
             continue;
         }
-        const u64 mask = gpu_profile_bits == 64 ? ~u64{0}
-                                                : (u64{1} << gpu_profile_bits) - 1;
-        const double elapsed = static_cast<double>((values[2] - values[0]) & mask) *
-                               gpu_profile_period;
+        const u64 mask = gpu_profile_bits == 64 ? ~u64{0} : (u64{1} << gpu_profile_bits) - 1;
+        const double elapsed =
+            static_cast<double>((values[2] - values[0]) & mask) * gpu_profile_period;
         // Discard implausible timestamps, including driver-specific invalid samples.
         if (!(elapsed >= 0 && elapsed <= 60e9)) {
             ++gpu_profile_missed;
@@ -496,8 +504,8 @@ void Scheduler::BeginGpuProfile() {
         gpu_profile_slot = slot;
         gpu_profile_cursor = (slot + 1) % GpuProfileSlots;
         current_cmdbuf.resetQueryPool(*gpu_profile_pool, slot * 2, 2);
-        current_cmdbuf.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe,
-                                      *gpu_profile_pool, slot * 2);
+        current_cmdbuf.writeTimestamp(vk::PipelineStageFlagBits::eTopOfPipe, *gpu_profile_pool,
+                                      slot * 2);
         return;
     }
     ++gpu_profile_missed; // Ring full: skip instrumentation, not GPU work.
@@ -507,8 +515,8 @@ void Scheduler::EndGpuProfile(u64 tick) {
     if (gpu_profile_slot == GpuProfileSlots) {
         return;
     }
-    current_cmdbuf.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe,
-                                  *gpu_profile_pool, gpu_profile_slot * 2 + 1);
+    current_cmdbuf.writeTimestamp(vk::PipelineStageFlagBits::eBottomOfPipe, *gpu_profile_pool,
+                                  gpu_profile_slot * 2 + 1);
     gpu_profile_ticks[gpu_profile_slot] = tick;
     gpu_profile_slot = GpuProfileSlots;
 }

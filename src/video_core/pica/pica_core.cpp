@@ -16,9 +16,9 @@
 #include "video_core/pica/ios_command_plan.h"
 #endif
 #if defined(IOS) && defined(HAVE_LIBRETRO)
+#include "citra_libretro/environment.h"
 #include "citra_libretro/ios_perf_profile.h"
 #include "video_core/pica/ordinary_register_write.h"
-#include "citra_libretro/environment.h"
 #include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
 #endif
 #include "video_core/pica/vertex_loader.h"
@@ -312,15 +312,17 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                             AzaharProfile::NotePicaRegisterNoop();
                         }
                     };
-                    const auto run = command_plans->Run(
-                        cmd_list.head + cmd_list.current_index,
-                        cmd_list.length - cmd_list.current_index, ExpandBitsToBytes, ordinary, write);
+                    const auto run = command_plans->Run(cmd_list.head + cmd_list.current_index,
+                                                        cmd_list.length - cmd_list.current_index,
+                                                        ExpandBitsToBytes, ordinary, write);
                     if (run.words) {
                         delay_generator.AddCommands(run.writes);
                         cmd_list.current_index += run.words;
                         auto& perf = Vulkan::RewindBoxPerf::counters;
-                        if (run.reused) perf.replayed_writes += run.writes;
-                        else ++perf.compiled_runs;
+                        if (run.reused)
+                            perf.replayed_writes += run.writes;
+                        else
+                            ++perf.compiled_runs;
                         continue;
                     }
                 }
@@ -355,7 +357,8 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                         const u32 id = ids[i];
                         const u32 write_mask = ExpandBitsToBytes[masks[i]];
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-                        if (UpdateOrdinaryRegister(regs.internal.reg_array[id], values[i], write_mask)) {
+                        if (UpdateOrdinaryRegister(regs.internal.reg_array[id], values[i],
+                                                   write_mask)) {
                             dirty_regs.Set(id);
                         } else {
                             AzaharProfile::NotePicaRegisterNoop();
@@ -366,7 +369,8 @@ void PicaCore::ProcessCmdList(PAddr list, u32 size, bool ignore_list) [[hot]] {
                             regs.internal.reg_array[id] = values[i];
                         } else {
                             regs.internal.reg_array[id] =
-                                (regs.internal.reg_array[id] & ~write_mask) | (values[i] & write_mask);
+                                (regs.internal.reg_array[id] & ~write_mask) |
+                                (values[i] & write_mask);
                         }
                         dirty_regs.Set(id);
 #endif
@@ -921,8 +925,7 @@ void PicaCore::WriteInternalRegBatch(u32 id, const u32* values, u32 count, u32 m
     delay_generator.AddCommands(count);
     const u32 write_mask = ExpandBitsToBytes[mask];
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    if (!reg_impl_flags_lut[id].NeedsSpecialHandling() &&
-        !reg_impl_flags_lut[id].SupportsBatch()) {
+    if (!reg_impl_flags_lut[id].NeedsSpecialHandling() && !reg_impl_flags_lut[id].SupportsBatch()) {
         if (UpdateOrdinaryRegister(regs.internal.reg_array[id], values[count - 1], write_mask))
             dirty_regs.Set(id);
         else
@@ -1297,10 +1300,9 @@ VideoCore::RasterizerInterface::DrawCover PicaCore::ComputeDrawCover(bool is_ind
                          (topology == PipelineRegs::TriangleTopology::Shader &&
                           pipeline.use_gs != PipelineRegs::UseGS::Yes);
     const bool two_triangles =
-        (as_list && count == 6) ||
-        ((topology == PipelineRegs::TriangleTopology::Strip ||
-          topology == PipelineRegs::TriangleTopology::Fan) &&
-         count == 4);
+        (as_list && count == 6) || ((topology == PipelineRegs::TriangleTopology::Strip ||
+                                     topology == PipelineRegs::TriangleTopology::Fan) &&
+                                    count == 4);
     // Only a draw that may replace a whole target is worth the CPU: one writing depth with any
     // value (no depth test or an always-passing one) or writing all colour channels unblended.
     const bool writes_depth =
@@ -1484,8 +1486,8 @@ VideoCore::RasterizerInterface::DrawCover PicaCore::ComputeDrawCover(bool is_ind
             if (ndc[v].x == ndc[w].x && ndc[v].y == ndc[w].y) {
                 bool counted = false;
                 for (u32 k = 0; k < shared; ++k) {
-                    counted = counted ||
-                              (shared_ends[k].x == ndc[v].x && shared_ends[k].y == ndc[v].y);
+                    counted =
+                        counted || (shared_ends[k].x == ndc[v].x && shared_ends[k].y == ndc[v].y);
                 }
                 if (!counted) {
                     if (shared == 2) {

@@ -3,8 +3,8 @@
 // Refer to the misc/licenses/gplv2.txt file included.
 
 #include <limits>
-#include <nihstro/shader_bytecode.h>
 #include <utility>
+#include <nihstro/shader_bytecode.h>
 #include "common/assert.h"
 #include "common/bit_set.h"
 #include "common/hash.h"

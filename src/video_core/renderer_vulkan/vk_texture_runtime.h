@@ -304,9 +304,9 @@ public:
     /// Returns a copy of the upscaled image handle, used for feedback loops.
     // A blend-only snapshot may request a bounded level-zero pixel rectangle.
     // Callers sampling arbitrary coordinates must leave it unset.
-    vk::ImageView CopyImageView(
-        std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt,
-        std::optional<u32> channel_reads = std::nullopt, bool stream_feedback = false) noexcept;
+    vk::ImageView CopyImageView(std::optional<Common::Rectangle<u32>> blend_rect = std::nullopt,
+                                std::optional<u32> channel_reads = std::nullopt,
+                                bool stream_feedback = false) noexcept;
 
     /// Returns the framebuffer view of the surface image
     vk::ImageView FramebufferView() noexcept {
@@ -413,7 +413,8 @@ public:
     /// partly writes the image outside a render pass.
     mutable bool stencil_virtual{};
     u8 stencil_value{};
-    u64 stencil_write_frame{}; ///< RasterizerVulkan frame of the last draw writing the stencil (0: none)
+    u64 stencil_write_frame{}; ///< RasterizerVulkan frame of the last draw writing the stencil (0:
+                               ///< none)
 };
 
 class Framebuffer : public VideoCore::FramebufferParams {

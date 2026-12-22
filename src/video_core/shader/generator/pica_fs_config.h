@@ -101,7 +101,6 @@ struct FramebufferConfig {
                 custom_depth_map || minus_one_to_one_range);
     }
 
-
     static consteval u64 StructHash() {
         constexpr u64 STRUCT_VERSION = 1;
 
@@ -221,7 +220,6 @@ struct TextureConfig {
     /// to that level and the min/mag choice cannot change the filter, so a constant LOD selects
     /// the same texels with the same weights as the PICA formula. Bit i: unit i.
     [[nodiscard]] static u32 LodFreeUnits(const Pica::TexturingRegs& regs);
-
 
     static consteval u64 StructHash() {
         constexpr u64 STRUCT_VERSION = 1;

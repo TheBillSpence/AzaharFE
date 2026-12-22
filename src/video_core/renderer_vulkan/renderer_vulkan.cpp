@@ -14,15 +14,15 @@
 #include "common/settings.h"
 #include "core/core.h"
 #include "core/core_timing.h"
-#include "core/perf_stats.h"
 #include "core/frontend/emu_window.h"
+#include "core/perf_stats.h"
 #include "video_core/gpu.h"
 #include "video_core/pica/pica_core.h"
-#include "video_core/renderer_vulkan/renderer_vulkan.h"
 #include "video_core/renderer_vulkan/ios_frame_pair.h"
+#include "video_core/renderer_vulkan/renderer_vulkan.h"
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-#include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/environment.h"
+#include "citra_libretro/ios_flight_recorder.h"
 #endif
 #include "video_core/renderer_vulkan/vk_memory_util.h"
 #include "video_core/renderer_vulkan/vk_rewindbox_perf.h"
@@ -155,7 +155,8 @@ RendererVulkan::~RendererVulkan() {
     device.waitIdle();
 
     device.destroyShaderModule(present_vertex_shader);
-    if (pair_vertex_shader) device.destroyShaderModule(pair_vertex_shader);
+    if (pair_vertex_shader)
+        device.destroyShaderModule(pair_vertex_shader);
     for (u32 i = 0; i < PRESENT_PIPELINES; i++) {
         device.destroyPipeline(present_pipelines[i]);
         device.destroyShaderModule(present_shaders[i]);
@@ -196,8 +197,8 @@ void RendererVulkan::PrepareRendertarget() {
         // and cache lookup are identical. Share only the sampled view and UVs,
         // never the owning TextureInfo (each owns its own allocation).
         if (i == 1) {
-            const PAddr left = framebuffer.active_fb == 0 ? framebuffer.address_left1
-                                                          : framebuffer.address_left2;
+            const PAddr left =
+                framebuffer.active_fb == 0 ? framebuffer.address_left1 : framebuffer.address_left2;
             const PAddr right = framebuffer.active_fb == 0 ? framebuffer.address_right1
                                                            : framebuffer.address_right2;
             if (left != 0 && screen_infos[0].image_view &&
@@ -358,9 +359,9 @@ void RendererVulkan::CompileShaders() {
                                      vk::ShaderStageFlagBits::eVertex, device, pair_define);
     }
 #endif
-    present_shaders[0] = Compile(HostShaders::VULKAN_PRESENT_FRAG,
-                                 vk::ShaderStageFlagBits::eFragment, device,
-                                 pair_vertex_shader ? pair_define : preamble);
+    present_shaders[0] =
+        Compile(HostShaders::VULKAN_PRESENT_FRAG, vk::ShaderStageFlagBits::eFragment, device,
+                pair_vertex_shader ? pair_define : preamble);
     present_shaders[1] = Compile(HostShaders::VULKAN_PRESENT_ANAGLYPH_FRAG,
                                  vk::ShaderStageFlagBits::eFragment, device, preamble);
     present_shaders[2] = Compile(HostShaders::VULKAN_PRESENT_INTERLACED_FRAG,
@@ -1113,10 +1114,9 @@ void RendererVulkan::DrawScreens(Frame* frame, const Layout::FramebufferLayout& 
         // The normal mono shader has two unused vec4 slots. Pass the second
         // rectangle and UV bounds there and reuse the first quad's draw.
         const auto& uv = screen_infos[2].texcoords;
-        draw_info.i_resolution = Common::MakeVec(static_cast<float>(bottom_screen.left),
-                                                static_cast<float>(bottom_screen.top),
-                                                static_cast<float>(bottom_screen.right),
-                                                static_cast<float>(bottom_screen.bottom));
+        draw_info.i_resolution = Common::MakeVec(
+            static_cast<float>(bottom_screen.left), static_cast<float>(bottom_screen.top),
+            static_cast<float>(bottom_screen.right), static_cast<float>(bottom_screen.bottom));
         draw_info.o_resolution = Common::MakeVec(uv.bottom, uv.left, uv.top, uv.right);
         draw_info.layer = layout.is_rotated ? 2 : 3;
         DrawTopScreen(layout, top_screen);
@@ -1276,16 +1276,18 @@ void RendererVulkan::SwapBuffers() {
 
 void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& layout) {
 #ifdef IOS
-    if (!AzaharProfile::Enabled()) return;
+    if (!AzaharProfile::Enabled())
+        return;
 #else
-    if (std::getenv("TEXEL_3DS_PERF") == nullptr) return;
+    if (std::getenv("TEXEL_3DS_PERF") == nullptr)
+        return;
 #endif
     const u64 now = RewindBoxPerf::NowNs();
     const u32 scale = Settings::values.resolution_factor.GetValue();
     // Do not mix resolutions/layouts in a single 600-frame performance window.
     // Wall time still includes real stalls and frontend pauses; none are filtered out.
-    if (rb_perf_start_ns == 0 || scale != rb_perf_scale ||
-        layout.width != rb_perf_width || layout.height != rb_perf_height) {
+    if (rb_perf_start_ns == 0 || scale != rb_perf_scale || layout.width != rb_perf_width ||
+        layout.height != rb_perf_height) {
         rb_perf_start_ns = rb_perf_last_ns = now;
         rb_perf_guest_start_us = system.CoreTiming().GetGlobalTimeUs().count();
         rb_perf_game_start = system.perf_stats->GetGameFrameCount();
@@ -1316,7 +1318,8 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
     rb_perf_last_cpu_ns = cpu_now;
     ++rb_perf_frames;
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-    if (rb_perf_frames < RewindBoxPerf::kFramesPerLine && now - rb_perf_start_ns < 5'000'000'000ULL) {
+    if (rb_perf_frames < RewindBoxPerf::kFramesPerLine &&
+        now - rb_perf_start_ns < 5'000'000'000ULL) {
 #else
     if (rb_perf_frames < RewindBoxPerf::kFramesPerLine) {
 #endif
@@ -1338,9 +1341,9 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
         if (rb_perf_frame_us.empty()) {
             return 0.0;
         }
-        const std::size_t index = std::min(
-            rb_perf_frame_us.size() - 1,
-            static_cast<std::size_t>(p * static_cast<double>(rb_perf_frame_us.size())));
+        const std::size_t index =
+            std::min(rb_perf_frame_us.size() - 1,
+                     static_cast<std::size_t>(p * static_cast<double>(rb_perf_frame_us.size())));
         return static_cast<double>(rb_perf_frame_us[index]) / 1000.0;
     };
     // Frames late against a 60 Hz deadline, and frames that missed two of them (hitches).
@@ -1376,58 +1379,55 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
     LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar workload frames={} scale={} window_ms={:.2f} per_frame "
              "pass_begins={:.2f} managed={:.2f} clears={:.2f} blit={:.2f} screen={:.2f} "
-             "partial_held={:.2f} partial_folded={:.2f} submission_ms={:.3f} completion_ms={:.3f} pipeline_ms={:.3f}",
+             "partial_held={:.2f} partial_folded={:.2f} submission_ms={:.3f} completion_ms={:.3f} "
+             "pipeline_ms={:.3f}",
              rb_perf_frames, rb_perf_scale, seconds * 1000.0,
-             per_frame(c.passes + c.partial + c.rp_blits + c.screen_passes),
-             per_frame(c.passes), per_frame(c.partial), per_frame(c.rp_blits),
-             per_frame(c.screen_passes), per_frame(c.partial_held), per_frame(c.partial_folded),
-             ms_per_frame(c.gate_wait_ns),
+             per_frame(c.passes + c.partial + c.rp_blits + c.screen_passes), per_frame(c.passes),
+             per_frame(c.partial), per_frame(c.rp_blits), per_frame(c.screen_passes),
+             per_frame(c.partial_held), per_frame(c.partial_folded), ms_per_frame(c.gate_wait_ns),
              ms_per_frame(completion_ns), ms_per_frame(pipeline_wait));
 #endif
     // Two lines: the frontend's log callback formats into 1024 bytes and cut the single line of the
     // seventh series after trim_mpx. The first line keeps its fields and their order.
-    LOG_INFO(Render_Vulkan,
-             "[rb-perf] azahar frames={} fps={:.1f} res={} out={}x{} per frame: passes={:.1f} "
-             "folded={:.2f} flushed={:.2f} partial={:.2f} kept={:.1f} uploads={:.1f} "
-             "upload_kb={:.0f} downloads={:.2f} copies={:.1f} blits={:.1f} transfers={:.2f} "
-             "fills={:.2f} submits={:.1f} finishes={:.2f} finish_ms={:.2f} sync_ms={:.2f} "
-             "present_ms={:.2f} deferred={:.2f} replaced={:.2f} touched={:.2f} held={:.2f} "
-             "missed={:.2f} retained={:.2f} created={:.2f} created_mb={:.1f} migrated={:.2f} "
-             "fb_copies={:.2f} worker_ms={:.2f} frame_ms_p50={:.2f} p95={:.2f} p99={:.2f} "
-             "max={:.2f} rp_blits={:.2f} propagated={:.2f} discarded={:.2f} cpu_ms={:.2f} "
+    LOG_INFO(
+        Render_Vulkan,
+        "[rb-perf] azahar frames={} fps={:.1f} res={} out={}x{} per frame: passes={:.1f} "
+        "folded={:.2f} flushed={:.2f} partial={:.2f} kept={:.1f} uploads={:.1f} "
+        "upload_kb={:.0f} downloads={:.2f} copies={:.1f} blits={:.1f} transfers={:.2f} "
+        "fills={:.2f} submits={:.1f} finishes={:.2f} finish_ms={:.2f} sync_ms={:.2f} "
+        "present_ms={:.2f} deferred={:.2f} replaced={:.2f} touched={:.2f} held={:.2f} "
+        "missed={:.2f} retained={:.2f} created={:.2f} created_mb={:.1f} migrated={:.2f} "
+        "fb_copies={:.2f} worker_ms={:.2f} frame_ms_p50={:.2f} p95={:.2f} p99={:.2f} "
+        "max={:.2f} rp_blits={:.2f} propagated={:.2f} discarded={:.2f} cpu_ms={:.2f} "
 #if defined(IOS) && defined(HAVE_LIBRETRO)
-             "vk_cpu_ms={:.2f} gpu_ms=separate_timestamp_log rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
+        "vk_cpu_ms={:.2f} gpu_ms=separate_timestamp_log rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
 #else
-             "vk_cpu_ms={:.2f} gpu_ms=unmeasured rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
+        "vk_cpu_ms={:.2f} gpu_ms=unmeasured rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
 #endif
-             "disp_scale={} cs_blits={:.2f} blit_mpx={:.1f} drawn_mpx={:.1f}",
-             rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
-             Settings::values.resolution_factor.GetValue(), layout.width, layout.height,
-             per_frame(c.passes), per_frame(c.folded), per_frame(c.flushed),
-             per_frame(c.partial), per_frame(c.kept), per_frame(c.uploads),
-             per_frame(c.upload_bytes) / 1024.0, per_frame(c.downloads), per_frame(c.copies),
-             per_frame(c.blits), per_frame(c.transfers), per_frame(c.fills),
-             per_frame(c.submits), per_frame(c.finishes),
-             ms_per_frame(c.finish_ns), ms_per_frame(c.sync_ns), ms_per_frame(c.present_ns),
-             per_frame(c.deferred), per_frame(c.replaced), per_frame(c.touched),
-             per_frame(c.held), per_frame(c.missed), per_frame(c.retained),
-             per_frame(c.created), per_frame(c.created_bytes) / (1024.0 * 1024.0),
-             per_frame(c.migrated), per_frame(c.fb_copies), ms_per_frame(c.worker_ns),
-             percentile_ms(0.50), percentile_ms(0.95), percentile_ms(0.99),
-             rb_perf_frame_us.empty() ? 0.0
-                                      : static_cast<double>(rb_perf_frame_us.back()) / 1000.0,
-             per_frame(c.rp_blits), per_frame(c.propagated), per_frame(c.discarded),
-             ms_per_frame(c.cpu_ns), ms_per_frame(worker_cpu),
-             per_frame(c.rt_pixels) / 1e6, c.rt_width, c.rt_height, c.disp_width, c.disp_height,
-             c.disp_min_width, c.disp_min_height, c.disp_scale, per_frame(c.cs_blits),
-             per_frame(c.blit_pixels) / 1e6, per_frame(c.drawn_pixels) / 1e6);
+        "disp_scale={} cs_blits={:.2f} blit_mpx={:.1f} drawn_mpx={:.1f}",
+        rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
+        Settings::values.resolution_factor.GetValue(), layout.width, layout.height,
+        per_frame(c.passes), per_frame(c.folded), per_frame(c.flushed), per_frame(c.partial),
+        per_frame(c.kept), per_frame(c.uploads), per_frame(c.upload_bytes) / 1024.0,
+        per_frame(c.downloads), per_frame(c.copies), per_frame(c.blits), per_frame(c.transfers),
+        per_frame(c.fills), per_frame(c.submits), per_frame(c.finishes), ms_per_frame(c.finish_ns),
+        ms_per_frame(c.sync_ns), ms_per_frame(c.present_ns), per_frame(c.deferred),
+        per_frame(c.replaced), per_frame(c.touched), per_frame(c.held), per_frame(c.missed),
+        per_frame(c.retained), per_frame(c.created), per_frame(c.created_bytes) / (1024.0 * 1024.0),
+        per_frame(c.migrated), per_frame(c.fb_copies), ms_per_frame(c.worker_ns),
+        percentile_ms(0.50), percentile_ms(0.95), percentile_ms(0.99),
+        rb_perf_frame_us.empty() ? 0.0 : static_cast<double>(rb_perf_frame_us.back()) / 1000.0,
+        per_frame(c.rp_blits), per_frame(c.propagated), per_frame(c.discarded),
+        ms_per_frame(c.cpu_ns), ms_per_frame(worker_cpu), per_frame(c.rt_pixels) / 1e6, c.rt_width,
+        c.rt_height, c.disp_width, c.disp_height, c.disp_min_width, c.disp_min_height, c.disp_scale,
+        per_frame(c.cs_blits), per_frame(c.blit_pixels) / 1e6, per_frame(c.drawn_pixels) / 1e6);
     LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar feedback frames={} copies={:.2f} blend_requests={:.2f} "
              "blend_elided={:.2f} partial={:.2f} copied_mpx={:.2f} full_mpx={:.2f} "
              "saved_mpx={:.2f} guest_reused={:.2f} general={:.2f} split={:.2f} gap_mpx={:.3f}",
              rb_perf_frames, per_frame(c.fb_copies), per_frame(c.fb_blend_requests),
-             per_frame(c.fb_blend_elided), per_frame(c.fb_partial_copies), per_frame(c.fb_copy_pixels) / 1e6,
-             per_frame(c.fb_full_pixels) / 1e6,
+             per_frame(c.fb_blend_elided), per_frame(c.fb_partial_copies),
+             per_frame(c.fb_copy_pixels) / 1e6, per_frame(c.fb_full_pixels) / 1e6,
              per_frame(c.fb_full_pixels - c.fb_copy_pixels) / 1e6, per_frame(c.fb_guest_reused),
              per_frame(c.fb_general), per_frame(c.fb_split), per_frame(c.fb_split_pixels) / 1e6);
     if (c.compiled_runs || c.replayed_writes || c.screen_pairs || c.reuse_candidates) {
@@ -1442,9 +1442,9 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
                  "[rb-perf] azahar draw paths frames={} materials={} plan_hits={} dead_stages={} "
                  "unlit={} alpha_removed={} rejected={} fixed_hits={} index_hits={} "
                  "linear_draws={} upload_bytes_saved={}",
-                 rb_perf_frames, c.material_draws, c.material_hits, c.removed_stages, c.lights_elided,
-                 c.alpha_elided, c.rejected_draws, c.fixed_hits, c.index_hits, c.linear_draws,
-                 c.draw_bytes_saved);
+                 rb_perf_frames, c.material_draws, c.material_hits, c.removed_stages,
+                 c.lights_elided, c.alpha_elided, c.rejected_draws, c.fixed_hits, c.index_hits,
+                 c.linear_draws, c.draw_bytes_saved);
     }
     if (c.channel_requests) {
         LOG_INFO(Render_Vulkan,
@@ -1452,7 +1452,8 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
                  "control_copies={:.2f} actual_copies={:.2f} control_mpx={:.3f} actual_mpx={:.3f}",
                  rb_perf_frames, per_frame(c.channel_requests), per_frame(c.channel_subset),
                  per_frame(c.channel_control_copies), per_frame(c.channel_actual_copies),
-                 per_frame(c.channel_control_pixels) / 1e6, per_frame(c.channel_actual_pixels) / 1e6);
+                 per_frame(c.channel_control_pixels) / 1e6,
+                 per_frame(c.channel_actual_pixels) / 1e6);
     }
     LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar waits frames={} stream_calls={:.2f} stream_cached={:.2f} "
@@ -1478,18 +1479,18 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              per_frame(c.alpha_test), per_frame(c.fs_scissor), per_frame(c.scissor_excl),
              per_frame(c.resumed), per_frame(c.split_upload), per_frame(c.split_surface),
              per_frame(c.split_other), per_frame(c.stencil_virtual), per_frame(c.stencil_dropped),
-             per_frame(c.stencil_materialized), per_frame(c.stencil_splits),
-             per_frame(c.trimmed), per_frame(c.trim_pixels) / 1e6, per_frame(c.trim_splits),
-             per_frame(c.hoisted_uploads), per_frame(c.hoisted_inits), per_frame(c.held_chunks),
-             per_frame(c.desc_reused), per_frame(c.lod_free), per_frame(c.xfer_drawn),
-             per_frame(c.xfer_other), frames_over(20000), frames_over(33400), pipelines,
+             per_frame(c.stencil_materialized), per_frame(c.stencil_splits), per_frame(c.trimmed),
+             per_frame(c.trim_pixels) / 1e6, per_frame(c.trim_splits), per_frame(c.hoisted_uploads),
+             per_frame(c.hoisted_inits), per_frame(c.held_chunks), per_frame(c.desc_reused),
+             per_frame(c.lod_free), per_frame(c.xfer_drawn), per_frame(c.xfer_other),
+             frames_over(20000), frames_over(33400), pipelines,
              static_cast<double>(pipeline_ns) / 1e6, static_cast<double>(pipeline_wait) / 1e6,
              per_frame(c.cover_color), per_frame(c.cover_depth), per_frame(c.cover_stencil),
              per_frame(c.cover_pixels) / 1e6);
     const s64 guest_now_us = system.CoreTiming().GetGlobalTimeUs().count();
     const u64 game_now = system.perf_stats->GetGameFrameCount();
-    const bool valid_speed = seconds > 0.0 && guest_now_us >= rb_perf_guest_start_us &&
-                             game_now >= rb_perf_game_start;
+    const bool valid_speed =
+        seconds > 0.0 && guest_now_us >= rb_perf_guest_start_us && game_now >= rb_perf_game_start;
     LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar speed valid={} speed_pct={:.1f} vblank_fps={:.1f} "
              "game_fps={:.1f} hoisted_copies={:.2f} aliased_eye_resolves={:.2f}",
@@ -1505,7 +1506,6 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
     rb_perf_frame_us.clear();
     rb_perf_start_ns = now;
 }
-
 
 void RendererVulkan::LimitFramesAheadOfGpu() {
     if (previous_game_frame_tick != 0) {

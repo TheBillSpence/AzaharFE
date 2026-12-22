@@ -11,8 +11,8 @@ bool CanPairScreens(const Layout& layout) {
     const auto& b = layout.bottom_screen;
     return layout.top_screen_enabled && layout.bottom_screen_enabled &&
            !layout.additional_screen_enabled && layout.top_opacity == 1 &&
-           layout.bottom_opacity == 1 && a.right > a.left && a.bottom > a.top &&
-           b.right > b.left && b.bottom > b.top &&
+           layout.bottom_opacity == 1 && a.right > a.left && a.bottom > a.top && b.right > b.left &&
+           b.bottom > b.top &&
            (a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top);
 }
 } // namespace Vulkan

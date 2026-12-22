@@ -161,7 +161,8 @@ void RasterizerCache<T>::RunGarbageCollector(bool allow_recycling) {
             const Surface& surface = slot_surfaces[it->surface_id];
             if (!surface.IsCustom()) {
                 const u64 scaled_pixels = u64{surface.GetScaledWidth()} * surface.GetScaledHeight();
-                const u64 bytes = u64{surface.GetInternalBytesPerPixel()} *
+                const u64 bytes =
+                    u64{surface.GetInternalBytesPerPixel()} *
                     (u64{surface.width} * surface.height +
                      (surface.res_scale != 1 ? scaled_pixels : 0) +
                      (surface.sample_count > 1 ? scaled_pixels * surface.sample_count : 0)) *

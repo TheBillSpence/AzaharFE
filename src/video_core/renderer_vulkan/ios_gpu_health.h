@@ -44,8 +44,7 @@ inline std::atomic<std::uint64_t> acquire_deferred{0};
 // Wait phase is captured before the scheduler scope restores its marker.
 // 0 = not a scheduler wait, 1 = queue drain, 2 = execution mutex, 3 = submission.
 enum class DrainPhase : std::uint64_t { None, Queue, Execution, Submission };
-inline void Latch(Failure reason, std::uint64_t tick = 0,
-                  DrainPhase wait = DrainPhase::None) {
+inline void Latch(Failure reason, std::uint64_t tick = 0, DrainPhase wait = DrainPhase::None) {
     std::uint64_t expected = 0;
     const auto value = (tick << 8) | static_cast<std::uint64_t>(reason);
     const bool first = failure.compare_exchange_strong(expected, value, std::memory_order_release,
@@ -59,8 +58,7 @@ inline void Latch(Failure reason, std::uint64_t tick = 0,
                       AZFlight::Get(record, AZFlight::SchedulerWorker));
         AZFlight::Put(record, AZFlight::FailureDriver,
                       AZFlight::Get(record, AZFlight::DriverWorker));
-        AZFlight::Put(record, AZFlight::FailureMetal,
-                      AZFlight::Get(record, AZFlight::MetalSubmit));
+        AZFlight::Put(record, AZFlight::FailureMetal, AZFlight::Get(record, AZFlight::MetalSubmit));
         AZFlight::Put(record, AZFlight::FailureDependencyDeadline,
                       AZFlight::Get(record, AZFlight::WorkerDependencyDeadline));
         AZFlight::Publish(record, AZFlight::FailureContextReady, value);

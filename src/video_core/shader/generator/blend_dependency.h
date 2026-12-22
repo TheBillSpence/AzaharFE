@@ -7,7 +7,8 @@ namespace Pica::Shader {
 // source product must also be independent of destination color/alpha.
 template <typename Factor>
 constexpr bool IsSourceOnlyMinMax(Factor src, Factor dst) {
-    if (dst != Factor::Zero) return false;
+    if (dst != Factor::Zero)
+        return false;
     switch (src) {
     case Factor::Zero:
     case Factor::One:

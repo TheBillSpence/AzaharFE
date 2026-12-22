@@ -19,9 +19,9 @@ FramebufferConfig::FramebufferConfig(const Pica::RegsInternal& regs) {
 
     alphablend_enable.Assign(output_merger.alphablend_enable);
     requested_logic_op = output_merger.logic_op;
-    custom_depth_map.Assign(
-        regs.rasterizer.depthmap_enable == Pica::RasterizerRegs::DepthBuffering::ZBuffering &&
-        !shadow_rendering && !IsIdentityDepthMap(regs.rasterizer));
+    custom_depth_map.Assign(regs.rasterizer.depthmap_enable ==
+                                Pica::RasterizerRegs::DepthBuffering::ZBuffering &&
+                            !shadow_rendering && !IsIdentityDepthMap(regs.rasterizer));
 
     logic_op.Assign(Pica::FramebufferRegs::LogicOp::Copy);
 

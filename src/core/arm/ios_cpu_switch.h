@@ -10,10 +10,12 @@ namespace Core::IOSCPU {
 template <class CPU, class Prepare, class Commit>
 bool StageAll(unsigned cores, Prepare prepare, Commit commit) {
     std::array<std::unique_ptr<CPU>, 4> staged{};
-    if (!cores || cores > staged.size()) return false;
+    if (!cores || cores > staged.size())
+        return false;
     for (unsigned i = 0; i < cores; ++i) {
         staged[i] = prepare(i);
-        if (!staged[i]) return false;
+        if (!staged[i])
+            return false;
     }
     for (unsigned i = 0; i < cores; ++i)
         commit(i, std::move(staged[i]));
@@ -25,7 +27,8 @@ struct LatePermission {
     Clock::time_point next{};
     bool armed{};
     bool Due(Clock::time_point now, bool resumed, bool suspended, bool stopping) {
-        if (!armed || suspended || stopping || (!resumed && now < next)) return false;
+        if (!armed || suspended || stopping || (!resumed && now < next))
+            return false;
         next = now + std::chrono::milliseconds(500);
         return true;
     }

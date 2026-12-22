@@ -7,8 +7,8 @@ namespace Vulkan::IOSPipeline {
 // Mirrors the two 11-bit factor/equation groups and the two fragment
 // emulation bits of BlendingState. This only affects the driver lookup.
 // Preserve the full guest state in the disk cache and fragment shader ID.
-constexpr std::uint32_t EquationKey(std::uint32_t bits, bool enabled,
-                                    unsigned mask, bool dynamic_mask) {
+constexpr std::uint32_t EquationKey(std::uint32_t bits, bool enabled, unsigned mask,
+                                    bool dynamic_mask) {
     if (!enabled)
         return 0;
     if (dynamic_mask)

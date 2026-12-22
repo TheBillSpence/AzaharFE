@@ -41,7 +41,9 @@ public:
 
     // Uniform blocks can be reused by later draws without a new upload. Keep
     // their allocation watches live through the last recorded use.
-    u64 Generation() const noexcept { return generation; }
+    u64 Generation() const noexcept {
+        return generation;
+    }
     std::size_t LastCommitWatch() const noexcept {
         return current_watch_cursor - 1;
     }

@@ -75,7 +75,8 @@ public:
             int n = std::snprintf(line, sizeof(line), "AOT27 hints1=%016llX.%016llX",
                                   (unsigned long long)title, (unsigned long long)hash);
             for (size_t i = start; i < std::min(count, start + 8); ++i)
-                n += std::snprintf(line + n, sizeof(line) - n, " %08X/%u", best[i].pc, best[i].hits);
+                n +=
+                    std::snprintf(line + n, sizeof(line) - n, " %08X/%u", best[i].pc, best[i].hits);
             emit(line);
         }
     }
