@@ -1,3 +1,6 @@
+> **Latest handoff · December 22, 2026**
+> [Build 101](#build-101) is the test candidate for cache reuse, lower state memory and gameplay timing. The Mac build is pending. The public v1.3.0 release stays on Build 99.
+
 > **Latest handoff · December 20, 2026**
 > [Build 100](#build-100) is a stability test for the Build 99 debugger interruption and a separate FastInterp freeze. The public v1.3.0 tag still points at Build 99. The new candidate needs iPhone verification. Leave long GitHub builds in the background.
 
@@ -1408,3 +1411,29 @@ The recorder is 1064 bytes with the original 896-byte v9 prefix layout. The offl
 Local optimized and ASan/UBSan builds passed the lease, debugger readiness, late promotion, saturated queue and Flight tests. An isolated guard-page harness used the production fast paths with mock guest memory for 16,384 scalar round trips, every page offset, and unmapped tails. Clang parsed the changed ARC coordinator methods with platform stubs. The viewer checks covered both uploaded log pairs and a synthetic v10 report. Raw logs and personal game data stay outside the repository.
 
 Build 100 was queued at the last check. On an iPhone test first launch with the universal script, re-open after Stop, test a detached session and late attachment, then replay the same scene on FastInterp. Check JIT27LINK, the ARM64 test result and guestJIT separately. If a stall clears, keep the new STALL27 sample and returned lines together with both binary files. No device performance or resolved-crash claim yet.
+
+<a id="build-101"></a>
+
+## Build 101 · December 22, 2026 · JIT address spaces, state memory and gameplay timing
+
+[Source](https://github.com/TheBillSpence/AzaharFE/commit/cb06dbcc2e5760eab15d15dede0e92b83960014e) · [IPA and ARM64 tests](https://github.com/TheBillSpence/AzaharFE/actions/runs/51189345924) · [Multiplatform](https://github.com/TheBillSpence/AzaharFE/actions/runs/51189345857) · [Libretro](https://github.com/TheBillSpence/AzaharFE/actions/runs/51189346004)
+
+Build 100 completed successfully. The last device logs reviewed are from Build 99. Those logs show a debugger interruption and a separate long frame in recovery mode. There is no confirmed cause of the stall or phone FPS improvement yet. Keep the Build 99 public release separate from these test builds.
+
+The first Mac job compiled the iPhone shell but lost access to GitHub while fetching pinned dependencies. The exact Oaknut revision was available in an independent checkout. The failed job was retried on the same source. Check the run linked above for the final IPA and attestation result.
+
+### Changes and coverage
+
+- On iOS, Dynarmic skips the register round trip when the kernel selects the current page table again. Each core can reuse its bootstrap and game cache leases for additional address spaces without growing the startup reservation. Only an inactive cache may be replaced. A partial startup now releases its leases on allocation failure. This does not solve a debugger disconnect before the first cache exists.
+- The iOS state writer serializes in 1 MiB pieces, pledges the byte count to Zstandard and releases consumed pieces. Loading borrows the input and reads directly from the decompressed vector. A failed save clears the busy flag. An interrupted restore stops the session until full shutdown. State envelopes and per-build slot keys stay the same. Use ordinary in-game saves when upgrading.
+- The Vulkan log now selects its GPU label outside the logging macro for MSVC. [Formatting](https://github.com/TheBillSpence/AzaharFE/commit/e2592b98668492e56050880d8f134a147b7dc596) is isolated from the functional patch. The [format check](https://github.com/TheBillSpence/AzaharFE/actions/runs/51189345984), [headless Vulkan bridge](https://github.com/TheBillSpence/AzaharFE/actions/runs/51189345890) and [software rasterizer](https://github.com/TheBillSpence/AzaharFE/actions/runs/51189345902) passed.
+- All 27 Linux ARM64 harness cases passed. A separate local x86-64 Dynarmic fixture ran 3,000 guest sequences with different instructions at the same address across five spaces and six optimization modes. The pool, late JIT and state tests passed ASan and UBSan with leak detection off. The pinned Boost and Zstandard versions passed all 20 archive and raw stream cases in `tools/ios-input-tests/state_stream.cpp`.
+- A synthetic Linux benchmark fed 267 MiB of repeated bytes to the old and new staging paths in isolated processes. Median peak RSS in three runs dropped from about 538 to 273 MiB on save and from 536 to 270 MiB on load. These measurements exclude game and GPU memory. Real states vary with contents, allocator and compression ratio.
+
+### Compare one game scene
+
+1. On the same iPhone and build, create a single state in a repeatable Metal Gear Solid 3D scene. Start at 1× with the same graphics settings, speed limit and cache conditions. Disable detailed profiling and shader JIT throughout. Allow the device to cool between runs.
+2. Restart for each mode, let startup settle, then load that exact slot once. Leave the controls alone for at least 45 seconds, longer if emulation is slow. Save separate copies of `AzaharJITDiagnostics.txt` before rotation. FastInterp needs both bundled native code and CPU JIT off. Dynarmic needs bundled code off and CPU JIT active. Native ARM64 needs a matching personal pack for this build. The standard IPA contains no game code.
+3. Match the nonzero `BENCH27 scene` value, build, renderer, graphics profile and thermal state. Skip recovery runs, invalid windows, mixed modes and stale packs. Dynarmic needs advancing `jit_returns`. Native requires positive `native_ticks`. Check `fallback_ticks` as well. The offline AzaharFE-Benchmark.html reader compares complete windows near 30 guest seconds with those checks.
+4. Use summed guest microseconds divided by ten times summed wall milliseconds for speed percent. Divide top-screen swaps by wall seconds for game FPS. Interval p95 and max refer to emulation calls including pacing. For a freeze that never returns, preserve both Flight v10 files and both diagnostics logs. Inspect the longest stall, run stage, guest PC, timing event and GPU progress before changing synchronization.
+5. Verify Stop and reopen, late JIT activation, an additional process, state reload, a rejected state and normal saving after a failed request. Do not infer device stability from host tests.
