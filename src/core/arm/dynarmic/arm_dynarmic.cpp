@@ -873,9 +873,13 @@ void ARM_Dynarmic::PrepareReschedule() {
 }
 
 void ARM_Dynarmic::ClearInstructionCache() {
+#ifdef IOS
+    spaces.Clear();
+#else
     for (const auto& j : jits) {
         j.second->ClearCache();
     }
+#endif
 }
 
 void ARM_Dynarmic::InvalidateCacheRange(u32 start_address, std::size_t length) {
@@ -891,23 +895,29 @@ std::shared_ptr<Memory::PageTable> ARM_Dynarmic::GetPageTable() const {
 }
 
 void ARM_Dynarmic::SetPageTable(const std::shared_ptr<Memory::PageTable>& page_table) {
-    current_page_table = page_table;
-    ThreadContext ctx{};
-    if (jit) {
-        SaveContext(ctx);
-    }
-
-    auto iter = jits.find(current_page_table);
-    if (iter != jits.end()) {
-        jit = iter->second.get();
-        LoadContext(ctx);
+#ifdef IOS
+    // SetRunningCPU commonly re-selects the same table every scheduler slice.
+    // No register or FP state needs to move in this case.
+    if (jit && current_page_table == page_table)
         return;
+#endif
+    ThreadContext ctx{};
+    if (jit)
+        SaveContext(ctx);
+#ifdef IOS
+    auto* next = spaces.Select(page_table, jit,
+                               [&](bool game_cache) { return MakeJit(page_table, game_cache); });
+#else
+    auto iter = jits.find(page_table);
+    if (iter == jits.end()) {
+        auto new_jit = MakeJit(page_table, true);
+        iter = jits.emplace(page_table, std::move(new_jit)).first;
     }
-
-    auto new_jit = MakeJit();
-    jit = new_jit.get();
+    auto* next = iter->second.get();
+#endif
+    current_page_table = page_table;
+    jit = next;
     LoadContext(ctx);
-    jits.emplace(current_page_table, std::move(new_jit));
 }
 
 void ARM_Dynarmic::ServeBreak([[maybe_unused]] int signal) {
@@ -916,18 +926,17 @@ void ARM_Dynarmic::ServeBreak([[maybe_unused]] int signal) {
 #endif
 }
 
-std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
+std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit(
+    const std::shared_ptr<Memory::PageTable>& table, [[maybe_unused]] bool game_cache) {
     Dynarmic::A32::UserConfig config;
 #ifdef IOS
     // Larger code cache is opt-in because iOS TXM allocation may fail.
     const std::string jit_mode = LibRetro::FetchVariable("AzaharJITSpeed", "fast");
     const bool turbo_mode = IOSJitSkipProbes(jit_mode);
     const bool hyper_mode = IOSJitHyper(jit_mode);
-    // Initial address-space-less cores do not need the full game code cache.
-    // Build 69 reserved four 128 MiB caches before mapping the game process.
+    // The lease size belongs to the slot, independent of the new mapping.
     const bool compact = LibRetro::FetchVariable("AzaharCompactStartup", "off") == "on";
-    config.code_cache_size =
-        IOSJitCoreCacheSize(jit_mode, current_page_table != nullptr, GetID(), compact);
+    config.code_cache_size = IOSJitCoreCacheSize(jit_mode, game_cache, GetID(), compact);
     config.unsafe_optimizations = IOSJitRelaxedFP(jit_mode);
     // Build #18 confirmed 512 generated guest instructions execute correctly,
     // but full jit->Run() never returns from a tight PC 0x00100034..0x3c loop.
@@ -940,18 +949,18 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     gAzaharJITHyper.store(hyper_mode, std::memory_order_relaxed);
     config.optimizations = SelectIOSJitOptimizations(config.optimizations, jit_mode);
     ConfigureAzaharCacheEvent(config);
-    if (IOSJitDirectMemory(jit_mode) && current_page_table) {
+    if (IOSJitDirectMemory(jit_mode) && table) {
         // Experimental mapped-RAM fast path. Unmapped regions and exclusive
         // accesses continue to use the existing memory system callbacks.
-        config.page_table = &current_page_table->GetPointerArray();
+        config.page_table = &table->GetPointerArray();
         // Direct accesses spanning discontiguous guest pages must use callbacks.
         config.detect_misaligned_access_via_page_table = 16 | 32 | 64;
         config.only_detect_misalignment_via_page_table_on_page_boundary = true;
     }
     bool fastmem_mapped = false;
 #if defined(__APPLE__) && defined(__aarch64__)
-    if (IOSJitTrueFastmem(jit_mode) && current_page_table) {
-        fastmem_mapped = current_page_table->ConfigureIOSFastmem(config);
+    if (IOSJitTrueFastmem(jit_mode) && table) {
+        fastmem_mapped = table->ConfigureIOSFastmem(config);
     }
 #endif
     config.enable_cycle_counting = true;
@@ -970,8 +979,8 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
         IOSJitUseStartupProbes(jit_mode) ? "probes" : "direct");
     LibRetro::DisplayMessage(optimization_status);
 #else
-    if (current_page_table) {
-        config.page_table = &current_page_table->GetPointerArray();
+    if (table) {
+        config.page_table = &table->GetPointerArray();
     }
 #endif
     config.callbacks = cb.get();
@@ -986,8 +995,7 @@ std::unique_ptr<Dynarmic::A32::Jit> ARM_Dynarmic::MakeJit() {
     char allocation[160];
     std::snprintf(allocation, sizeof(allocation),
                   "JIT27TRACE allocating JIT core=%u mapped=%u cache=%zu MiB", GetID(),
-                  static_cast<unsigned>(current_page_table != nullptr),
-                  config.code_cache_size / (1024 * 1024));
+                  static_cast<unsigned>(table != nullptr), config.code_cache_size / (1024 * 1024));
     LibRetro::DisplayMessage(allocation);
     const auto allocation_started = std::chrono::steady_clock::now();
     AzaharProfile::Scope jit_init_profile{AzaharProfile::Section::JITInitialization};

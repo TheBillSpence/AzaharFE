@@ -4,7 +4,9 @@
 
 #include <algorithm>
 #include <list>
+#include <new>
 #include <numeric>
+#include <span>
 #include <vector>
 #include <math.h>
 #include <stdint.h>
@@ -39,11 +41,13 @@
 #ifdef IOS
 #include <chrono>
 #include <cstdio>
+#include "citra_libretro/ios_benchmark.h"
 #include "citra_libretro/ios_flight_recorder.h"
 #include "citra_libretro/ios_frame_health.h"
 #include "citra_libretro/ios_perf_profile.h"
 #include "core/arm/aot/session.h"
 #include "core/arm/ios_native_preview.h"
+#include "core/core_timing.h"
 #endif
 
 #include "common/arch.h"
@@ -461,7 +465,17 @@ void retro_run() {
 #ifdef IOS
         flight.Set(5);
 #endif
+#ifdef IOS
+        Core::System::ResultStatus result;
+        try {
+            result = Core::System::GetInstance().RunLoop();
+        } catch (const std::bad_alloc&) {
+            LibRetro::EndSession("Insufficient memory for this session. Try FastInterp.");
+            return;
+        }
+#else
         auto result = Core::System::GetInstance().RunLoop();
+#endif
 #ifdef IOS
         ++completed_slices;
         AZFlight::Mark(AZFlight::CoreSlices, completed_slices);
@@ -642,8 +656,22 @@ static bool do_load_game() {
     AzaharProfile::Configure(LibRetro::FetchVariable("AzaharDeepProfile", "off") == "on");
     gAzaharProfileWindow = AzaharProfile::Clock::now();
 #endif
-    const Core::System::ResultStatus load_result{
-        Core::System::GetInstance().Load(*emu_instance->emu_window, LibRetro::settings.file_path)};
+    auto& system = Core::System::GetInstance();
+#ifdef IOS
+    // Initialization can throw before is_powered_on is set. retro_deinit
+    // would then miss the partial machine and its active JIT pool leases.
+    Core::System::ResultStatus load_result;
+    try {
+        load_result = system.Load(*emu_instance->emu_window, LibRetro::settings.file_path);
+    } catch (const std::bad_alloc&) {
+        system.Shutdown();
+        Core::AOT::session.Reset();
+        LibRetro::DisplayMessage("Low memory during startup. Try FastInterp.");
+        return false;
+    }
+#else
+    const auto load_result = system.Load(*emu_instance->emu_window, LibRetro::settings.file_path);
+#endif
 
     switch (load_result) {
     case Core::System::ResultStatus::Success:
@@ -956,11 +984,28 @@ bool retro_load_game(const struct retro_game_info* info) {
 static std::optional<std::vector<u8>> savestate = {};
 
 #ifdef IOS
+extern "C" __attribute__((visibility("default"))) bool azahar_ios_benchmark(
+    LibRetro::IOSBench::Counters* out) {
+    auto& system = Core::System::GetInstance();
+    if (!out || !system.IsPoweredOn() || !system.perf_stats)
+        return false;
+    const auto& native = Core::AOT::session;
+    *out = {static_cast<uint64_t>(system.CoreTiming().GetGlobalTimeUs().count()),
+            system.perf_stats->GetGameFrameCount(),
+            native.ticks,
+            native.fallback,
+            0,
+            Settings::values.use_cpu_jit.GetValue(),
+            native.HasPack(),
+            native.Stale()};
+    return true;
+}
+
 extern "C" __attribute__((visibility("default"))) bool azahar_ios_state_identity(uint64_t* title,
                                                                                  uint64_t* code) {
     auto& system = Core::System::GetInstance();
     if (!title || !code || !system.IsPoweredOn() ||
-        system.GetSaveStateStatus() == Core::System::SaveStateStatus::LOADING ||
+        system.GetSaveStateStatus() != Core::System::SaveStateStatus::NONE ||
         !system.GetAppLoader().SupportsSaveStates())
         return false;
     *title = Core::AOT::state_title;
@@ -1031,7 +1076,18 @@ static bool DrainAsyncOperations(Core::System& system) {
             emu_instance->emu_window->suppressPresentation = false;
             return false;
         }
+#ifdef IOS
+        Core::System::ResultStatus result;
+        try {
+            result = system.RunLoop();
+        } catch (const std::bad_alloc&) {
+            emu_instance->emu_window->suppressPresentation = false;
+            LibRetro::EndSession("Insufficient memory while preparing a state.");
+            return false;
+        }
+#else
         auto result = system.RunLoop();
+#endif
         if (result != Core::System::ResultStatus::Success) {
             emu_instance->emu_window->suppressPresentation = false;
             return false;
@@ -1091,8 +1147,8 @@ bool retro_unserialize(const void* data, size_t size) {
     try {
         if (!data || size < 256)
             return false;
-        std::vector<u8> buffer(static_cast<const u8*>(data), static_cast<const u8*>(data) + size);
-        return system.LoadStateBuffer(std::move(buffer));
+        // The frontend owns this buffer until retro_unserialize returns.
+        return system.LoadStateBuffer({static_cast<const u8*>(data), size});
     } catch (const std::exception& e) {
         LOG_ERROR(Frontend, "Error loading state: {}", e.what());
         return false;

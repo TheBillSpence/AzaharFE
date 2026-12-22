@@ -2,6 +2,7 @@
 // Licensed under GPLv3 or any later version
 // Refer to the LICENSE.txt file included.
 
+#include <exception>
 #include <stdexcept>
 #include <utility>
 #include <boost/serialization/array.hpp>
@@ -926,6 +927,8 @@ void System::Shutdown(bool is_deserializing) {
 
     gpu.reset();
     if (!is_deserializing) {
+        save_state_status = SaveStateStatus::NONE;
+        save_state_request_status = SaveStateStatus::NONE;
         lle_modules.clear();
 #ifdef ENABLE_GDBSTUB
         GDBStub::Shutdown();
@@ -1089,6 +1092,14 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         save_state_status = SaveStateStatus::SAVING;
     }
 
+    // Keep a partially restored machine unusable until full teardown, but
+    // never let a failed save or load leave the singleton busy across games.
+    const auto exceptions = std::uncaught_exceptions();
+    SCOPE_EXIT({
+        save_state_status = Archive::is_loading::value && std::uncaught_exceptions() > exceptions
+                                ? SaveStateStatus::LOAD_FAILED
+                                : SaveStateStatus::NONE;
+    });
     u32 num_cores;
     if (Archive::is_saving::value) {
         num_cores = this->GetNumCores();
@@ -1193,8 +1204,6 @@ void System::serialize(Archive& ar, const unsigned int file_version) {
         u32 cheats_pid = cheat_engine.GetConnectedPID();
         ar & cheats_pid;
     }
-
-    save_state_status = SaveStateStatus::NONE;
 }
 
 SERIALIZE_IMPL(System)

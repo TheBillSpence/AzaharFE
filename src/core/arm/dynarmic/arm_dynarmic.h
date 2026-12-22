@@ -11,6 +11,10 @@
 #include "core/arm/arm_interface.h"
 #include "core/arm/dynarmic/arm_dynarmic_cp15.h"
 
+#ifdef IOS
+#include "core/arm/dynarmic/ios_jit_spaces.h"
+#endif
+
 namespace Memory {
 struct PageTable;
 class MemorySystem;
@@ -71,7 +75,8 @@ private:
     Core::System& system;
     Memory::MemorySystem& memory;
     std::unique_ptr<DynarmicUserCallbacks> cb;
-    std::unique_ptr<Dynarmic::A32::Jit> MakeJit();
+    std::unique_ptr<Dynarmic::A32::Jit> MakeJit(const std::shared_ptr<Memory::PageTable>& table,
+                                                bool game_cache);
 
     u32 fpexc = 0;
     CP15State cp15_state;
@@ -79,7 +84,11 @@ private:
 
     Dynarmic::A32::Jit* jit = nullptr;
     std::shared_ptr<Memory::PageTable> current_page_table = nullptr;
+#ifdef IOS
+    IOSJitSpaces<Memory::PageTable, Dynarmic::A32::Jit> spaces;
+#else
     std::map<std::shared_ptr<Memory::PageTable>, std::unique_ptr<Dynarmic::A32::Jit>> jits;
+#endif
 };
 
 } // namespace Core

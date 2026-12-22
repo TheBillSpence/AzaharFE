@@ -8,6 +8,7 @@
 #include <chrono>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <boost/optional.hpp>
 #include <boost/serialization/version.hpp>
@@ -385,6 +386,7 @@ public:
         NONE,
         LOADING,
         SAVING,
+        LOAD_FAILED,
     };
 
     SaveStateStatus GetSaveStateStatus() {
@@ -397,7 +399,7 @@ public:
 
     std::vector<u8> SaveStateBuffer() const;
 
-    bool LoadStateBuffer(std::vector<u8> buffer);
+    bool LoadStateBuffer(std::span<const u8> buffer);
 
     /// Applies any changes to settings to this core instance.
     void ApplySettings();

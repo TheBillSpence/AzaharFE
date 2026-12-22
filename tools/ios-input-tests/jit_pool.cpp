@@ -1,5 +1,7 @@
 // Process-lifetime JIT memory leases: host-only ownership regression.
 #include <cassert>
+#include <map>
+#include "core/arm/dynarmic/ios_jit_spaces.h"
 #include <cstdint>
 #include "AZJITMemoryPool.h"
 #include "citra_libretro/ios_game_profile.h"
@@ -68,7 +70,96 @@ static void Profiles() {
     assert(matches == 35);
 }
 
+// Exercise the production two-slot selection against the real reserve-only
+// pool. Fake addresses are identifiers only, never executable mappings.
+struct TestJit {
+    AZJIT::MemoryPool& pool;
+    AZJIT::Mapping lease;
+    std::size_t bytes;
+    bool running{};
+    unsigned clears{};
+    TestJit(AZJIT::MemoryPool& pool_, std::size_t bytes_) : pool(pool_), bytes(bytes_) {
+        bool reused{};
+        if (!pool.Acquire(bytes, [](size_t) { return AZJIT::Mapping{}; }, lease,
+                          reused, nullptr, false, true)) throw std::bad_alloc{};
+        assert(reused && lease.capacity == bytes);
+    }
+    ~TestJit() {
+        assert(!running);
+        const auto released = pool.Release(lease.rx, lease.rw, bytes, true, [](auto) { assert(false); });
+        assert(released);
+    }
+    bool IsExecuting() const { return running; }
+    void ClearCache() { ++clears; }
+};
+
+static void SwitchSpaces(bool compact, bool promoted, std::string_view mode) {
+    using Pool = AZJIT::MemoryPool;
+    Pool pool;
+    unsigned batches{};
+    auto reserve = [&](size_t size, unsigned count) {
+        auto result = pool.Reserve(size, count, [&](size_t n) {
+            const auto base = std::uintptr_t(++batches) * 0x20000000ULL;
+            return AZJIT::Mapping{reinterpret_cast<void*>(base),
+                                  reinterpret_cast<void*>(base + 0x10000000ULL), n};
+        }, [](auto) { assert(false); });
+        assert(result == Pool::ReserveResult::Ready);
+    };
+    std::map<size_t,unsigned> plan;
+    for (unsigned i = 0; i < 4; ++i)
+        for (bool game : {false,true})
+            ++plan[Core::IOSJitCoreCacheSize(mode, game, i, compact)];
+    for (auto [size,count] : plan) reserve(size,count);
+    const auto capacity = pool.IdleBytes();
+    {
+        Core::IOSJitSpaces<int, TestJit> spaces[4];
+        TestJit* current[4]{};
+        unsigned created{};
+        auto select = [&](unsigned core, const std::shared_ptr<int>& table) {
+            current[core] = spaces[core].Select(table, current[core], [&](bool game) {
+                ++created;
+                return std::make_unique<TestJit>(pool, Core::IOSJitCoreCacheSize(mode, game, core, compact));
+            });
+        };
+        const auto a = std::make_shared<int>(1), b = std::make_shared<int>(2);
+        for (unsigned i = 0; i < 4; ++i) {
+            if (!promoted) select(i, nullptr);
+            select(i, a);
+            auto* first = current[i];
+            select(i, b);
+            auto* second = current[i];
+            assert(first != second);
+            const auto count = created;
+            for (int n=0;n<500;++n) {
+                select(i, a);
+                assert(current[i] == first);
+                select(i, b);
+                assert(current[i] == second);
+            }
+            assert(count == created);
+            spaces[i].Clear();
+            assert(first->clears == 1 && second->clears == 1);
+            first->running = true;
+            bool refused = false;
+            try { select(i, nullptr); } catch (const std::bad_alloc&) { refused = true; }
+            assert(refused && current[i] == second);
+            first->running = false;
+        }
+        assert(pool.IdleBytes() == 0);
+        for (int n=0;n<250;++n)
+            for (unsigned i=0;i<4;++i)
+                select(i, std::make_shared<int>(n + 3));
+        assert(pool.IdleBytes() == 0);
+    }
+    assert(pool.IdleBytes() == capacity);
+}
+
 int main() {
+    for (bool compact : {false, true})
+        for (bool promoted : {false, true})
+            for (auto mode : {"fastmem", "fastmemfp", "fast", "direct", "turbo"})
+                SwitchSpaces(compact, promoted, mode);
+
     using Gate = AZJIT::Attachment;
     Gate gate{};
     constexpr unsigned live = Gate::Connected;

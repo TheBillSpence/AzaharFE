@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #include <cassert>
+#include <string_view>
+#include "citra_libretro/ios_benchmark.h"
 #include "common/bounded_threadsafe_queue.h"
 #include <stdexcept>
 #include "core/arm/ios_cpu_switch.h"
@@ -11,7 +13,38 @@ struct CPU {
     explicit CPU(unsigned index) : id(index) { ++live; }
     ~CPU() { --live; }
 };
+static void TestBenchmark() {
+    using namespace LibRetro::IOSBench;
+    Counters a{}, b{};
+    b.guest_us = 5000000;
+    b.frames = 100;
+    auto w = Measure(a, b);
+    assert(w.valid && std::string_view(w.cpu) == "fastinterp");
+    assert(w.frames == 100 && w.guest_us == 5000000);
+    assert(!Measure(b, a).valid);
+    b.jit = true;
+    assert(!Measure(a, b).valid); // Mixed window during late promotion.
+    a.jit = true;
+    assert(!Measure(a, b).valid); // No actual guest returns.
+    b.jit_returns = 150;
+    w = Measure(a, b);
+    assert(w.valid && std::string_view(w.cpu) == "dynarmic" && w.jit_returns == 150);
+    a.jit = b.jit = false;
+    b.jit_returns = 0;
+    a.pack = b.pack = true;
+    b.fallback = 4;
+    assert(std::string_view(Measure(a, b).cpu) == "fastinterp");
+    b.native = 11;
+    w = Measure(a, b);
+    assert(w.valid && std::string_view(w.cpu) == "aot" && w.native == 11 && w.fallback == 4);
+    b.stale = true;
+    assert(!Measure(a, b).valid);
+    a.stale = true;
+    assert(std::string_view(Measure(a, b).cpu) == "fastinterp");
+}
+
 int main() {
+    TestBenchmark();
     // A full diagnostics queue must return immediately even if no consumer runs.
     Common::MPSCQueue<unsigned, 4> queue;
     for (unsigned i = 0; i < 4; ++i) assert(queue.TryEmplace(i));

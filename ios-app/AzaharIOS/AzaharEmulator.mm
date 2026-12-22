@@ -23,6 +23,7 @@
 #include <cmath>
 #include <exception>
 #include <mutex>
+#include <new>
 #include <thread>
 #include <vector>
 #include <mach/mach.h>
@@ -34,6 +35,7 @@
 #include <sys/stat.h>
 #include <sys/sysctl.h>
 #include "../../src/citra_libretro/ios_flight_recorder.h"
+#include "../../src/citra_libretro/ios_benchmark.h"
 #include "../../src/core/arm/dynarmic/ios_jit_cache_sizes.h"
 #include "../../src/core/arm/ios_cpu_switch.h"
 #include "AZControllerInput.h"
@@ -506,6 +508,8 @@ static std::atomic<bool> sJITProbeFailed{false};
     NSUInteger _stateSlot;
     AZStateReply _stateReply;
     AZState::Key _stateKey;
+    uint64_t _nextBenchmarkScene;
+    bool (*_benchmark)(LibRetro::IOSBench::Counters *);
     bool (*_stateIdentity)(uint64_t *, uint64_t *);
     decltype(&retro_serialize_size) _stateSize;
     decltype(&retro_serialize) _stateCopy;
@@ -891,6 +895,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     LOAD_SYMBOL(_loadGame, retro_load_game);
     LOAD_SYMBOL(_unloadGame, retro_unload_game);
     LOAD_SYMBOL(_runFrame, retro_run);
+    LOAD_SYMBOL(_benchmark, azahar_ios_benchmark);
     LOAD_SYMBOL(_stateIdentity, azahar_ios_state_identity);
     LOAD_SYMBOL(_stateSize, retro_serialize_size);
     LOAD_SYMBOL(_stateCopy, retro_serialize);
@@ -1583,11 +1588,18 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             _initCore();
             _startupPhase.store(5);
             [self reportJITStage:@"5/7 Core initialized; loading game"];
-            BOOL loaded;
-            @autoreleasepool { loaded = _loadGame(&game); }
+            BOOL loaded = NO;
+            bool allocationFailed = false;
+            try {
+                @autoreleasepool { loaded = _loadGame(&game); }
+            } catch (const std::bad_alloc&) {
+                allocationFailed = true;
+                @synchronized (self) { _lastMessage = @"Low memory while loading the game."; }
+                [self writeDiagnostic:@"CPU27 startup allocation failed"];
+            }
             // Vulkan load initially only negotiates a context. If Stop was
             // requested, do not create a new device just to tear it down.
-            BOOL retrySoftware = _vkRequested &&
+            BOOL retrySoftware = !allocationFailed && _vkRequested &&
                 (!loaded || _stopping.load() || ![self startVulkanRenderer]);
             NSString *failure = nil;
             if (!retrySoftware && loaded) {
@@ -1774,12 +1786,13 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     } else if (action == AZStateDelete) {
         NSURL *file = key.File(root, slot);
         ok = file && [NSFileManager.defaultManager removeItemAtURL:file error:&error];
-    } else if (available && available < (512ull << 20)) {
+    } else if (available < (256ull << 20) || (action == AZStateSave && available < (512ull << 20))) {
         reason = @"Too little free memory for a state. Close other apps and try again.";
     } else if (action == AZStateSave) {
         reason = @"The game is busy or memory is low. Your previous state is unchanged.";
         bytes = _stateSize();
-        if (!_stopping.load() && bytes > 256 && bytes <= AZState::MaxBytes) {
+        if (!_stopping.load() && bytes > 256 && bytes <= AZState::MaxBytes &&
+            os_proc_available_memory() >= bytes + (128ull << 20)) {
             NSMutableData *data = [NSMutableData dataWithLength:AZState::Header + bytes];
             if (data && _stateCopy(static_cast<uint8_t*>(data.mutableBytes) + AZState::Header, bytes))
                 ok = AZState::Write(root, key, slot, data, &error);
@@ -1793,6 +1806,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             ok = _stateLoad(static_cast<const uint8_t*>(data.bytes) + AZState::Header, bytes);
             reason = @"The core could not restore this state. Reopen the game before trying again.";
             if (ok) {
+                // Match the identical saved scene across launches. Only include
+                // a short prefix of the verified envelope digest in local logs.
+                std::memcpy(&_nextBenchmarkScene, static_cast<const uint8_t*>(data.bytes) +
+                            AZState::Header - CC_SHA256_DIGEST_LENGTH, sizeof(_nextBenchmarkScene));
                 _input.Enable(false);
                 _metalProgress.Reset();
                 _audioRouteEpoch.fetch_add(1);
@@ -1805,6 +1822,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                 [self stop];
             }
         }
+    }
+    if (_coreEnded) {
+        reason = _coreError ?: @"Game stopped while preparing the state.";
+        [self stop];
     }
     AZFlight::Put(record, AZFlight::StateBytes, bytes);
     AZFlight::Put(record, AZFlight::StateResult, ok ? 3 : 4);
@@ -2186,6 +2207,20 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
     double coreRunMilliseconds = 0.0;
     uint64_t previousImages = 0;
     bool firstFrame = true;
+    _nextBenchmarkScene = 0;
+    uint64_t scene = 0;
+    unsigned sampleWindow = 0;
+    LibRetro::IOSBench::Counters baseline{};
+    bool haveSample = false;
+    auto sampleCPU = [self](LibRetro::IOSBench::Counters& out) {
+        if (!self->_benchmark(&out)) return false;
+        if (out.jit) {
+            std::uint64_t counters[9]{};
+            if (!self->_jitStatus || !self->_jitStatus(counters, 9)) return false;
+            out.jit_returns = counters[2];
+        }
+        return true;
+    };
     _returnedFrames.store(0);
     _videoCallbacks.store(0);
     _gameplayPhase.store(0);
@@ -2214,6 +2249,9 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         const auto epoch = _audioEpoch.load();
         if (audioEpoch != epoch) {
             audioEpoch = epoch;
+            haveSample = false;
+            scene = 0;
+            sampleWindow = 0;
             _metalProgress.Reset();
             // Worker-side catch-up if the main-thread lifecycle call could not
             // acquire the dylib lifetime mutex. Only this worker unloads it.
@@ -2249,6 +2287,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
         if (_latePermission.armed) {
             @autoreleasepool { [self checkLateJIT:resumed]; }
             if (_paused.load() || _stopping.load()) continue;
+        }
+        if (!firstFrame && !haveSample) {
+            scene = _nextBenchmarkScene;
+            haveSample = sampleCPU(baseline);
+            if (haveSample) _nextBenchmarkScene = 0;
         }
         const auto runStarted = std::chrono::steady_clock::now();
         _runBeganNs.store(AZFlight::ClockNs(), std::memory_order_release);
@@ -2299,6 +2342,7 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             std::chrono::duration<double, std::milli>(now - runStarted).count();
         if (firstFrame && _receivedFirstVideo) {
             firstFrame = false;
+            haveSample = sampleCPU(baseline);
             [self markBoot:@"playing"];
             previousFrameEnd = performanceWindow = now;
             previousImages = _deliveredImages.load(std::memory_order_relaxed);
@@ -2333,6 +2377,23 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
                     self.launchOptions[@"AzaharVulkanShaderOptimize"] ?: @"off",
                     self.launchOptions[@"citra_resolution_factor"] ?: @"unknown",
                     self.launchOptions[@"AzaharDeepProfile"] ?: @"off"]];
+                LibRetro::IOSBench::Counters endSample{};
+                const bool sampleOK = sampleCPU(endSample);
+                if (haveSample && sampleOK) {
+                    const auto w = LibRetro::IOSBench::Measure(baseline, endSample);
+                    const auto peak = *std::max_element(frameIntervals.begin(), frameIntervals.end());
+                    [self writeDiagnostic:[NSString stringWithFormat:
+                        @"BENCH27 scene=%016llx window=%u valid=%d cpu=%s pack=%d stale=%d jit_returns=%llu native_ticks=%llu fallback_ticks=%llu game_frames=%llu guest_us=%llu wall_ms=%.3f game_fps=%.2f speed_pct=%.2f p95_ms=%.2f max_ms=%.2f thermal=%ld recovery=%d",
+                        (unsigned long long)scene, ++sampleWindow, (int)w.valid, w.cpu,
+                        (int)endSample.pack, (int)endSample.stale,
+                        (unsigned long long)w.jit_returns, (unsigned long long)w.native,
+                        (unsigned long long)w.fallback, (unsigned long long)w.frames,
+                        (unsigned long long)w.guest_us, seconds * 1000.0,
+                        (double)w.frames / seconds, (double)w.guest_us / (seconds * 1e4),
+                        *p95, peak, (long)lastThermalState, (int)_recoveringBoot]];
+                }
+                baseline = endSample;
+                haveSample = sampleOK;
                 frameIntervals.clear();
                 if (_readbackAttempts) {
                     [self writeDiagnostic:[NSString stringWithFormat:

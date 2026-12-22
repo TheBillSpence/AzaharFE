@@ -1387,40 +1387,42 @@ void RendererVulkan::NoteRewindBoxPerfFrame(const Layout::FramebufferLayout& lay
              per_frame(c.partial_held), per_frame(c.partial_folded), ms_per_frame(c.gate_wait_ns),
              ms_per_frame(completion_ns), ms_per_frame(pipeline_wait));
 #endif
+#if defined(IOS) && defined(HAVE_LIBRETRO)
+    constexpr auto gpu_label = "separate_timestamp_log";
+#else
+    constexpr auto gpu_label = "unmeasured";
+#endif
     // Two lines: the frontend's log callback formats into 1024 bytes and cut the single line of the
     // seventh series after trim_mpx. The first line keeps its fields and their order.
-    LOG_INFO(
-        Render_Vulkan,
-        "[rb-perf] azahar frames={} fps={:.1f} res={} out={}x{} per frame: passes={:.1f} "
-        "folded={:.2f} flushed={:.2f} partial={:.2f} kept={:.1f} uploads={:.1f} "
-        "upload_kb={:.0f} downloads={:.2f} copies={:.1f} blits={:.1f} transfers={:.2f} "
-        "fills={:.2f} submits={:.1f} finishes={:.2f} finish_ms={:.2f} sync_ms={:.2f} "
-        "present_ms={:.2f} deferred={:.2f} replaced={:.2f} touched={:.2f} held={:.2f} "
-        "missed={:.2f} retained={:.2f} created={:.2f} created_mb={:.1f} migrated={:.2f} "
-        "fb_copies={:.2f} worker_ms={:.2f} frame_ms_p50={:.2f} p95={:.2f} p99={:.2f} "
-        "max={:.2f} rp_blits={:.2f} propagated={:.2f} discarded={:.2f} cpu_ms={:.2f} "
-#if defined(IOS) && defined(HAVE_LIBRETRO)
-        "vk_cpu_ms={:.2f} gpu_ms=separate_timestamp_log rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
-#else
-        "vk_cpu_ms={:.2f} gpu_ms=unmeasured rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
-#endif
-        "disp_scale={} cs_blits={:.2f} blit_mpx={:.1f} drawn_mpx={:.1f}",
-        rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
-        Settings::values.resolution_factor.GetValue(), layout.width, layout.height,
-        per_frame(c.passes), per_frame(c.folded), per_frame(c.flushed), per_frame(c.partial),
-        per_frame(c.kept), per_frame(c.uploads), per_frame(c.upload_bytes) / 1024.0,
-        per_frame(c.downloads), per_frame(c.copies), per_frame(c.blits), per_frame(c.transfers),
-        per_frame(c.fills), per_frame(c.submits), per_frame(c.finishes), ms_per_frame(c.finish_ns),
-        ms_per_frame(c.sync_ns), ms_per_frame(c.present_ns), per_frame(c.deferred),
-        per_frame(c.replaced), per_frame(c.touched), per_frame(c.held), per_frame(c.missed),
-        per_frame(c.retained), per_frame(c.created), per_frame(c.created_bytes) / (1024.0 * 1024.0),
-        per_frame(c.migrated), per_frame(c.fb_copies), ms_per_frame(c.worker_ns),
-        percentile_ms(0.50), percentile_ms(0.95), percentile_ms(0.99),
-        rb_perf_frame_us.empty() ? 0.0 : static_cast<double>(rb_perf_frame_us.back()) / 1000.0,
-        per_frame(c.rp_blits), per_frame(c.propagated), per_frame(c.discarded),
-        ms_per_frame(c.cpu_ns), ms_per_frame(worker_cpu), per_frame(c.rt_pixels) / 1e6, c.rt_width,
-        c.rt_height, c.disp_width, c.disp_height, c.disp_min_width, c.disp_min_height, c.disp_scale,
-        per_frame(c.cs_blits), per_frame(c.blit_pixels) / 1e6, per_frame(c.drawn_pixels) / 1e6);
+    LOG_INFO(Render_Vulkan,
+             "[rb-perf] azahar frames={} fps={:.1f} res={} out={}x{} per frame: passes={:.1f} "
+             "folded={:.2f} flushed={:.2f} partial={:.2f} kept={:.1f} uploads={:.1f} "
+             "upload_kb={:.0f} downloads={:.2f} copies={:.1f} blits={:.1f} transfers={:.2f} "
+             "fills={:.2f} submits={:.1f} finishes={:.2f} finish_ms={:.2f} sync_ms={:.2f} "
+             "present_ms={:.2f} deferred={:.2f} replaced={:.2f} touched={:.2f} held={:.2f} "
+             "missed={:.2f} retained={:.2f} created={:.2f} created_mb={:.1f} migrated={:.2f} "
+             "fb_copies={:.2f} worker_ms={:.2f} frame_ms_p50={:.2f} p95={:.2f} p99={:.2f} "
+             "max={:.2f} rp_blits={:.2f} propagated={:.2f} discarded={:.2f} cpu_ms={:.2f} "
+             "vk_cpu_ms={:.2f} gpu_ms={} rt_mpx={:.1f} rt={}x{} disp={}x{}/{}x{} "
+             "disp_scale={} cs_blits={:.2f} blit_mpx={:.1f} drawn_mpx={:.1f}",
+             rb_perf_frames, seconds > 0.0 ? frames / seconds : 0.0,
+             Settings::values.resolution_factor.GetValue(), layout.width, layout.height,
+             per_frame(c.passes), per_frame(c.folded), per_frame(c.flushed), per_frame(c.partial),
+             per_frame(c.kept), per_frame(c.uploads), per_frame(c.upload_bytes) / 1024.0,
+             per_frame(c.downloads), per_frame(c.copies), per_frame(c.blits),
+             per_frame(c.transfers), per_frame(c.fills), per_frame(c.submits),
+             per_frame(c.finishes), ms_per_frame(c.finish_ns), ms_per_frame(c.sync_ns),
+             ms_per_frame(c.present_ns), per_frame(c.deferred), per_frame(c.replaced),
+             per_frame(c.touched), per_frame(c.held), per_frame(c.missed), per_frame(c.retained),
+             per_frame(c.created), per_frame(c.created_bytes) / (1024.0 * 1024.0),
+             per_frame(c.migrated), per_frame(c.fb_copies), ms_per_frame(c.worker_ns),
+             percentile_ms(0.50), percentile_ms(0.95), percentile_ms(0.99),
+             rb_perf_frame_us.empty() ? 0.0 : static_cast<double>(rb_perf_frame_us.back()) / 1000.0,
+             per_frame(c.rp_blits), per_frame(c.propagated), per_frame(c.discarded),
+             ms_per_frame(c.cpu_ns), ms_per_frame(worker_cpu), gpu_label,
+             per_frame(c.rt_pixels) / 1e6, c.rt_width, c.rt_height, c.disp_width, c.disp_height,
+             c.disp_min_width, c.disp_min_height, c.disp_scale, per_frame(c.cs_blits),
+             per_frame(c.blit_pixels) / 1e6, per_frame(c.drawn_pixels) / 1e6);
     LOG_INFO(Render_Vulkan,
              "[rb-perf] azahar feedback frames={} copies={:.2f} blend_requests={:.2f} "
              "blend_elided={:.2f} partial={:.2f} copied_mpx={:.2f} full_mpx={:.2f} "
