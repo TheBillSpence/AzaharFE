@@ -1,5 +1,5 @@
 > **Latest handoff · December 22, 2026**
-> [Build 101](#build-101) is the test candidate for cache reuse, lower state memory and gameplay timing. The Mac build is pending. The public v1.3.0 release stays on Build 99.
+> [Build 102](#build-102) passed the iPhone workflow and attestation. It includes the Build 101 cache and state work plus lower scheduler overhead. Gameplay FPS and stability still need an iPhone run. The public v1.3.0 release stays on Build 99.
 
 > **Latest handoff · December 20, 2026**
 > [Build 100](#build-100) is a stability test for the Build 99 debugger interruption and a separate FastInterp freeze. The public v1.3.0 tag still points at Build 99. The new candidate needs iPhone verification. Leave long GitHub builds in the background.
@@ -1437,3 +1437,34 @@ The first Mac job compiled the iPhone shell but lost access to GitHub while fetc
 3. Match the nonzero `BENCH27 scene` value, build, renderer, graphics profile and thermal state. Skip recovery runs, invalid windows, mixed modes and stale packs. Dynarmic needs advancing `jit_returns`. Native requires positive `native_ticks`. Check `fallback_ticks` as well. The offline AzaharFE-Benchmark.html reader compares complete windows near 30 guest seconds with those checks.
 4. Use summed guest microseconds divided by ten times summed wall milliseconds for speed percent. Divide top-screen swaps by wall seconds for game FPS. Interval p95 and max refer to emulation calls including pacing. For a freeze that never returns, preserve both Flight v10 files and both diagnostics logs. Inspect the longest stall, run stage, guest PC, timing event and GPU progress before changing synchronization.
 5. Verify Stop and reopen, late JIT activation, an additional process, state reload, a rejected state and normal saving after a failed request. Do not infer device stability from host tests.
+
+<a id="build-102"></a>
+
+## Build 102 · December 22, 2026 · iOS scheduler and frame control
+
+[Source](https://github.com/TheBillSpence/AzaharFE/commit/9ff03d7fd93c3ff56d91071db160f0dc89598114) · [iPhone build and ARM64 tests](https://github.com/TheBillSpence/AzaharFE/actions/runs/51243823737) · [Multiplatform](https://github.com/TheBillSpence/AzaharFE/actions/runs/51243823648) · [Libretro](https://github.com/TheBillSpence/AzaharFE/actions/runs/51243823630) · [Vulkan bridge](https://github.com/TheBillSpence/AzaharFE/actions/runs/51243823629) · [Formatting](https://github.com/TheBillSpence/AzaharFE/actions/runs/51243823736)
+
+Build 101 passed the iPhone workflow on retry with the original source. Its multiplatform build passed. Separate Libretro Apple jobs were canceled before a runner picked them up. The [Build 101 notes](#build-101) above describe the state file format, cache tests and benchmark procedure.
+
+### Changes
+
+- When iOS keeps the same running thread, preserve the context snapshot, tick update, TLS refresh, wakeup cancellation and exclusive monitor clear. Skip queue removal and reinsertion, owner lookups and loading registers from the snapshot. A newly ready thread, a process switch or an idle CPU still takes the full path.
+- Poll borrowed stop and pause atomics on every iOS slice between initialization and teardown. Retain the old callback for frontends without the full interface. Progress still counts every startup slice and samples the first and each 64th gameplay slice.
+- Check for an empty signal before taking the mutex. Pending commands and parameters still move together under the mutex. Avoid repeated timer and process reference counts and read each timer once for global ticks. Each CPU still receives its own mapping.
+
+### Verification
+
+The iPhone workflow completed on the first attempt. The ARM64 app and core, publisher manifest signature, commit, build number and archive integrity were checked after download. The [GitHub attestation job](https://github.com/TheBillSpence/AzaharFE/actions/runs/51243823737/job/158303392814) passed. The unsigned IPA SHA-256 is `b9db92ae5199e219e5ddc358904742539802e9d418b074cd35f68ef9705f9334`. This fingerprint applies only to the unmodified download. Repackaging or sideload signing changes the archive. No public release was made.
+
+The Vulkan bridge and format workflows passed. The separate Libretro Android, Linux, tvOS and Windows jobs passed. GitHub canceled the Libretro iOS and both macOS architecture jobs before assigning a runner on the first two attempts. The first multiplatform macOS job also recorded zero steps. Check the linked runs for later attempts and final MSVC status. Do not count jobs with no runner as coverage.
+
+- The Linux ARM64 harness ran the same 27 tests as Build 101. The iOS regression suite includes 98,304 stop and pause checks in `tools/ios-input-tests/late_jit.cpp`.
+- Temporary Linux fixtures compared the two scheduler paths with the repository ready queue and simulated CPUs and timers. They covered 1,200 baseline cases, 24,000 randomized queue and wakeup cases and 100,000 signal handoffs. A C++17 caller and C++20 shared object exercised 327,680 polls across 40 sessions including missing and partial interfaces. Optimized and address/undefined behavior sanitizer runs agreed. Leak detection was disabled.
+- The same-thread fixture timed nine alternating batches of 200,000 calls per path. Median time dropped from 351 to 41 ns in one run, 215 to 26 ns in a second and 382 to 60 ns in the final sweep. This measures one synthetic Linux operation. The proportion of iPhone frame time spent there is unknown.
+- A local x86-64 Dynarmic test compared keeping and reloading registers across 69,936 ARM steps and runs in six modes. A separate FastInterp fixture compared 262,144 snapshots with pending flags and ARM/Thumb changes. Both passed.
+
+### Device checks still needed
+
+Use an ordinary in-game save when upgrading. Create one new Build 102 state and load it once in each fresh launch. Use a repeatable 1× scene with matching graphics settings, shader JIT and detailed profiling off, and a cool phone. Save a separate diagnostics log per launch. See the [Build 101 procedure](#build-101) for the three CPU modes and BENCH27 counters. Require advancing native ticks or JIT returns before crediting that mode. Keep personal libraries private. The standard artifact contains no game library.
+
+Check Stop and reopen, pause during startup and play, late attachment, a wakeup after sleep, state restore and a normal save after a denied request. Preserve both diagnostics logs and both Flight files if the earlier stall recurs. Device speed, memory pressure, audio and long-session stability remain unverified.
