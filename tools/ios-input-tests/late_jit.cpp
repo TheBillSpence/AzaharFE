@@ -2,6 +2,7 @@
 #include <cassert>
 #include <string_view>
 #include "citra_libretro/ios_benchmark.h"
+#include "citra_libretro/ios_slice_control.h"
 #include "common/bounded_threadsafe_queue.h"
 #include <stdexcept>
 #include "core/arm/ios_cpu_switch.h"
@@ -43,7 +44,31 @@ static void TestBenchmark() {
     assert(std::string_view(Measure(a, b).cpu) == "fastinterp");
 }
 
+static void TestSliceControl() {
+    using LibRetro::SliceControl;
+    std::atomic<bool> stopping{}, paused{}, waiting{true};
+    std::atomic<std::uint64_t> progress{};
+    const SliceControl control{&stopping, &paused, &waiting, &progress};
+    assert(control.Valid() && !SliceControl{}.Valid());
+    auto partial = control;
+    partial.progress = nullptr;
+    assert(!partial.Valid());
+    std::uint64_t expected{};
+    for (unsigned frame = 0; frame < 24; ++frame) {
+        for (unsigned i = 0; i < 4096; ++i) {
+            waiting = frame == 0 && i < 137;
+            stopping = i % 23 == 3;
+            paused = i % 37 == 9;
+            if (i && (waiting || i == 1 || (i & 63) == 0))
+                ++expected;
+            assert(control.Poll(i) == (stopping || paused));
+            assert(progress == expected);
+        }
+    }
+}
+
 int main() {
+    TestSliceControl();
     TestBenchmark();
     // A full diagnostics queue must return immediately even if no consumer runs.
     Common::MPSCQueue<unsigned, 4> queue;

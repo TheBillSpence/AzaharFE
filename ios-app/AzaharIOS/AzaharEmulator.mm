@@ -2492,6 +2492,11 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
             if (!data) return NO;
             *static_cast<bool *>(data) = _receivedFirstVideo;
             return YES;
+        case LibRetro::GetSliceControl:
+            if (!data) return NO;
+            *static_cast<LibRetro::SliceControl *>(data) =
+                {&_stopping, &_paused, &_waitingForFirstFrame, &_completedSlices};
+            return YES;
         case LibRetro::GetFrameStopCallback:
             if (!data) return NO;
             *static_cast<LibRetro::FrameStopCallback *>(data) = AzaharShouldStop;
@@ -2850,13 +2855,10 @@ static void AzaharLog(enum retro_log_level level, const char *format, ...) {
 }
 
 - (BOOL)shouldStopAfterSlices:(uint64_t)slices {
-    // Count every startup slice as before; sample gameplay progress at the
-    // first slice and every 64 slices instead of a contended atomic RMW on each.
-    if (slices && (_waitingForFirstFrame.load(std::memory_order_relaxed) ||
-                   slices == 1 || (slices & 63) == 0)) {
-        _completedSlices.fetch_add(1, std::memory_order_relaxed);
-    }
-    return _stopping.load() || _paused.load();
+    // Compatibility with cores that still query the callback.
+    const LibRetro::SliceControl control{&_stopping, &_paused, &_waitingForFirstFrame,
+                                        &_completedSlices};
+    return control.Poll(slices);
 }
 
 - (void)requestJITHalt {

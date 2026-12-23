@@ -1,6 +1,7 @@
 // Shared by the iOS frontend and its bundled libretro core.
 #pragma once
 
+#include "ios_slice_control.h"
 #include "libretro.h"
 
 namespace LibRetro {
@@ -10,6 +11,7 @@ constexpr unsigned GetAcceptedVideoFrame = RETRO_ENVIRONMENT_PRIVATE | 0x415b;
 constexpr unsigned GetStopRequested = RETRO_ENVIRONMENT_PRIVATE | 0x415c;
 constexpr unsigned EndGameSession = RETRO_ENVIRONMENT_PRIVATE | 0x415d;
 constexpr unsigned SetGameTitle = RETRO_ENVIRONMENT_PRIVATE | 0x415e;
+constexpr unsigned GetSliceControl = RETRO_ENVIRONMENT_PRIVATE | 0x415f;
 struct SessionEnd {
     const char* error; // Null for a guest-requested shutdown. Borrowed for this callback only.
 };

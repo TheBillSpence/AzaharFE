@@ -276,6 +276,13 @@ bool IsStopRequested() {
     return environ_cb && environ_cb(GetStopRequested, &requested) && requested;
 }
 
+SliceControl GetSliceSignals() {
+    SliceControl control{};
+    if (environ_cb && environ_cb(GetSliceControl, &control) && control.Valid())
+        return control;
+    return {};
+}
+
 FrameStopCallback GetFrameStopHandler() {
     FrameStopCallback callback = nullptr;
     return environ_cb(GetFrameStopCallback, &callback) ? callback : nullptr;

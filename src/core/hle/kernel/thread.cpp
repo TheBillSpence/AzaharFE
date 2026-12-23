@@ -159,10 +159,20 @@ void ThreadManager::SwitchContext(Thread* new_thread) {
 
     // Save context for previous thread
     if (previous_thread) {
-        previous_process = previous_thread->owner_process.lock();
         previous_thread->last_running_ticks = cpu->GetTimer().GetTicks();
         cpu->SaveContext(previous_thread->context);
-
+#ifdef IOS
+        // PopNextReadyThread may leave the running thread in place. Preserve
+        // the context snapshot, exclusive clear, wakeup cancellation and TLS
+        // refresh without putting it on the ready queue or reloading its CPU.
+        // A just-woken Ready thread must still take the normal path.
+        if (previous_thread == new_thread && previous_thread->status == ThreadStatus::Running) {
+            timing.UnscheduleEvent(ThreadWakeupEventType, new_thread->thread_id);
+            cpu->SetCP15Register(CP15_THREAD_URO, new_thread->GetTLSAddress());
+            return;
+        }
+#endif
+        previous_process = previous_thread->owner_process.lock();
         if (previous_thread->status == ThreadStatus::Running) {
             // This is only the case when a reschedule is triggered without the current thread
             // yielding execution (i.e. an event triggered, system core time-sliced, etc)

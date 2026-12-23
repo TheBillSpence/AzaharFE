@@ -109,7 +109,7 @@ void Timing::UnscheduleEvent(const TimingEventType* event_type, std::uintptr_t u
     if (event_queue_locked) {
         return;
     }
-    for (auto timer : timers) {
+    for (const auto& timer : timers) {
         auto itr = std::remove_if(
             timer->event_queue.begin(), timer->event_queue.end(),
             [&](const Event& e) { return e.type == event_type && e.user_data == user_data; });
@@ -127,7 +127,7 @@ void Timing::RemoveEvent(const TimingEventType* event_type) {
     if (event_queue_locked) {
         return;
     }
-    for (auto timer : timers) {
+    for (const auto& timer : timers) {
         auto itr = std::remove_if(timer->event_queue.begin(), timer->event_queue.end(),
                                   [&](const Event& e) { return e.type == event_type; });
 
@@ -149,11 +149,10 @@ s64 Timing::GetTicks() const {
 }
 
 s64 Timing::GetGlobalTicks() const {
-    const auto& timer =
-        std::max_element(timers.cbegin(), timers.cend(), [](const auto& a, const auto& b) {
-            return a->GetTicks() < b->GetTicks();
-        });
-    return (*timer)->GetTicks();
+    u64 latest = 0;
+    for (const auto& timer : timers)
+        latest = std::max(latest, timer->GetTicks());
+    return static_cast<s64>(latest);
 }
 
 std::chrono::microseconds Timing::GetGlobalTimeUs() const {

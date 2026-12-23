@@ -67,8 +67,10 @@ std::shared_ptr<Process> KernelSystem::GetCurrentProcess() const {
     return current_process;
 }
 
-void KernelSystem::SetCurrentProcess(std::shared_ptr<Process> process) {
-    current_process = process;
+void KernelSystem::SetCurrentProcess(const std::shared_ptr<Process>& process) {
+    if (current_process != process)
+        current_process = process;
+    // A different CPU can still need this mapping, even in the same process.
     SetCurrentMemoryPageTable(process->vm_manager.page_table);
 }
 
@@ -82,7 +84,7 @@ void KernelSystem::SetCurrentProcessForCPU(std::shared_ptr<Process> process, u32
     }
 }
 
-void KernelSystem::SetCurrentMemoryPageTable(std::shared_ptr<Memory::PageTable> page_table) {
+void KernelSystem::SetCurrentMemoryPageTable(const std::shared_ptr<Memory::PageTable>& page_table) {
     memory.SetCurrentPageTable(page_table);
     if (current_cpu != nullptr) {
         current_cpu->SetPageTable(page_table);
@@ -98,7 +100,9 @@ void KernelSystem::SetCPUs(std::vector<std::shared_ptr<Core::ARM_Interface>> cpu
 
 void KernelSystem::SetRunningCPU(Core::ARM_Interface* cpu) {
     if (current_process) {
-        stored_processes[current_cpu->GetID()] = current_process;
+        auto& stored = stored_processes[current_cpu->GetID()];
+        if (stored != current_process)
+            stored = current_process;
     }
     current_cpu = cpu;
     timing.SetCurrentTimer(cpu->GetID());

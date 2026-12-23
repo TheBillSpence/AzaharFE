@@ -218,13 +218,13 @@ System::ResultStatus System::RunLoop(bool tight_loop) {
 
     Signal signal{Signal::None};
     u32 param{};
-    {
+    // Almost every CPU slice has no pending frontend command. Only the empty
+    // check is lock-free. The mutex still protects the signal/parameter pair.
+    if (current_signal.load(std::memory_order_acquire) != Signal::None) {
         std::scoped_lock lock{signal_mutex};
-        if (current_signal != Signal::None) {
-            signal = current_signal;
-            param = signal_param;
-            current_signal = Signal::None;
-        }
+        signal = current_signal.load(std::memory_order_relaxed);
+        param = signal_param;
+        current_signal.store(Signal::None, std::memory_order_release);
     }
     switch (signal) {
     case Signal::Reset: {
@@ -433,12 +433,13 @@ void System::NotifyPendingWork() {
 
 bool System::SendSignal(System::Signal signal, u32 param) {
     std::scoped_lock lock{signal_mutex};
-    if (current_signal != signal && current_signal != Signal::None) {
-        LOG_ERROR(Core, "Unable to {} as {} is ongoing", signal, current_signal);
+    const Signal pending = current_signal.load(std::memory_order_relaxed);
+    if (pending != signal && pending != Signal::None) {
+        LOG_ERROR(Core, "Unable to {} as {} is ongoing", signal, pending);
         return false;
     }
-    current_signal = signal;
     signal_param = param;
+    current_signal.store(signal, std::memory_order_release);
     return true;
 }
 

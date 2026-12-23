@@ -103,6 +103,7 @@ public:
     bool game_loaded = false;
     bool first_run_loop = true;
 #ifdef IOS
+    LibRetro::SliceControl slice_control{};
     LibRetro::FrameStopCallback should_stop = nullptr;
 #endif
     struct retro_hw_render_callback hw_render{};
@@ -122,7 +123,9 @@ void retro_init() {
     emu_instance = new CitraLibRetro();
 #ifdef IOS
     Common::Log::dropped_messages.store(0, std::memory_order_relaxed);
-    emu_instance->should_stop = LibRetro::GetFrameStopHandler();
+    emu_instance->slice_control = LibRetro::GetSliceSignals();
+    if (!emu_instance->slice_control.Valid())
+        emu_instance->should_stop = LibRetro::GetFrameStopHandler();
 #endif
     Common::Log::LibRetroStart(LibRetro::GetLoggingBackend());
     Common::Log::SetGlobalFilter(emu_instance->log_filter);
@@ -446,8 +449,8 @@ void retro_run() {
 
 #ifdef IOS
     uint64_t completed_slices = 0;
-#endif
-#ifdef IOS
+    const auto control = emu_instance->slice_control;
+    const auto stop_callback = emu_instance->should_stop;
     flight.Set(4);
 #endif
     while (!emu_instance->emu_window->HasSubmittedFrame()) {
@@ -455,7 +458,8 @@ void retro_run() {
         Vulkan::IOSGPU::Check();
 #endif
 #ifdef IOS
-        if (emu_instance->should_stop && emu_instance->should_stop(completed_slices)) {
+        if (control.stopping ? control.Poll(completed_slices)
+                             : stop_callback && stop_callback(completed_slices)) {
             return;
         }
         if (trace_jit_first_frame && completed_slices == 0) {
